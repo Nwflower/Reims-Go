@@ -12,6 +12,34 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 )
 
+func TestBrokerLostDelayedExit(t *testing.T) {
+	for _, phase := range []journal.WALPhase{journal.WALMutating, journal.WALCommitted, journal.WALRestorePending} {
+		store := journal.NewStore(t.TempDir())
+		path := journal.NormalizePath(filepath.Join(t.TempDir(), "app.exe"))
+		j := journal.NewSessionJournal("")
+		j.BrokerLost = true
+		j.Reclaim = journal.ReclaimSection{Tier: TierARM, Apps: []journal.AppReclaimEntry{{PID: 12, CreateTime100ns: 30, ImagePath: path, Phase: phase}}}
+		live, starts := true, 0
+		e := TierBExecutor{AuthorizedImages: map[string]string{path: strings.Repeat("a", 64)}, Ops: TierBOps{
+			IsAlive:     func(uint32, int64) (bool, error) { return live, nil },
+			FindSince:   func(string, int64, uint32, string) ([]journal.ProcessIdentity, error) { return nil, nil },
+			LaunchImage: func(string, string) (uint32, error) { starts++; return 333, nil },
+		}}
+		if err := e.RecoverApps(store, &j, "watchdog"); !errors.Is(err, ErrClosePending) || starts != 0 || j.Reclaim.Apps[0].CloseRequestedAtUnixNano == 0 {
+			t.Fatal(phase, j, err)
+		}
+		live = false
+		for range 2 {
+			if err := e.RecoverApps(store, &j, "watchdog"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if starts != 1 || j.HasPendingItems() {
+			t.Fatal(phase, starts, j)
+		}
+	}
+}
+
 func TestRecoverAppsSkipsOnlyEmptyRecoveryHeader(t *testing.T) {
 	store := journal.NewStore(t.TempDir())
 	e := TierBExecutor{}

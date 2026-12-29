@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -65,13 +64,9 @@ func resolveNativeRuntime(ctx context.Context, cfg *config.Config, apiRange stri
 	if err != nil {
 		return req, err
 	}
-	agent := "reims-native-agent"
-	if runtime.GOOS == "windows" {
-		agent += ".exe"
-	}
-	req.AgentExe = filepath.Join(filepath.Dir(self), agent)
-	if stat, err := os.Stat(req.AgentExe); err != nil || !stat.Mode().IsRegular() {
-		return req, fmt.Errorf("native mode agent unavailable at %s", req.AgentExe)
+	req.AgentExe, err = discoverNativeHost(self)
+	if err != nil {
+		return req, err
 	}
 	inst, err := rt.ResolveForKind(cfg, rt.ReimsVMMKind)
 	if err != nil {

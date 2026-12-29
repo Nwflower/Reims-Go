@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
+	"github.com/Nwflower/reims-go/internal/nativemode/prociso"
 )
 
 // WatchdogOps abstracts OS-level Agent/VMM handle termination and recovery
@@ -35,6 +36,7 @@ type WatchdogOps struct {
 //  5. Wait for recorded VMM (pid, create_time_100ns) exit
 //  6. Restore desktop interactivity FIRST -> canonical WAL recovery -> Wails relaunch
 type Watchdog struct {
+	expectedAgent   journal.ProcessIdentity
 	Store           *journal.Store
 	SoftExitTimeout time.Duration
 	KillWaitTimeout time.Duration
@@ -80,12 +82,19 @@ func (w *Watchdog) TakeoverHungAgent(ctx context.Context) error {
 		nowFn = journal.NowFileTime100ns
 	}
 
-	// Step 1: 1s soft-exit signal to Agent; skip forced kill ONLY if confirmed exited.
+	// A live peer refusing authority is not a hang. Never turn a rejected
+	// handshake or soft-exit request into forced termination.
 	agentExitedCleanly := false
 	if w.Ops.SendSoftExit != nil {
 		softCtx, cancel := context.WithTimeout(ctx, softTimeout)
 		exited, err := w.Ops.SendSoftExit(softCtx)
 		cancel()
+		if errors.Is(err, prociso.ErrIPCUnauthorized) {
+			return fmt.Errorf("watchdog takeover denied: %w", err)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err == nil && exited {
 			agentExitedCleanly = true
 		}
@@ -124,6 +133,9 @@ func (w *Watchdog) TakeoverHungAgent(ctx context.Context) error {
 	if !exists || !j.NeedsRecovery() {
 		return nil
 	}
+	if w.expectedAgent.PID != 0 && j.Agent != w.expectedAgent {
+		return errors.New("watchdog session changed during takeover")
+	}
 	if err := verifyWatchdogOwnerAndAgentDead(j); err != nil {
 		return err
 	}
@@ -160,18 +172,21 @@ func (w *Watchdog) TakeoverHungAgent(ctx context.Context) error {
 	if err := w.Store.Save(j); err != nil {
 		return errors.Join(desktopErr, walErr, fmt.Errorf("watchdog save relaunch_wails journal: %w", err))
 	}
+	var relaunchErr error
 	if w.Ops.RelaunchWails != nil {
-		_ = w.Ops.RelaunchWails(ctx)
+		if err := w.Ops.RelaunchWails(ctx); err != nil {
+			relaunchErr = fmt.Errorf("desktop relaunch: %w", err)
+		}
 	}
 	if desktopErr == nil && walErr == nil && !j.HasPendingItems() {
 		j.State = journal.StateCompleted
 		if err := w.Store.Save(j); err != nil {
-			return fmt.Errorf("watchdog persist completed journal: %w", err)
+			return errors.Join(relaunchErr, fmt.Errorf("watchdog persist completed journal: %w", err))
 		}
-		return nil
+		return relaunchErr
 	}
 	if desktopErr == nil && walErr == nil && j.HasPendingItems() {
-		return ErrRecoveryIncomplete
+		return errors.Join(ErrRecoveryIncomplete, relaunchErr)
 	}
-	return errors.Join(desktopErr, walErr)
+	return errors.Join(desktopErr, walErr, relaunchErr)
 }

@@ -101,7 +101,8 @@ type fakeQEMUProc struct {
 	err      error
 }
 
-func (p *fakeQEMUProc) PID() int { return p.pid }
+func (p *fakeQEMUProc) PID() int               { return p.pid }
+func (p *fakeQEMUProc) CreateTime100ns() int64 { return int64(p.pid) * 100 }
 func (p *fakeQEMUProc) Wait() (int, error) {
 	<-p.exitCh
 	return p.code, p.err
@@ -204,7 +205,7 @@ func TestShutdownSharesSingleClientQMPDuringFirstFrame(t *testing.T) {
 		},
 	})
 	defer a.Close()
-	info, err := a.LaunchAndWaitReady(t.Context())
+	info, err := a.Launch(t.Context(), supervisor.LaunchRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +274,7 @@ func TestQEMUAdapterE2EHeuristicFirstFrameSingleShotPowerdownAndHotkeyGuard(t *t
 		RequireFullscreen:    true,
 		HasHostHotkeyChannel: false,
 	})
-	if _, err := noHK.LaunchAndWaitReady(context.Background()); !errors.Is(err, ErrNoExitHotkeyChannel) {
+	if _, err := noHK.Launch(context.Background(), supervisor.LaunchRequest{}); !errors.Is(err, ErrNoExitHotkeyChannel) {
 		t.Fatalf("fullscreen without host hotkey = %v, want ErrNoExitHotkeyChannel", err)
 	}
 
@@ -367,7 +368,7 @@ func TestQEMUAdapterE2EHeuristicFirstFrameSingleShotPowerdownAndHotkeyGuard(t *t
 func TestQEMUAdapterFaultInjection(t *testing.T) {
 	// 1. Empty Args, mismatched -qmp, and duplicate -qmp MUST fail closed (P0-2).
 	emptyA := New(Config{QMPNetwork: "tcp", QMPAddress: "127.0.0.1:1"})
-	if _, err := emptyA.LaunchAndWaitReady(context.Background()); !errors.Is(err, ErrEmptyQEMUArgs) {
+	if _, err := emptyA.Launch(context.Background(), supervisor.LaunchRequest{}); !errors.Is(err, ErrEmptyQEMUArgs) {
 		t.Fatalf("empty args = %v, want ErrEmptyQEMUArgs", err)
 	}
 	if _, err := BuildLaunchArgs([]string{"-machine", "q35", "-qmp", "unix:/tmp/evil-127.0.0.1:1.sock"}, "tcp", "127.0.0.1:1"); err == nil {
@@ -395,7 +396,7 @@ func TestQEMUAdapterFaultInjection(t *testing.T) {
 			return peerProc, nil
 		}),
 	})
-	if _, err := peerRejectA.LaunchAndWaitReady(context.Background()); err == nil || peerCalls.Load() == 0 {
+	if _, err := peerRejectA.Launch(context.Background(), supervisor.LaunchRequest{}); err == nil || peerCalls.Load() == 0 {
 		t.Fatalf("peer rejection = (%v, calls=%d), want rejection error and peerCalls > 0", err, peerCalls.Load())
 	}
 	_ = peerRejectA.AbortUnready(context.Background())
@@ -411,7 +412,7 @@ func TestQEMUAdapterFaultInjection(t *testing.T) {
 			return nil, nil
 		}),
 	})
-	if _, err := hijackA.LaunchAndWaitReady(context.Background()); !errors.Is(err, ErrQMPEndpointAlreadyInUse) {
+	if _, err := hijackA.Launch(context.Background(), supervisor.LaunchRequest{}); !errors.Is(err, ErrQMPEndpointAlreadyInUse) {
 		t.Fatalf("pre-existing listener = %v, want ErrQMPEndpointAlreadyInUse", err)
 	}
 
@@ -431,7 +432,7 @@ func TestQEMUAdapterFaultInjection(t *testing.T) {
 			return earlyProc, nil
 		}),
 	})
-	info, err := earlyA.LaunchAndWaitReady(context.Background())
+	info, err := earlyA.Launch(context.Background(), supervisor.LaunchRequest{})
 	if err == nil || !info.ProcessSpawned || info.SessionGen == 0 {
 		t.Fatalf("early exit = (%+v, %v), want ProcessSpawned=true + error", info, err)
 	}
@@ -448,7 +449,17 @@ func TestQEMUAdapterFaultInjection(t *testing.T) {
 			return toProc, nil
 		}),
 	})
-	infoTO, errTO := toA.LaunchAndWaitReady(context.Background())
+	failed := errors.New("cannot save spawn")
+	if _, err := toA.Launch(t.Context(), supervisor.LaunchRequest{OnSpawned: func(pid uint32, ct int64) error {
+		if pid != 9002 || ct <= 0 {
+			t.Fatal("bad identity")
+		}
+		return failed
+	}}); !errors.Is(err, failed) || toProc.err == nil {
+		t.Fatal("unready QEMU not reaped", err)
+	}
+	toProc = &fakeQEMUProc{pid: 9002, exitCh: make(chan struct{})}
+	infoTO, errTO := toA.Launch(context.Background(), supervisor.LaunchRequest{})
 	if errTO == nil || !infoTO.ProcessSpawned {
 		t.Fatalf("ready timeout = (%+v, %v), want ProcessSpawned=true + error", infoTO, errTO)
 	}
@@ -526,9 +537,9 @@ func TestQEMUAdapterFaultInjection(t *testing.T) {
 	})
 	defer faultA.Close()
 
-	lInfo, err := faultA.LaunchAndWaitReady(context.Background())
+	lInfo, err := faultA.Launch(context.Background(), supervisor.LaunchRequest{})
 	if err != nil {
-		t.Fatalf("faultA LaunchAndWaitReady: %v", err)
+		t.Fatalf("faultA Launch: %v", err)
 	}
 	outcome, err := faultA.RequestGracefulShutdown(context.Background(), lInfo.SessionGen)
 	if outcome != supervisor.GracefulIndeterminate || err == nil {
@@ -616,9 +627,9 @@ func TestQEMUAdapterFaultInjection(t *testing.T) {
 		}),
 	})
 	defer unixA.Close()
-	uInfo, uErr := unixA.LaunchAndWaitReady(context.Background())
+	uInfo, uErr := unixA.Launch(context.Background(), supervisor.LaunchRequest{})
 	if uErr != nil {
-		t.Fatalf("unixA LaunchAndWaitReady: %v", uErr)
+		t.Fatalf("unixA Launch: %v", uErr)
 	}
 	if sErr := unixA.Suspend(context.Background(), uInfo.SessionGen, false); !errors.Is(sErr, supervisor.ErrSuspendIndeterminate) {
 		t.Fatalf("Suspend over real unix socket failure = %v, want ErrSuspendIndeterminate", sErr)

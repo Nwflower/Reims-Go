@@ -2,11 +2,30 @@ package supervisor
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/overlay"
 )
+
+func (s *Supervisor) runningGuest() bool {
+	return s.vmmLaunched && !s.vmmConfirmedExited && !s.vmmParked
+}
+
+// Once startup has published the child identity, a failed checkpoint must
+// never unwind the kill-on-close job. Keep retrying subsequent checkpoints,
+// retaining the first diagnostic even if every later write fails too.
+func (s *Supervisor) saveJournal(reason string) error {
+	err := s.cfg.Store.Save(&s.journal)
+	if err != nil && s.runningGuest() {
+		if s.saveErr == nil {
+			s.saveErr = fmt.Errorf("persist %s: %w", reason, err)
+		}
+		return nil
+	}
+	return err
+}
 
 // superviseWithoutOverlay keeps the lock and job alive until the running
 // generation has exited. Neither a lost event source nor a failed ACPI call

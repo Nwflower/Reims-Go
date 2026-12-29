@@ -36,11 +36,7 @@ func linuxStart(pid uint32) (uint64, bool, error) {
 	return ticks, fields[0] != "Z" && fields[0] != "X", err
 }
 
-// WaitProcessExit waits without reaping the process or sending it a signal.
-func WaitProcessExit(ctx context.Context, pid uint32, createTime uint64) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+func waitProcessExit(ctx context.Context, pid uint32, createTime uint64, armed chan<- struct{}) error {
 	if pid == 0 || int(pid) <= 0 {
 		return fmt.Errorf("invalid pid %d", pid)
 	}
@@ -56,10 +52,18 @@ func WaitProcessExit(ctx context.Context, pid uint32, createTime uint64) error {
 			return err == nil, err
 		})
 	}
-	return (&ManagedProcess{PID: pid}).waitLinuxExit(ctx, createTime, os.Stat)
+	p := &ManagedProcess{PID: pid}
+	if armed == nil {
+		return p.waitLinuxExit(ctx, createTime, os.Stat)
+	}
+	return p.waitLinuxArmed(ctx, createTime, os.Stat, armed)
 }
 
 func (p *ManagedProcess) waitLinuxExit(ctx context.Context, createTime uint64, stat func(string) (os.FileInfo, error)) error {
+	return p.waitLinuxArmed(ctx, createTime, stat, nil)
+}
+
+func (p *ManagedProcess) waitLinuxArmed(ctx context.Context, createTime uint64, stat func(string) (os.FileInfo, error), armed chan<- struct{}) error {
 	pid := p.PID
 	start, alive, err := linuxStart(pid)
 	if !alive || err != nil {
@@ -88,7 +92,12 @@ func (p *ManagedProcess) waitLinuxExit(ctx context.Context, createTime uint64, s
 		if err != nil || !alive || now != start {
 			return false, err
 		}
-		return matchesCreateTime()
+		ok, err := matchesCreateTime()
+		if err == nil && ok && armed != nil {
+			close(armed)
+			armed = nil
+		}
+		return ok, err
 	}
 	// FindProcess uses pidfd_open on Linux. WithHandle pins the pidfd until
 	// poll returns and reports ErrNoHandle on kernels without pidfd support.

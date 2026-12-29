@@ -18,6 +18,7 @@ type fakeEnrollmentBackend struct {
 	delErr     error
 	signOutErr error
 	signOuts   int
+	deletes    int
 }
 
 func (b *fakeEnrollmentBackend) RegisterOneShotStartup(entryName, cmdLine string) error {
@@ -32,6 +33,7 @@ func (b *fakeEnrollmentBackend) RegisterOneShotStartup(entryName, cmdLine string
 }
 
 func (b *fakeEnrollmentBackend) DeleteOneShotStartup(entryName string) error {
+	b.deletes++
 	if b.delErr != nil {
 		return b.delErr
 	}
@@ -42,6 +44,23 @@ func (b *fakeEnrollmentBackend) DeleteOneShotStartup(entryName string) error {
 func (b *fakeEnrollmentBackend) TriggerUserSignOut(context.Context) error {
 	b.signOuts++
 	return b.signOutErr
+}
+
+func TestBothHostNamesConsumeAndRevoke(t *testing.T) {
+	for _, name := range []string{"reims-host.exe", "reims-native-agent.exe"} {
+		root := t.TempDir()
+		b := &fakeEnrollmentBackend{}
+		o := EnrollmentOrchestrator{Store: journal.NewStore(root), TokenStore: &OneShotStore{DataRoot: root}, Backend: b}
+		j := journal.NewSessionJournal("")
+		path := filepath.Join(root, "Program Files", name)
+		rec, err := o.Enroll(t.Context(), &j, EnrollmentRequest{AgentExe: path, ExplicitUserConfirmed: true, TokenTTL: time.Minute})
+		if err != nil || !strings.HasPrefix(b.registered[DefaultEntryName], QuoteWindowsArg(path)+" consume-oneshot ") {
+			t.Fatalf("register %s: %v", name, err)
+		}
+		if _, err := o.ConsumeOnRelogon("", rec.TokenID); err != nil || len(b.registered) != 0 {
+			t.Fatalf("consume %s: %v", name, err)
+		}
+	}
 }
 
 func TestEnrollmentOrchestratorWALRollbackAndSingleUseRelogon(t *testing.T) {
@@ -116,8 +135,12 @@ func TestEnrollmentOrchestratorWALRollbackAndSingleUseRelogon(t *testing.T) {
 		t.Fatalf("ConsumeOnRelogon left startup entry behind: %+v", backend.registered)
 	}
 	// Replay MUST fail closed!
+	backend.deletes = 0
 	if _, err := orch.ConsumeOnRelogon("", rec.TokenID); err == nil {
 		t.Fatal("replayed ConsumeOnRelogon must fail")
+	}
+	if backend.deletes != 0 {
+		t.Fatal("replay attempted deletion")
 	}
 }
 

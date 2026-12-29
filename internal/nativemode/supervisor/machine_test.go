@@ -35,7 +35,7 @@ type fakeRuntime struct {
 	stopped         bool
 }
 
-func (r *fakeRuntime) LaunchAndWaitReady(context.Context) (RuntimeLaunchInfo, error) {
+func (r *fakeRuntime) Launch(context.Context, LaunchRequest) (RuntimeLaunchInfo, error) {
 	gen := r.launchSeq.Add(1)
 	r.stopped = false
 	if r.launchErr != nil {

@@ -53,6 +53,23 @@ func (e *TierBExecutor) RecoverApps(
 
 	for i := range j.Reclaim.Apps {
 		app := &j.Reclaim.Apps[i]
+		if j.Reclaim.Tier == TierARM && (app.Phase == journal.WALCommitted || app.Phase == journal.WALRestorePending) {
+			alive, err := ops.IsAlive(app.PID, app.CreateTime100ns)
+			if err != nil {
+				recordErr(err)
+				continue
+			}
+			if alive {
+				if j.BrokerLost && closePending(app, e.grace()) {
+					recordErr(fmt.Errorf("%w: pid %d", ErrClosePending, app.PID))
+					continue
+				}
+				app.RestoredPID = app.PID
+				claimed[app.PID] = true
+				recordErr(j.TransitionAppPhase(i, journal.WALRestored))
+				continue
+			}
+		}
 		switch app.Phase {
 		case journal.WALRestored, journal.WALSkippedUnsaved, journal.WALFailed:
 			continue
@@ -71,10 +88,7 @@ func (e *TierBExecutor) RecoverApps(
 			if alive {
 				// A crash between posting WM_CLOSE and saving the timestamp
 				// leaves delivery unknown. Grant one full grace period on retry.
-				if app.CloseRequestedAtUnixNano == 0 {
-					app.CloseRequestedAtUnixNano = time.Now().UnixNano()
-				}
-				if time.Since(time.Unix(0, app.CloseRequestedAtUnixNano)) < e.grace() {
+				if closePending(app, e.grace()) {
 					recordErr(fmt.Errorf("%w: pid %d", ErrClosePending, app.PID))
 					continue
 				}
@@ -199,4 +213,11 @@ func (e *TierBExecutor) RecoverApps(
 		return fmt.Errorf("persist recovery outcomes: %w", err)
 	}
 	return firstErr
+}
+
+func closePending(app *journal.AppReclaimEntry, grace time.Duration) bool {
+	if app.CloseRequestedAtUnixNano == 0 {
+		app.CloseRequestedAtUnixNano = time.Now().UnixNano()
+	}
+	return time.Since(time.Unix(0, app.CloseRequestedAtUnixNano)) < grace
 }

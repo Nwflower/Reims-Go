@@ -203,8 +203,12 @@ func createProcessWithFlags(exe string, args []string, workDir string, flags uin
 }
 
 func abortSuspendedProcess(pi windows.ProcessInformation) {
+	abortSuspendedAndWait(pi, 2000)
+}
+
+func abortSuspendedAndWait(pi windows.ProcessInformation, timeout uint32) {
 	_ = windows.TerminateProcess(pi.Process, 1)
-	_, _ = windows.WaitForSingleObject(pi.Process, 2000)
+	_, _ = windows.WaitForSingleObject(pi.Process, timeout)
 	_ = windows.CloseHandle(pi.Thread)
 	_ = windows.CloseHandle(pi.Process)
 }

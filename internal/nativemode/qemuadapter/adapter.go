@@ -113,14 +113,15 @@ type Launcher interface {
 }
 
 type jobLauncher struct {
-	job *prociso.RuntimeJob
+	onSpawned func(uint32, int64) error
+	job       *prociso.RuntimeJob
 }
 
 func (l jobLauncher) Launch(ctx context.Context, exe string, args []string, workDir string) (Process, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	child, err := prociso.SpawnInRuntimeJobNullIO(l.job, exe, args, workDir)
+	child, err := prociso.SpawnInRuntimeJobNullIO(l.job, exe, args, workDir, l.onSpawned)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +188,7 @@ type Adapter struct {
 }
 
 // LastLaunchArgs returns a copy of the resolved QEMU CLI arguments used in the
-// latest LaunchAndWaitReady invocation.
+// latest Launch invocation.
 func (a *Adapter) LastLaunchArgs() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -290,9 +291,9 @@ func queryQMPStatus(ctx context.Context, c *qmp.Conn) (qmp.VMStatus, error) {
 	return st, nil
 }
 
-// LaunchAndWaitReady verifies optional QEMU binary SHA-256, spawns QEMU inside
+// Launch verifies optional QEMU binary SHA-256, spawns QEMU inside
 // RuntimeJob, and waits for QMP handshake + status response.
-func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLaunchInfo, error) {
+func (a *Adapter) Launch(ctx context.Context, req supervisor.LaunchRequest) (supervisor.RuntimeLaunchInfo, error) {
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
 
@@ -325,7 +326,8 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 		if a.cfg.RuntimeJob == nil {
 			return supervisor.RuntimeLaunchInfo{}, errors.New("qemuadapter requires Launcher or RuntimeJob")
 		}
-		launcher = jobLauncher{job: a.cfg.RuntimeJob}
+		launcher = jobLauncher{job: a.cfg.RuntimeJob, onSpawned: req.OnSpawned}
+		req.OnSpawned = nil
 	}
 
 	proc, err := launcher.Launch(ctx, a.cfg.QEMUPath, launchArgs, a.cfg.VMDir)
@@ -334,6 +336,9 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 	}
 
 	pid, ct := supervisor.ResolveSpawnedIdentity(proc.PID(), proc)
+	if err := req.PublishSpawn(proc, pid, ct); err != nil {
+		return supervisor.RuntimeLaunchInfo{}, err
+	}
 	gen := a.gen.Next()
 	sess := &qemuSession{
 		RuntimeSession: supervisor.NewRuntimeSession(gen, pid, ct),

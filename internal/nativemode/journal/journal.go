@@ -199,6 +199,7 @@ type SessionJournal struct {
 	Agent             ProcessIdentity `json:"agent"`
 	Watchdog          ProcessIdentity `json:"watchdog"`
 	RMBroker          ProcessIdentity `json:"rm_broker"`
+	RMBrokerEndpoint  string          `json:"rm_broker_endpoint,omitempty"`
 	VM                VMRecord        `json:"vm"`
 	Reclaim           ReclaimSection  `json:"reclaim"`
 	Linux             *LinuxRecovery  `json:"linux,omitempty"`

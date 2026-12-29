@@ -8,11 +8,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// WaitProcessExit waits for the original process without terminating or reaping it.
-func WaitProcessExit(ctx context.Context, pid uint32, createTime uint64) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+func waitProcessExit(ctx context.Context, pid uint32, createTime uint64, armed chan<- struct{}) error {
 	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND) {
 		return nil
@@ -44,6 +40,9 @@ func WaitProcessExit(ctx context.Context, pid uint32, createTime uint64) error {
 		case <-done:
 		}
 	}()
+	if armed != nil {
+		close(armed)
+	}
 	index, err := windows.WaitForMultipleObjects([]windows.Handle{h, wake}, false, windows.INFINITE)
 	close(done)
 	<-joined

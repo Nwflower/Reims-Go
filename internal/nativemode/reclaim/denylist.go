@@ -65,7 +65,7 @@ var exactDenylist = map[string]bool{
 var prefixDenylist = []string{
 	"huorong", "sogou", "baiduime", "qqpinyin",
 	"crowdstrike", "csfalcon", "sentinel",
-	"reims-driver-", "qemu-system-",
+	"reims-driver-", "qemu-system-", "reims-go-", "reims-host",
 }
 
 // imageBaseName extracts the filename component across both '/' and '\'

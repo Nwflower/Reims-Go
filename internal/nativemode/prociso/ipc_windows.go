@@ -33,6 +33,7 @@ var (
 	procConnectNamedPipe            = kernel32ProcIso.NewProc("ConnectNamedPipe")
 	procDisconnectNamedPipe         = kernel32ProcIso.NewProc("DisconnectNamedPipe")
 	procGetNamedPipeClientProcessId = kernel32ProcIso.NewProc("GetNamedPipeClientProcessId")
+	procGetNamedPipeServerProcessId = kernel32ProcIso.NewProc("GetNamedPipeServerProcessId")
 )
 
 func waitOverlapped(h windows.Handle, ov *windows.Overlapped, stopEv windows.Handle) (uint32, error) {
@@ -235,7 +236,7 @@ type LocalIPCServer struct {
 }
 
 // NewLocalIPCServer prepares and starts a same-user Named Pipe server.
-func NewLocalIPCServer(endpointName string, tickets *journal.TicketStore, handler IPCHandler) (*LocalIPCServer, error) {
+func NewLocalIPCServer(endpointName string, tickets *journal.TicketStore, handler IPCHandler, allowed ...journal.ProcessIdentity) (*LocalIPCServer, error) {
 	sid := journal.CurrentUserSID()
 	sddl, err := journal.SameUserPipeSDDL(sid)
 	if err != nil {
@@ -261,7 +262,7 @@ func NewLocalIPCServer(endpointName string, tickets *journal.TicketStore, handle
 		sddl:     sddl,
 		tickets:  tickets,
 		handler:  handler,
-		tracker:  newConnTracker(),
+		tracker:  newConnTracker(allowed),
 		stopEv:   stopEv,
 		stopCh:   make(chan struct{}),
 		slotCh:   make(chan struct{}, pipeMaxInstances),
@@ -404,14 +405,7 @@ func (s *LocalIPCServer) Close() {
 	}
 }
 
-// DialLocalIPC opens the local same-user Named Pipe and authenticates with ticket.
-func DialLocalIPC(endpointName, ticket string) (*LocalIPCClient, error) {
-	return DialLocalIPCContext(context.Background(), endpointName, ticket)
-}
-
-// DialLocalIPCContext opens the local same-user Named Pipe in overlapped mode
-// and authenticates with ticket bounded by ctx.
-func DialLocalIPCContext(ctx context.Context, endpointName, ticket string) (*LocalIPCClient, error) {
+func dialLocalIPC(ctx context.Context, endpointName, ticket string, expected *journal.ProcessIdentity) (*LocalIPCClient, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -423,9 +417,33 @@ func DialLocalIPCContext(ctx context.Context, endpointName, ticket string) (*Loc
 	if err != nil {
 		return nil, err
 	}
-	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, fileFlagOverlapped, 0)
+	// A rejected client can disconnect before the listener replaces its
+	// instance. Retry only the open, never a ticket or an RPC.
+	var h windows.Handle
+	until := time.Now().Add(250 * time.Millisecond)
+	for {
+		h, err = windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, fileFlagOverlapped, 0)
+		transient := errors.Is(err, windows.ERROR_PIPE_BUSY) || errors.Is(err, windows.ERROR_FILE_NOT_FOUND)
+		if expected == nil || !transient || time.Now().After(until) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open pipe %s: %w", pipeName, err)
+	}
+	if expected != nil {
+		var pid uint32
+		ok, _, _ := procGetNamedPipeServerProcessId.Call(uintptr(h), uintptr(unsafe.Pointer(&pid)))
+		sid, err := journal.ProcessUserSID(pid)
+		if ok == 0 || err != nil || sid != journal.CurrentUserSID() || !MatchesProcess(pid, *expected) {
+			_ = windows.CloseHandle(h)
+			return nil, ErrIPCUnauthorized
+		}
 	}
 	pc, err := newPipeConn(h, false, nil)
 	if err != nil {

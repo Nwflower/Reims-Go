@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -10,6 +11,28 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 )
+
+// LaunchRequest binds the child to its WAL before the control handshake.
+type LaunchRequest struct {
+	OnSpawned func(pid uint32, createTime100ns int64) error
+}
+
+// PublishSpawn covers launchers without suspended creation. No control-plane
+// waiter owns the child yet, so reap it synchronously on publication failure.
+func (r LaunchRequest) PublishSpawn(p interface {
+	Kill() error
+	Wait() (int, error)
+}, pid uint32, ct int64) error {
+	if r.OnSpawned == nil {
+		return nil
+	}
+	if err := r.OnSpawned(pid, ct); err != nil {
+		killErr := p.Kill()
+		_, waitErr := p.Wait()
+		return errors.Join(err, killErr, waitErr)
+	}
+	return nil
+}
 
 // CreateTimeProvider is optionally implemented by spawned process handles that
 // captured their exact Windows FILETIME creation timestamp before resuming.

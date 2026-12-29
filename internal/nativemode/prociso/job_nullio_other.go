@@ -25,8 +25,31 @@ func (j *RuntimeJob) RegisterPGID(pid int) error {
 	return nil
 }
 
+// startChild publishes the new OS identity and registers its dedicated group.
+// Neither operation may fail while leaving a running, unowned child.
+func (job *RuntimeJob) startChild(cmd *exec.Cmd, onSpawned func(uint32, int64) error) (int64, error) {
+	if err := cmd.Start(); err != nil {
+		return 0, fmt.Errorf("start %s: %w", cmd.Path, err)
+	}
+	pid := cmd.Process.Pid
+	ct, _ := journal.ProcessCreateTime100ns(uint32(pid))
+	var err error
+	if onSpawned != nil {
+		err = onSpawned(uint32(pid), ct)
+	}
+	if err == nil {
+		err = job.RegisterPGID(pid)
+	}
+	if err != nil {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+		return 0, err
+	}
+	return ct, nil
+}
+
 // SpawnInRuntimeJobNullIO starts a dedicated process group without any pipes.
-func SpawnInRuntimeJobNullIO(job *RuntimeJob, exe string, args []string, workDir string) (*NullIOManagedProcess, error) {
+func SpawnInRuntimeJobNullIO(job *RuntimeJob, exe string, args []string, workDir string, onSpawned func(uint32, int64) error) (*NullIOManagedProcess, error) {
 	if job == nil {
 		return nil, errors.New("RuntimeJob is required")
 	}
@@ -41,18 +64,12 @@ func SpawnInRuntimeJobNullIO(job *RuntimeJob, exe string, args []string, workDir
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = workDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start %s: %w", exe, err)
-	}
-	pid := cmd.Process.Pid
-	if err := job.RegisterPGID(pid); err != nil {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		_ = cmd.Wait()
+	ct, err := job.startChild(cmd, onSpawned)
+	if err != nil {
 		return nil, err
 	}
-	ct, _ := journal.ProcessCreateTime100ns(uint32(pid))
 	return &NullIOManagedProcess{child: StdioManagedProcess{
-		stdioCommon: stdioCommon{pid: pid, createTime100ns: ct},
+		stdioCommon: stdioCommon{pid: cmd.Process.Pid, createTime100ns: ct},
 		cmd:         cmd,
 	}}, nil
 }

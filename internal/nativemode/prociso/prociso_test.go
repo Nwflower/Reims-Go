@@ -15,6 +15,85 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 )
 
+func TestDialProcessRejectsMismatchedServerBeforeTicket(t *testing.T) {
+	id := journal.ProcessIdentity{PID: uint32(os.Getpid())}
+	id.CreateTime100ns, _ = journal.ProcessCreateTime100ns(id.PID)
+	tickets := journal.NewTicketStore(30 * time.Second)
+	ticket, err := tickets.Issue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewLocalIPCServer(journal.GenerateSessionID(), tickets, func(peer PeerIdentity, req IPCRequest) IPCResponse {
+		return IPCResponse{OK: MatchesProcess(peer.PID, id)}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	for _, wrong := range []journal.ProcessIdentity{{PID: id.PID, CreateTime100ns: id.CreateTime100ns + 1}, {PID: id.PID + 1, CreateTime100ns: id.CreateTime100ns}} {
+		if MatchesProcess(id.PID, wrong) {
+			t.Fatal("wrong peer matched")
+		}
+		if c, err := DialProcessIPC(t.Context(), srv.Endpoint(), ticket, wrong); !errors.Is(err, ErrIPCUnauthorized) {
+			if c != nil {
+				c.Close()
+			}
+			t.Fatalf("wrong server accepted %v", err)
+		}
+	}
+	c, err := DialProcessIPC(t.Context(), srv.Endpoint(), ticket, id)
+	if err != nil {
+		t.Fatal("identity mismatch leaked ticket", err)
+	}
+	defer c.Close()
+	if err := c.Call("ping", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSpawnPublicationChild(t *testing.T) {
+	if os.Args[len(os.Args)-1] == "hold-for-publication" {
+		time.Sleep(30 * time.Second)
+	}
+}
+
+func TestFailedSpawnPublicationReapsChild(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"stdio", "null"} {
+		t.Run(mode, func(t *testing.T) {
+			job, err := NewRuntimeJob()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer job.Close()
+			injected := errors.New("cannot save VMM identity")
+			var id journal.ProcessIdentity
+			reject := func(pid uint32, ct int64) error {
+				id = journal.ProcessIdentity{PID: pid, CreateTime100ns: ct}
+				if !MatchesProcess(pid, id) {
+					return errors.New("unverified child")
+				}
+				return injected
+			}
+			args := []string{"-test.run=^TestSpawnPublicationChild$", "--", "hold-for-publication"}
+			if mode == "stdio" {
+				_, err = SpawnInRuntimeJobWithStdio(job, exe, args, "", reject)
+			} else {
+				_, err = SpawnInRuntimeJobNullIO(job, exe, args, "", reject)
+			}
+			if !errors.Is(err, injected) {
+				t.Fatal("expected WAL failure", id, err)
+			}
+			if live, err := journal.ProcessAliveCheck(id.PID, id.CreateTime100ns); live || err != nil {
+				t.Fatal("child was not reaped before launch returned", id, err)
+			}
+		})
+	}
+}
+
 func TestRuntimeJobKillsManagedChildOnClose(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows RuntimeJob integration test")
@@ -246,7 +325,7 @@ func TestSpawnInRuntimeJobWithStdioCapturesIdentityAndKillsOnJobClose(t *testing
 		exe = "/bin/sh"
 		args = []string{"-c", "echo ready-line; sleep 30"}
 	}
-	proc, err := SpawnInRuntimeJobWithStdio(job, exe, args, "")
+	proc, err := SpawnInRuntimeJobWithStdio(job, exe, args, "", nil)
 	if err != nil {
 		job.Close()
 		t.Fatalf("SpawnInRuntimeJobWithStdio: %v", err)

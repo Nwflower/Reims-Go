@@ -67,7 +67,7 @@ type RuntimeExitEvent struct {
 // both real Windows/Linux runtimes and deterministic fault-injection suites
 // execute the exact same state machine.
 type RuntimeAdapter interface {
-	LaunchAndWaitReady(ctx context.Context) (RuntimeLaunchInfo, error)
+	Launch(ctx context.Context, req LaunchRequest) (RuntimeLaunchInfo, error)
 	AbortUnready(ctx context.Context) error
 	WaitFirstFrame(ctx context.Context, sessionGen uint64) (firstframe.Result, error)
 	RequestGracefulShutdown(ctx context.Context, sessionGen uint64) (GracefulOutcome, error)
@@ -127,6 +127,7 @@ type Supervisor struct {
 	cfg                Config
 	mu                 sync.Mutex
 	state              journal.SessionState
+	bindingSession     string
 	journal            journal.SessionJournal
 	sessionLock        *journal.LockHandle
 	firstFramePassed   bool
@@ -139,6 +140,7 @@ type Supervisor struct {
 	pendingAction      *PromptEvent
 	overlayDegraded    bool
 	overlayErr         error
+	saveErr            error
 	suspendOpt         overlay.SuspendOption
 	hotkeyDedup        *overlay.HotkeyDeduplicator
 	history            []journal.SessionState
@@ -174,7 +176,7 @@ func (s *Supervisor) setState(next journal.SessionState, persist bool) error {
 	s.history = append(s.history, next)
 	s.mu.Unlock()
 	if persist && s.cfg.Store != nil {
-		return s.cfg.Store.Save(&s.journal)
+		return s.saveJournal(string(next))
 	}
 	return nil
 }
@@ -197,7 +199,7 @@ func (s *Supervisor) showOverlaySync(card overlay.CardState) error {
 		s.mu.Lock()
 		s.overlayErr = errors.Join(s.overlayErr, fmt.Errorf("overlay %v in %s: %w", card.Mode, s.state, err))
 		s.mu.Unlock()
-		if s.vmmLaunched && !s.vmmConfirmedExited && !s.vmmParked {
+		if s.runningGuest() {
 			s.overlayDegraded = true
 		}
 		return err
@@ -259,6 +261,13 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	}
 
 	s.journal = journal.NewSessionJournal("")
+	if helpers, ok := s.cfg.Host.(interface {
+		HelperIdentities() (journal.ProcessIdentity, journal.ProcessIdentity)
+		BrokerEndpoint() string
+	}); ok {
+		s.journal.Watchdog, s.journal.RMBroker = helpers.HelperIdentities()
+		s.journal.RMBrokerEndpoint = helpers.BrokerEndpoint()
+	}
 	if err := s.journal.SetCurrentAgentIdentity(); err != nil {
 		_ = s.setState(journal.StateFailed, false)
 		return err
@@ -280,6 +289,9 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	if err := s.setState(journal.StateWailsDetached, true); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.bindingSession = s.journal.SessionID
+	s.mu.Unlock()
 	if err := s.cfg.Host.DetachWailsAndWaitExit(ctx); err != nil {
 		return s.finishRestore(ctx, err)
 	}
@@ -305,11 +317,14 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	// 4. Launch/cold-reboot loop (supports guest ExitCodeReboot == 10).
 	for {
 		action, err := s.runRuntimeCycle(ctx)
-		if s.overlayDegraded {
+		if s.overlayDegraded || (s.saveErr != nil && s.runningGuest()) {
 			// Returning would close the caller's kill-on-close RuntimeJob.
 			// Even cancellation must wait for positive exit confirmation.
 			s.superviseWithoutOverlay(ctx)
-			return s.finishRestore(context.WithoutCancel(ctx), nil)
+			if s.overlayDegraded {
+				err = nil
+			}
+			return s.finishRestore(context.WithoutCancel(ctx), err)
 		}
 		if err != nil {
 			return s.finishRestore(ctx, err)
@@ -345,6 +360,7 @@ func (s *Supervisor) runPreflight(ctx context.Context) error {
 }
 
 func (s *Supervisor) runRuntimeCycle(ctx context.Context) (string, error) {
+	s.journal.VM.SessionGen, s.journal.VM.VMMPID, s.journal.VM.CreateTime100ns = 0, 0, 0
 	if err := s.setState(journal.StateLaunchRuntime, true); err != nil {
 		return "", err
 	}
@@ -368,7 +384,13 @@ func (s *Supervisor) runRuntimeCycle(ctx context.Context) (string, error) {
 	s.pendingAction = nil
 	s.acpiClaimedGen = 0
 
-	info, err := s.cfg.Runtime.LaunchAndWaitReady(ctx)
+	info, err := s.cfg.Runtime.Launch(ctx, LaunchRequest{OnSpawned: func(pid uint32, ct int64) error {
+		if pid == 0 || ct <= 0 {
+			return errors.New("unverified VMM spawn identity")
+		}
+		s.journal.VM.VMMPID, s.journal.VM.CreateTime100ns = pid, ct
+		return s.cfg.Store.Save(&s.journal)
+	}})
 	if err != nil {
 		if !info.ProcessSpawned && info.SessionGen == 0 && info.VMMPID == 0 {
 			// Failed before spawning any OS process (e.g. arg validation,
@@ -407,7 +429,7 @@ func (s *Supervisor) runRuntimeCycle(ctx context.Context) (string, error) {
 	s.journal.VM.SessionGen = info.SessionGen
 	s.journal.VM.VMMPID = info.VMMPID
 	s.journal.VM.CreateTime100ns = info.CreateTime100ns
-	if saveErr := s.cfg.Store.Save(&s.journal); saveErr != nil {
+	if saveErr := s.saveJournal("runtime ready"); saveErr != nil {
 		return "", saveErr
 	}
 
@@ -460,10 +482,7 @@ func (s *Supervisor) handleSharedEvent(ctx context.Context, ev PromptEvent) (han
 			return true, "", nil
 		}
 		s.journal.BrokerLost = true
-		if saveErr := s.cfg.Store.Save(&s.journal); saveErr != nil {
-			return true, "", saveErr
-		}
-		return true, "", nil
+		return true, "", s.saveJournal("broker loss")
 	case "vmm_exited":
 		if ev.SessionGen != s.activeSessionGen {
 			return true, "", nil
@@ -633,7 +652,7 @@ func (s *Supervisor) handleSuspendAction(ctx context.Context, isPark bool) (stri
 }
 
 func (s *Supervisor) handleUnexpectedEventStop(ctx context.Context) error {
-	if s.vmmLaunched && !s.vmmConfirmedExited && !s.vmmParked {
+	if s.runningGuest() {
 		stopped, err := s.cfg.Runtime.VerifyStopped(ctx, s.activeSessionGen)
 		if err == nil && stopped {
 			s.vmmConfirmedExited = true
@@ -648,9 +667,10 @@ func (s *Supervisor) handleUnexpectedEventStop(ctx context.Context) error {
 }
 
 func (s *Supervisor) finishRestore(ctx context.Context, runErr error) error {
+	runErr = errors.Join(runErr, s.saveErr)
 	// P0-1: NEVER complete host restore or release session ownership while a
 	// launched non-parked VMM has not been confirmed exited!
-	if s.vmmLaunched && !s.vmmConfirmedExited && !s.vmmParked {
+	if s.runningGuest() {
 		stopped, err := s.cfg.Runtime.VerifyStopped(ctx, s.activeSessionGen)
 		if err != nil || !stopped {
 			return errors.Join(runErr, ErrVMMExitUnconfirmed)
@@ -659,6 +679,7 @@ func (s *Supervisor) finishRestore(ctx context.Context, runErr error) error {
 	}
 
 	// P0-3: Must own recovery_lock exclusively before mutating host recovery state.
+	ctx = context.WithoutCancel(ctx)
 	recLock, lockErr := s.cfg.Store.TryAcquireRecoveryLock()
 	if lockErr != nil {
 		return errors.Join(runErr, fmt.Errorf("acquire recovery_lock: %w", lockErr))
@@ -677,6 +698,7 @@ func (s *Supervisor) finishRestore(ctx context.Context, runErr error) error {
 
 	// Priority 1: Desktop interactivity MUST NEVER depend on RM or Wails.
 	desktopErr := s.cfg.Host.RestoreDesktopFirst(s.journal.HostMutations.ShellWasExplorer)
+	hideErr := s.showOverlaySync(overlay.CardState{Mode: overlay.ModeHidden})
 
 	// Priority 2: Restore reclaimed host apps & attributes (bypassing RM if broker lost).
 	var brokerSaveErr error
@@ -691,17 +713,22 @@ func (s *Supervisor) finishRestore(ctx context.Context, runErr error) error {
 	if err := s.setState(journal.StateRelaunchWails, true); err != nil {
 		return errors.Join(runErr, desktopErr, brokerSaveErr, restoreErr, err)
 	}
-	_ = s.cfg.Host.RelaunchWails(ctx)
+	relaunchErr := s.cfg.Host.RelaunchWails(ctx)
+	if relaunchErr != nil {
+		relaunchErr = fmt.Errorf("desktop relaunch: %w", relaunchErr)
+	}
+	if hideErr != nil {
+		_ = s.showOverlaySync(overlay.CardState{Mode: overlay.ModeHidden})
+	}
 
-	_ = s.showOverlaySync(overlay.CardState{Mode: overlay.ModeHidden})
 	if desktopErr == nil && brokerSaveErr == nil && restoreErr == nil && !s.journal.HasPendingItems() {
 		if err := s.setState(journal.StateCompleted, true); err != nil {
-			return errors.Join(runErr, fmt.Errorf("persist completed journal: %w", err))
+			return errors.Join(runErr, relaunchErr, fmt.Errorf("persist completed journal: %w", err))
 		}
 	} else if desktopErr == nil && brokerSaveErr == nil && restoreErr == nil && s.journal.HasPendingItems() {
 		restoreErr = ErrRecoveryIncomplete
 	}
-	return errors.Join(runErr, desktopErr, brokerSaveErr, restoreErr)
+	return errors.Join(runErr, desktopErr, brokerSaveErr, restoreErr, relaunchErr)
 }
 
 func (s *Supervisor) nextEvent(ctx context.Context) (PromptEvent, bool) {

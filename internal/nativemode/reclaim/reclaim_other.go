@@ -18,7 +18,7 @@ func ProbeRMEligible([]TargetApp, uint32, map[uint32]bool) ([]RMCandidateInfo, [
 	return nil, nil, ErrRMBlocked
 }
 
-func launchWails(string, string) (uint32, error) {
+func launchWails(string, string, []string) (uint32, error) {
 	return 0, fmt.Errorf("verified Wails .exe launch requires Windows")
 }
 
@@ -31,7 +31,8 @@ func PrepareShutdownSession([]RMCandidateInfo, uint32, map[uint32]bool) (*RMSess
 func (*RMSession) ShutdownRegistered() error { return ErrRMBlocked }
 
 // RestoreAndEnd is a no-op off Windows.
-func (*RMSession) RestoreAndEnd() error { return nil }
+func (*RMSession) RestoreAndEnd() error  { return nil }
+func (*RMSession) EndSessionOnly() error { return nil }
 
 // IsProcessElevated reports whether pid runs as UID 0 on Unix hosts, failing
 // closed when /proc/<pid>/status cannot be read.

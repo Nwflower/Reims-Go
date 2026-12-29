@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 )
@@ -18,11 +19,16 @@ import (
 const MaxIPCFrameBytes = 64 * 1024
 
 var (
-	// ErrIPCUnauthorized indicates a peer failed ticket or same-user SID checks.
+	// ErrIPCUnauthorized indicates an identity or ticket rejection.
 	ErrIPCUnauthorized = errors.New("native-mode IPC peer authorization failed")
 	// ErrIPCFrameTooLarge indicates an incoming JSON line exceeded 64 KiB.
 	ErrIPCFrameTooLarge = errors.New("native-mode IPC frame exceeds 64 KiB limit")
 )
+
+// RPCRejection distinguishes an explicit negative reply from a transport error.
+type RPCRejection string
+
+func (r RPCRejection) Error() string { return string(r) }
 
 // IPCRequest is one bounded JSON-lines request between Agent, Watchdog, or Broker.
 type IPCRequest struct {
@@ -71,6 +77,41 @@ func (r IPCResponse) Deliver(w io.Writer, br *bufio.Reader) (err error) {
 type PeerIdentity struct {
 	PID     uint32
 	UserSID string
+}
+
+// MatchesProcess binds the OS-reported pipe peer to the original process,
+// including its kernel birth time. A reused PID has no authority.
+func MatchesProcess(pid uint32, want journal.ProcessIdentity) bool {
+	if pid == 0 || want.PID != pid || want.CreateTime100ns <= 0 {
+		return false
+	}
+	ct, ok := journal.ProcessCreateTime100ns(pid)
+	if !ok || ct != want.CreateTime100ns {
+		return false
+	}
+	live, err := journal.ProcessAliveCheck(pid, ct)
+	return err == nil && live
+}
+
+// DialLocalIPC authenticates a local peer with a single-use ticket.
+func DialLocalIPC(endpointName, ticket string) (*LocalIPCClient, error) {
+	return DialLocalIPCContext(context.Background(), endpointName, ticket)
+}
+
+// DialLocalIPCContext bounds the handshake by ctx.
+func DialLocalIPCContext(ctx context.Context, endpointName, ticket string) (*LocalIPCClient, error) {
+	return dialLocalIPC(ctx, endpointName, ticket, nil)
+}
+
+// DialProcessIPC verifies the server before disclosing a single-use ticket.
+func DialProcessIPC(ctx context.Context, endpoint, ticket string, expected journal.ProcessIdentity) (*LocalIPCClient, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if expected.PID == 0 || expected.CreateTime100ns <= 0 {
+		return nil, ErrIPCUnauthorized
+	}
+	return dialLocalIPC(ctx, endpoint, ticket, &expected)
 }
 
 // ReadBoundedLine reads one newline-delimited frame enforcing MaxIPCFrameBytes.
@@ -125,14 +166,26 @@ func AuthenticatePeer(peer PeerIdentity, expectedUserSID string, tickets *journa
 type IPCHandler func(peer PeerIdentity, req IPCRequest) IPCResponse
 
 type connTracker struct {
-	mu     sync.Mutex
-	closed bool
-	conns  map[io.Closer]struct{}
-	wg     sync.WaitGroup
+	allowed []journal.ProcessIdentity
+	mu      sync.Mutex
+	closed  bool
+	conns   map[io.Closer]struct{}
+	wg      sync.WaitGroup
 }
 
-func newConnTracker() *connTracker {
-	return &connTracker{conns: make(map[io.Closer]struct{})}
+func newConnTracker(allowed []journal.ProcessIdentity) *connTracker {
+	return &connTracker{conns: make(map[io.Closer]struct{}), allowed: append([]journal.ProcessIdentity(nil), allowed...)}
+}
+
+// Check static owner bindings before ticket consumption. An unrelated
+// same-user process must not be able to spend the watchdog's only ticket.
+func (t *connTracker) allows(pid uint32) bool {
+	for _, owner := range t.allowed {
+		if MatchesProcess(pid, owner) {
+			return true
+		}
+	}
+	return len(t.allowed) == 0
 }
 
 func (t *connTracker) isClosed() bool {
@@ -159,7 +212,7 @@ func (t *connTracker) serve(rw io.ReadWriteCloser, peer PeerIdentity, expectedUs
 			t.mu.Unlock()
 			_ = rw.Close()
 		}()
-		serveIPCConnection(rw, peer, expectedUserSID, tickets, handler)
+		t.serveIPCConnection(rw, peer, expectedUserSID, tickets, handler)
 	}()
 	return true
 }
@@ -178,7 +231,7 @@ func (t *connTracker) beginClose() (alreadyClosed bool, active []io.Closer) {
 	return false, active
 }
 
-func serveIPCConnection(rw io.ReadWriter, peer PeerIdentity, expectedUserSID string, tickets *journal.TicketStore, handler IPCHandler) {
+func (t *connTracker) serveIPCConnection(rw io.ReadWriteCloser, peer PeerIdentity, expectedUserSID string, tickets *journal.TicketStore, handler IPCHandler) {
 	br := bufio.NewReaderSize(rw, MaxIPCFrameBytes+1)
 	authed := false
 	for {
@@ -199,12 +252,14 @@ func serveIPCConnection(rw io.ReadWriter, peer PeerIdentity, expectedUserSID str
 			return
 		}
 		if !authed {
-			if req.Method != "auth" {
-				_ = WriteBoundedJSON(rw, IPCResponse{OK: false, Error: ErrIPCUnauthorized.Error()})
-				return
-			}
-			if err := AuthenticatePeer(peer, expectedUserSID, tickets, req.Ticket); err != nil {
-				_ = WriteBoundedJSON(rw, IPCResponse{OK: false, Error: err.Error()})
+			if req.Method != "auth" || !t.allows(peer.PID) || AuthenticatePeer(peer, expectedUserSID, tickets, req.Ticket) != nil {
+				// A Windows pipe disconnect can discard the denial before the
+				// client reads it. Let the client close its end after rejection.
+				if WriteBoundedJSON(rw, IPCResponse{Error: ErrIPCUnauthorized.Error()}) == nil {
+					stop := time.AfterFunc(time.Second, func() { _ = rw.Close() })
+					_, _ = br.ReadByte()
+					stop.Stop()
+				}
 				return
 			}
 			authed = true
@@ -246,8 +301,9 @@ func runWithConnContext(ctx context.Context, conn io.Closer, fn func() error) er
 	}()
 	err := fn()
 	close(done)
-	if err == nil {
-		return nil
+	var rejection RPCRejection
+	if err == nil || errors.Is(err, ErrIPCUnauthorized) || errors.As(err, &rejection) {
+		return err
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -273,7 +329,7 @@ func newAuthenticatedIPCClient(ctx context.Context, conn io.ReadWriteCloser, tic
 			return err
 		}
 		if !resp.OK {
-			return fmt.Errorf("%w: %s", ErrIPCUnauthorized, resp.Error)
+			return ErrIPCUnauthorized
 		}
 		return nil
 	})
@@ -316,7 +372,10 @@ func (c *LocalIPCClient) CallContext(ctx context.Context, method string, params 
 			return err
 		}
 		if !resp.OK {
-			return errors.New(resp.Error)
+			if resp.Error == ErrIPCUnauthorized.Error() {
+				return ErrIPCUnauthorized
+			}
+			return RPCRejection(resp.Error)
 		}
 		if out != nil && len(resp.Result) > 0 {
 			if err := json.Unmarshal(resp.Result, out); err != nil {

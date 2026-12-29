@@ -223,7 +223,7 @@ func (c *imageCache) validate(imagePath, expectedSHA256 string, wails bool) (str
 	if journal.NormalizePath(resolved) != journal.NormalizePath(cleaned) {
 		return "", fmt.Errorf("authorized image path contains symlink/reparse indirection: %s -> %s", cleaned, resolved)
 	}
-	if IsDenylistedImage(resolved) && !(wails && imageBaseName(resolved) == "reims-go.exe") {
+	if IsDenylistedImage(resolved) && !(wails && desktopName.MatchString(imageBaseName(resolved))) {
 		return "", fmt.Errorf("refused to launch denylisted image: %s", resolved)
 	}
 	if !IsValidSHA256Hex(strings.TrimSpace(expectedSHA256)) {
@@ -429,10 +429,17 @@ func (e *TierBExecutor) CloseApps(
 	ops, cache := e.ops(len(targets) == 1)
 	defer cache.Close()
 	j, save := ops.stage(store, j)
+	entries, skipped := e.authorizedApps(ops, j, targets, protectedPIDs)
+	j.Reclaim.Tier = "tier_b_wm_close"
+	j.Reclaim.Apps = entries
+	return skipped, e.closeAuthorized(ctx, ops, j, save)
+}
+
+// Both tiers require the same live identity and a verified fallback image.
+func (e *TierBExecutor) authorizedApps(ops TierBOps, j *journal.SessionJournal, targets []TargetApp, protectedPIDs map[uint32]bool) ([]journal.AppReclaimEntry, []SkippedTarget) {
 	seen := map[uint32]bool{}
 	var skipped []SkippedTarget
 
-	j.Reclaim.Tier = "tier_b_wm_close"
 	var entries []journal.AppReclaimEntry
 	for _, t := range targets {
 		if t.PID == 0 || protectedPIDs[t.PID] {
@@ -482,45 +489,49 @@ func (e *TierBExecutor) CloseApps(
 			})
 		}
 	}
-	j.Reclaim.Apps = entries
+	return entries, skipped
+}
+
+func (e *TierBExecutor) closeAuthorized(ctx context.Context, ops TierBOps, j *journal.SessionJournal, save func() error) error {
+	entries := j.Reclaim.Apps
 
 	if err := save(); err != nil {
-		return skipped, fmt.Errorf("persist reclaim intent WAL: %w", err)
+		return fmt.Errorf("persist reclaim intent WAL: %w", err)
 	}
 	index := make(windowIndex, len(entries))
 	for i, app := range entries {
 		if err := ctx.Err(); err != nil {
-			return skipped, err
+			return err
 		}
 		alive, err := ops.IsAlive(app.PID, app.CreateTime100ns)
 		if err != nil {
-			return skipped, fmt.Errorf("verify before close pid %d: %w", app.PID, err)
+			return fmt.Errorf("verify before close pid %d: %w", app.PID, err)
 		}
 		if alive {
 			index[app.PID] = nil
 		} else if err := j.TransitionAppPhase(i, journal.WALRestored); err != nil {
-			return skipped, err
+			return err
 		}
 	}
 	if len(entries) == 0 {
-		return skipped, nil
+		return nil
 	}
 	if len(index) > 0 && ops.CloseGraceful == nil {
 		if err := ops.collect(index); err != nil {
-			return skipped, err
+			return err
 		}
 	}
 	for i, app := range entries {
 		if _, ok := index[app.PID]; ok {
 			if err := j.TransitionAppPhase(i, journal.WALMutating); err != nil {
-				return skipped, err
+				return err
 			}
 		}
 	}
 	if err := save(); err != nil || len(index) == 0 {
-		return skipped, err
+		return err
 	}
-	return skipped, ops.dispatch(ctx, j, index, e.grace(), save)
+	return ops.dispatch(ctx, j, index, e.grace(), save)
 }
 
 // All windows receive asynchronous posts before any exit polling. A partial

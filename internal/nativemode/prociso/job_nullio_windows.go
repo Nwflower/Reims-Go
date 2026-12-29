@@ -14,7 +14,7 @@ import (
 
 // SpawnInRuntimeJobNullIO assigns the suspended child and records its raw
 // FILETIME before allowing the first instruction to execute.
-func SpawnInRuntimeJobNullIO(job *RuntimeJob, exe string, args []string, workDir string) (*NullIOManagedProcess, error) {
+func SpawnInRuntimeJobNullIO(job *RuntimeJob, exe string, args []string, workDir string, onSpawned func(uint32, int64) error) (*NullIOManagedProcess, error) {
 	if job == nil {
 		return nil, errors.New("RuntimeJob is required")
 	}
@@ -32,6 +32,12 @@ func SpawnInRuntimeJobNullIO(job *RuntimeJob, exe string, args []string, workDir
 		return nil, fmt.Errorf("GetProcessTimes(%d): %w", pi.ProcessId, err)
 	}
 	created := int64(ct.HighDateTime)<<32 | int64(ct.LowDateTime)
+	if onSpawned != nil {
+		if err := onSpawned(pi.ProcessId, created); err != nil {
+			abortSuspendedAndWait(pi, windows.INFINITE)
+			return nil, err
+		}
+	}
 	if _, err := windows.ResumeThread(pi.Thread); err != nil {
 		abortSuspendedProcess(pi)
 		return nil, fmt.Errorf("ResumeThread(%d): %w", pi.ProcessId, err)

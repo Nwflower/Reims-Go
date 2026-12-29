@@ -53,7 +53,7 @@ func makeInheritablePipe(childGetsReadEnd bool) (parent *os.File, child windows.
 // SpawnInRuntimeJobWithStdio launches exe with CREATE_SUSPENDED and inherited
 // stdio pipes, assigns the original process handle to job and records its
 // creation time BEFORE resuming the primary thread.
-func SpawnInRuntimeJobWithStdio(job *RuntimeJob, exe string, args []string, workDir string) (*StdioManagedProcess, error) {
+func SpawnInRuntimeJobWithStdio(job *RuntimeJob, exe string, args []string, workDir string, onSpawned func(uint32, int64) error) (*StdioManagedProcess, error) {
 	if job == nil {
 		return nil, errors.New("RuntimeJob is required")
 	}
@@ -139,6 +139,13 @@ func SpawnInRuntimeJobWithStdio(job *RuntimeJob, exe string, args []string, work
 		ct100ns = (int64(ct.HighDateTime) << 32) | int64(ct.LowDateTime)
 	}
 
+	if onSpawned != nil {
+		if err := onSpawned(pi.ProcessId, ct100ns); err != nil {
+			abortSuspendedAndWait(pi, windows.INFINITE)
+			closeParentEnds()
+			return nil, err
+		}
+	}
 	if _, err := windows.ResumeThread(pi.Thread); err != nil {
 		abortSuspendedProcess(pi)
 		closeParentEnds()

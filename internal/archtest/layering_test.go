@@ -22,7 +22,8 @@ func packageTier(dir string) int {
 	switch {
 	case isSubtree(dir, "pkg"):
 		return 0
-	case dir == "." || dir == "internal/uihost/wailsadapter" || isSubtree(dir, "internal/app") || isSubtree(dir, "internal/cli") || isSubtree(dir, "cmd/reims-native-agent"):
+	case dir == "." || dir == "internal/uihost/wailsadapter" || isSubtree(dir, "internal/app") || isSubtree(dir, "internal/cli") ||
+		isSubtree(dir, "internal/hostcli") || isSubtree(dir, "cmd/reims-host") || isSubtree(dir, "cmd/reims-native-agent"):
 		return 4
 	case isSubtree(dir, "internal/service"):
 		return 3

@@ -53,10 +53,10 @@ type LocalIPCServer struct {
 }
 
 // NewLocalIPCServer creates an owner-private Unix domain socket IPC server.
-func NewLocalIPCServer(endpointName string, tickets *journal.TicketStore, handler IPCHandler) (*LocalIPCServer, error) {
-	return newUnixIPCServer(endpointName, tickets, handler, 5*time.Second)
+func NewLocalIPCServer(endpointName string, tickets *journal.TicketStore, handler IPCHandler, allowed ...journal.ProcessIdentity) (*LocalIPCServer, error) {
+	return newUnixIPCServer(endpointName, tickets, handler, 5*time.Second, allowed...)
 }
-func newUnixIPCServer(endpointName string, tickets *journal.TicketStore, handler IPCHandler, authTimeout time.Duration) (*LocalIPCServer, error) {
+func newUnixIPCServer(endpointName string, tickets *journal.TicketStore, handler IPCHandler, authTimeout time.Duration, allowed ...journal.ProcessIdentity) (*LocalIPCServer, error) {
 	sockPath := endpointName
 	if !filepath.IsAbs(sockPath) {
 		sockPath = filepath.Join(os.TempDir(), fmt.Sprintf("reims-nm-%d", os.Getuid()), endpointName+".sock")
@@ -100,7 +100,7 @@ func newUnixIPCServer(endpointName string, tickets *journal.TicketStore, handler
 		tickets:  tickets,
 		handler:  handler,
 		ln:       ln,
-		tracker:  newConnTracker(),
+		tracker:  newConnTracker(allowed),
 	}
 	srv.tracker.wg.Add(1)
 	go srv.acceptLoop(authTimeout)
@@ -159,13 +159,7 @@ func (s *LocalIPCServer) Close() {
 	s.tracker.wg.Wait()
 }
 
-// DialLocalIPC dials the Unix socket and performs ticket authentication.
-func DialLocalIPC(endpointName, ticket string) (*LocalIPCClient, error) {
-	return DialLocalIPCContext(context.Background(), endpointName, ticket)
-}
-
-// DialLocalIPCContext dials the Unix socket and authenticates bounded by ctx.
-func DialLocalIPCContext(ctx context.Context, endpointName, ticket string) (*LocalIPCClient, error) {
+func dialLocalIPC(ctx context.Context, endpointName, ticket string, expected *journal.ProcessIdentity) (*LocalIPCClient, error) {
 	sockPath := endpointName
 	if !filepath.IsAbs(sockPath) {
 		sockPath = filepath.Join(os.TempDir(), fmt.Sprintf("reims-nm-%d", os.Getuid()), endpointName+".sock")
@@ -174,6 +168,13 @@ func DialLocalIPCContext(ctx context.Context, endpointName, ticket string) (*Loc
 	conn, err := d.DialContext(ctx, "unix", sockPath)
 	if err != nil {
 		return nil, err
+	}
+	if expected != nil {
+		peer, err := unixPeerIdentity(conn)
+		if err != nil || peer.UserSID != journal.CurrentUserSID() || !MatchesProcess(peer.PID, *expected) {
+			_ = conn.Close()
+			return nil, ErrIPCUnauthorized
+		}
 	}
 	return newAuthenticatedIPCClient(ctx, conn, ticket)
 }

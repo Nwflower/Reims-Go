@@ -1,4 +1,4 @@
-package main
+package hostcli
 
 import (
 	"bytes"
@@ -21,7 +21,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/reimsos"
 )
 
-// TestMain isolates the entire cmd/reims-native-agent test suite from the live
+// TestMain isolates the entire internal/hostcli test suite from the live
 // user's HKCU RunOnce registry key by replacing defaultEnrollmentBackend with
 // an in-memory mock unless overridden by an individual test.
 func TestMain(m *testing.M) {
@@ -109,7 +109,7 @@ func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t 
 		t.Fatalf("Save: %v", err)
 	}
 	var out bytes.Buffer
-	if err := run([]string{"recover", "--data-root", dataRoot}, &out); !errors.Is(err, journal.ErrSessionActive) {
+	if err := Run([]string{"recover", "--data-root", dataRoot}, &out); !errors.Is(err, journal.ErrSessionActive) {
 		t.Fatalf("recover under active session.lock = %v, want ErrSessionActive", err)
 	}
 	sessLock.Release()
@@ -121,7 +121,7 @@ func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t 
 	if err := store.Save(&j); err != nil {
 		t.Fatalf("Save live agent: %v", err)
 	}
-	if err := run([]string{"recover", "--data-root", dataRoot}, &out); !errors.Is(err, journal.ErrAgentStillAlive) {
+	if err := Run([]string{"recover", "--data-root", dataRoot}, &out); !errors.Is(err, journal.ErrAgentStillAlive) {
 		t.Fatalf("recover with live Agent = %v, want ErrAgentStillAlive", err)
 	}
 	j.Agent = journal.ProcessIdentity{}
@@ -132,7 +132,7 @@ func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t 
 	if err := store.Save(&j); err != nil {
 		t.Fatalf("Save pending one-shot: %v", err)
 	}
-	if err := run([]string{"recover", "--data-root", dataRoot}, &out); err == nil {
+	if err := Run([]string{"recover", "--data-root", dataRoot}, &out); err == nil {
 		t.Fatal("expected recover with unrevoked one-shot token (empty phase) to return error")
 	}
 	reloaded, _, _ := store.Load()
@@ -149,7 +149,7 @@ func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t 
 	if err := store.Save(&j); err != nil {
 		t.Fatalf("Save untrusted app: %v", err)
 	}
-	if err := run([]string{"recover", "--data-root", dataRoot}, &out); !errors.Is(err, reclaim.ErrUnauthorizedRelaunch) {
+	if err := Run([]string{"recover", "--data-root", dataRoot}, &out); !errors.Is(err, reclaim.ErrUnauthorizedRelaunch) {
 		t.Fatalf("recover untrusted app = %v, want ErrUnauthorizedRelaunch", err)
 	}
 
@@ -165,7 +165,7 @@ func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t 
 	if err := store.Save(&j); err != nil {
 		t.Fatalf("Save unknown index phase: %v", err)
 	}
-	if err := run([]string{"recover", "--data-root", dataRoot}, &out); !errors.Is(err, journal.ErrInvalidWALTransition) {
+	if err := Run([]string{"recover", "--data-root", dataRoot}, &out); !errors.Is(err, journal.ErrInvalidWALTransition) {
 		t.Fatalf("recover unknown index attr phase = %v, want ErrInvalidWALTransition", err)
 	}
 
@@ -177,11 +177,11 @@ func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t 
 		t.Fatalf("ReadDirNotContentIndexed: %v", err)
 	}
 	out.Reset()
-	if err := run([]string{"tune-apply", "--data-root", dataRoot, "--vm-dir", vmDir}, &out); err != nil {
+	if err := Run([]string{"tune-apply", "--data-root", dataRoot, "--vm-dir", vmDir}, &out); err != nil {
 		t.Fatalf("tune-apply #1: %v", err)
 	}
 	out.Reset()
-	if err := run([]string{"tune-apply", "--data-root", dataRoot, "--vm-dir", vmDir}, &out); err != nil {
+	if err := Run([]string{"tune-apply", "--data-root", dataRoot, "--vm-dir", vmDir}, &out); err != nil {
 		t.Fatalf("tune-apply #2: %v", err)
 	}
 	reloaded, _, err = store.Load()
@@ -189,7 +189,7 @@ func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t 
 		t.Fatalf("repeated tune-apply mutated original WAL attr: %+v (want 1 entry had=%v)", reloaded.HostMutations.IndexAttrs, origHad)
 	}
 	out.Reset()
-	if err := run([]string{"recover", "--data-root", dataRoot}, &out); err != nil {
+	if err := Run([]string{"recover", "--data-root", dataRoot}, &out); err != nil {
 		t.Fatalf("recover after repeated tune-apply: %v", err)
 	}
 	reloaded, _, err = store.Load()
@@ -210,7 +210,7 @@ func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t 
 	if err := store.Save(&jPhase); err != nil {
 		t.Fatalf("Save restore_pending: %v", err)
 	}
-	if err := run([]string{"tune-apply", "--data-root", dataRoot, "--vm-dir", vmDir}, &out); !errors.Is(err, journal.ErrInvalidWALTransition) {
+	if err := Run([]string{"tune-apply", "--data-root", dataRoot, "--vm-dir", vmDir}, &out); !errors.Is(err, journal.ErrInvalidWALTransition) {
 		t.Fatalf("tune-apply on restore_pending = %v, want ErrInvalidWALTransition", err)
 	}
 	afterRejected, err := budget.ReadDirNotContentIndexed(filepath.Join(dataRoot, "vms"), vmDir)
@@ -223,7 +223,7 @@ func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t 
 		t.Fatalf("Save intent_pending: %v", err)
 	}
 	out.Reset()
-	if err := run([]string{"tune-apply", "--data-root", dataRoot, "--vm-dir", vmDir}, &out); err != nil {
+	if err := Run([]string{"tune-apply", "--data-root", dataRoot, "--vm-dir", vmDir}, &out); err != nil {
 		t.Fatalf("tune-apply on intent_pending: %v", err)
 	}
 	reloaded, _, err = store.Load()
@@ -231,7 +231,7 @@ func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t 
 		t.Fatalf("after tune-apply(intent_pending) phase = %v, want committed (err=%v)", reloaded.HostMutations.IndexAttrs[0].Phase, err)
 	}
 	out.Reset()
-	if err := run([]string{"recover", "--data-root", dataRoot}, &out); err != nil {
+	if err := Run([]string{"recover", "--data-root", dataRoot}, &out); err != nil {
 		t.Fatalf("recover after intent_pending tune-apply: %v", err)
 	}
 	reloaded, _, err = store.Load()
@@ -247,7 +247,7 @@ func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t 
 func TestProbeBudgetOverflowAndCgroupFreezeBinding(t *testing.T) {
 	// Extreme graphics-pool-mib MUST saturate safely -> status=insufficient.
 	var out bytes.Buffer
-	if err := run([]string{"probe-budget", "--guest-ram-mib", "4096", "--graphics-pool-mib", "18446744073709551615"}, &out); err != nil {
+	if err := Run([]string{"probe-budget", "--guest-ram-mib", "4096", "--graphics-pool-mib", "18446744073709551615"}, &out); err != nil {
 		t.Fatalf("probe-budget: %v", err)
 	}
 	var res budget.Result
@@ -261,10 +261,10 @@ func TestProbeBudgetOverflowAndCgroupFreezeBinding(t *testing.T) {
 	// cgroup-check MUST reject traversal ("..") and empty target sets, and freeze ONLY verified dir.
 	cgRoot := t.TempDir()
 	self := "/user.slice/reims-native.slice/agent.scope"
-	if err := run([]string{"cgroup-check", "--self-scope", self, "--target-scope", "/user.slice/app.slice/x.scope/.."}, &out); err == nil {
+	if err := Run([]string{"cgroup-check", "--self-scope", self, "--target-scope", "/user.slice/app.slice/x.scope/.."}, &out); err == nil {
 		t.Fatal("expected traversal scope to be rejected")
 	}
-	if err := run([]string{"cgroup-check", "--self-scope", self}, &out); err == nil {
+	if err := Run([]string{"cgroup-check", "--self-scope", self}, &out); err == nil {
 		t.Fatal("expected empty target scope to be rejected")
 	}
 
@@ -276,7 +276,7 @@ func TestProbeBudgetOverflowAndCgroupFreezeBinding(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(cgDir, "cgroup.freeze"), []byte("0\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(cgDir, "cgroup.events"), []byte("populated 1\nfrozen 1\n"), 0o644)
 	out.Reset()
-	if err := run([]string{"cgroup-check", "--self-scope", self, "--target-scope", "/" + scopeRel, "--cgroup-root", cgRoot, "--freeze"}, &out); err != nil {
+	if err := Run([]string{"cgroup-check", "--self-scope", self, "--target-scope", "/" + scopeRel, "--cgroup-root", cgRoot, "--freeze"}, &out); err != nil {
 		t.Fatalf("verified cgroup-check --freeze: %v", err)
 	}
 }
@@ -294,7 +294,7 @@ func TestWatchdogTakeoverCLIEnforcesCanonicalWALAndOneShot(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 	var out bytes.Buffer
-	if err := run([]string{"watchdog-takeover", "--data-root", dataRoot}, &out); err == nil {
+	if err := Run([]string{"watchdog-takeover", "--data-root", dataRoot}, &out); err == nil {
 		t.Fatal("watchdog-takeover must fail when OneShotTokenID cannot be revoked")
 	}
 
@@ -305,7 +305,7 @@ func TestWatchdogTakeoverCLIEnforcesCanonicalWALAndOneShot(t *testing.T) {
 	if err := store.Save(&jOther); err != nil {
 		t.Fatalf("Save other sid: %v", err)
 	}
-	if err := run([]string{"watchdog-takeover", "--data-root", dataRoot}, &out); !errors.Is(err, journal.ErrJournalOwnerMismatch) {
+	if err := Run([]string{"watchdog-takeover", "--data-root", dataRoot}, &out); !errors.Is(err, journal.ErrJournalOwnerMismatch) {
 		t.Fatalf("watchdog-takeover(other SID) = %v, want ErrJournalOwnerMismatch", err)
 	}
 
@@ -317,7 +317,7 @@ func TestWatchdogTakeoverCLIEnforcesCanonicalWALAndOneShot(t *testing.T) {
 		if err := store.Save(&jZeroTS); err != nil {
 			t.Fatalf("Save zero TS session: %v", err)
 		}
-		if err := run([]string{"watchdog-takeover", "--data-root", dataRoot}, &out); !errors.Is(err, journal.ErrJournalOwnerMismatch) {
+		if err := Run([]string{"watchdog-takeover", "--data-root", dataRoot}, &out); !errors.Is(err, journal.ErrJournalOwnerMismatch) {
 			t.Fatalf("watchdog-takeover(zero TSSessionID) = %v, want ErrJournalOwnerMismatch", err)
 		}
 	}
@@ -336,7 +336,7 @@ func TestWatchdogTakeoverCLIEnforcesCanonicalWALAndOneShot(t *testing.T) {
 		t.Fatalf("Save clean wd journal: %v", err)
 	}
 	out.Reset()
-	if err := run([]string{"watchdog-takeover", "--data-root", dataRoot}, &out); err != nil {
+	if err := Run([]string{"watchdog-takeover", "--data-root", dataRoot}, &out); err != nil {
 		t.Fatalf("watchdog-takeover clean: %v", err)
 	}
 	reloaded, _, err := store.Load()
@@ -348,7 +348,7 @@ func TestWatchdogTakeoverCLIEnforcesCanonicalWALAndOneShot(t *testing.T) {
 func TestValidateCorpusAndRealVMMProbeCLI(t *testing.T) {
 	corpusPath := filepath.Join("..", "..", "internal", "nativemode", "vmmadapter", "testdata", "v1_5_events.jsonl")
 	var out bytes.Buffer
-	if err := run([]string{"validate-corpus", "--file", corpusPath}, &out); err != nil {
+	if err := Run([]string{"validate-corpus", "--file", corpusPath}, &out); err != nil {
 		t.Fatalf("validate-corpus: %v", err)
 	}
 	var res struct {
@@ -366,7 +366,7 @@ func TestValidateCorpusAndRealVMMProbeCLI(t *testing.T) {
 	realVMM := os.Getenv("REIMS_TEST_VMM_EXE")
 	if _, err := os.Stat(realVMM); realVMM != "" && err == nil {
 		out.Reset()
-		if err := run([]string{"probe-vmm", "--vmm-exe", realVMM}, &out); err != nil {
+		if err := Run([]string{"probe-vmm", "--vmm-exe", realVMM}, &out); err != nil {
 			t.Fatalf("probe-vmm: %v", err)
 		}
 		if !bytes.Contains(out.Bytes(), []byte(`"native_fullscreen": true`)) {
@@ -378,7 +378,7 @@ func TestValidateCorpusAndRealVMMProbeCLI(t *testing.T) {
 	tmpCfg := filepath.Join(t.TempDir(), "reims-vmm.json")
 	_ = os.WriteFile(tmpCfg, []byte(`{"schema":1,"name":"unauth"}`), 0o644)
 	out.Reset()
-	if err := run([]string{"run", "--data-root", t.TempDir(), "--vmm-exe", "reims-vmm.exe", "--config", tmpCfg}, &out); !errors.Is(err, handoff.ErrUnauthorizedLaunch) {
+	if err := Run([]string{"run", "--data-root", t.TempDir(), "--vmm-exe", "reims-vmm.exe", "--config", tmpCfg}, &out); !errors.Is(err, handoff.ErrUnauthorizedLaunch) {
 		t.Fatalf("run without handoff proof = %v, want ErrUnauthorizedLaunch", err)
 	}
 }
@@ -392,7 +392,9 @@ func TestAgentSoftExitIPCTicketRoundTripAndCleanup(t *testing.T) {
 		dataRoot:  root,
 		cancelRun: cancel,
 	}
-	if err := ops.ArmWatchdogAndBroker(ctx); err != nil {
+	ops.watchdog.PID = uint32(os.Getpid())
+	ops.watchdog.CreateTime100ns, _ = journal.ProcessCreateTime100ns(ops.watchdog.PID)
+	if err := ops.armSoftExit(); err != nil {
 		t.Fatalf("ArmWatchdogAndBroker: %v", err)
 	}
 	recPath := agentIPCFilePath(root)
@@ -457,7 +459,7 @@ func TestPhase2CleanLoginRevocationFSEAndReimsOSPreflightCLI(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 	var out bytes.Buffer
-	if err := run([]string{"recover", "--data-root", root}, &out); err != nil {
+	if err := Run([]string{"recover", "--data-root", root}, &out); err != nil {
 		t.Fatalf("recover valid one-shot token: %v", err)
 	}
 	reloaded, _, err := jStore.Load()
@@ -484,7 +486,7 @@ func TestPhase2CleanLoginRevocationFSEAndReimsOSPreflightCLI(t *testing.T) {
 		t.Fatalf("Save(intent): %v", err)
 	}
 	out.Reset()
-	if err := run([]string{"recover", "--data-root", rootIntent}, &out); err != nil {
+	if err := Run([]string{"recover", "--data-root", rootIntent}, &out); err != nil {
 		t.Fatalf("recover intent_pending with existing token file: %v", err)
 	}
 	if _, err := os.Stat(tokStore2.Path()); !os.IsNotExist(err) {
@@ -502,13 +504,13 @@ func TestPhase2CleanLoginRevocationFSEAndReimsOSPreflightCLI(t *testing.T) {
 		t.Fatalf("Save(rp): %v", err)
 	}
 	out.Reset()
-	if err := run([]string{"recover", "--data-root", rootRP}, &out); err != nil {
+	if err := Run([]string{"recover", "--data-root", rootRP}, &out); err != nil {
 		t.Fatalf("recover restore_pending after file deletion: %v", err)
 	}
 
 	// 2. fse-probe returns honest 5-layer report (never supported on unpackaged test binary).
 	out.Reset()
-	if err := run([]string{"fse-probe"}, &out); err != nil {
+	if err := Run([]string{"fse-probe"}, &out); err != nil {
 		t.Fatalf("fse-probe: %v", err)
 	}
 	if !bytes.Contains(out.Bytes(), []byte(`"safe_fallback"`)) || bytes.Contains(out.Bytes(), []byte(`"status": "supported"`)) {
@@ -517,24 +519,24 @@ func TestPhase2CleanLoginRevocationFSEAndReimsOSPreflightCLI(t *testing.T) {
 
 	// 3. P0-1: reimsos-preflight MUST reject default/empty invocation (no synthetic pass!).
 	out.Reset()
-	if err := run([]string{"reimsos-preflight"}, &out); err == nil {
+	if err := Run([]string{"reimsos-preflight"}, &out); err == nil {
 		t.Fatal("reimsos-preflight with no --disks/--snapshot must fail closed")
 	}
 
 	// 4. reimsos-mount-guard rejects missing snapshot & unknown tri-state evidence, passes complete evidence!
-	if err := run([]string{"reimsos-mount-guard"}, &out); err == nil {
+	if err := Run([]string{"reimsos-mount-guard"}, &out); err == nil {
 		t.Fatal("reimsos-mount-guard without --snapshot must fail closed")
 	}
 	snapDir := t.TempDir()
 	unknownMountSnap := filepath.Join(snapDir, "mount-unknown.json")
 	_ = os.WriteFile(unknownMountSnap, []byte(`{"has_boot_current":true,"boot_current_id":0,"has_expected_boot_id":true,"expected_reimsos_boot_id":0,"handoff_volume_guid":"vol1","target_volume_guid":"vol1","handoff_nonce":2,"last_consumed_nonce":1}`), 0o600)
-	if err := run([]string{"reimsos-mount-guard", "--snapshot", unknownMountSnap}, &out); !errors.Is(err, reimsos.ErrEncryptedSystemDriveS4Guard) {
+	if err := Run([]string{"reimsos-mount-guard", "--snapshot", unknownMountSnap}, &out); !errors.Is(err, reimsos.ErrEncryptedSystemDriveS4Guard) {
 		t.Fatalf("mount-guard with unknown tri-state = %v, want ErrEncryptedSystemDriveS4Guard", err)
 	}
 	validMountSnap := filepath.Join(snapDir, "mount-valid.json")
 	_ = os.WriteFile(validMountSnap, []byte(`{"has_boot_current":true,"boot_current_id":0,"has_expected_boot_id":true,"expected_reimsos_boot_id":0,"handoff_volume_guid":"vol1","target_volume_guid":"vol1","handoff_nonce":2,"last_consumed_nonce":1,"system_drive_encrypted":"false","hiberfil_active":"false","ntfs_dirty":"false","ntfs_logfile_clean":"true"}`), 0o600)
 	out.Reset()
-	if err := run([]string{"reimsos-mount-guard", "--snapshot", validMountSnap}, &out); err != nil {
+	if err := Run([]string{"reimsos-mount-guard", "--snapshot", validMountSnap}, &out); err != nil {
 		t.Fatalf("mount-guard valid snapshot: %v", err)
 	}
 	if !bytes.Contains(out.Bytes(), []byte(`"rw_upgrade_allowed": true`)) {
@@ -593,7 +595,7 @@ func TestPhase2BReclaimModeGuardConsumeOneShotAndQEMUArgsGuard(t *testing.T) {
 		t.Fatalf("Save(consume): %v", err)
 	}
 	var out bytes.Buffer
-	if err := run([]string{"consume-oneshot", "--data-root", root, "--token", rec.TokenID, "--entry-name", "CustomCLIEntry"}, &out); err != nil {
+	if err := Run([]string{"consume-oneshot", "--data-root", root, "--token", rec.TokenID, "--entry-name", "CustomCLIEntry"}, &out); err != nil {
 		t.Fatalf("consume-oneshot: %v", err)
 	}
 	if !bytes.Contains(out.Bytes(), []byte(`"consumed": true`)) {
@@ -606,7 +608,7 @@ func TestPhase2BReclaimModeGuardConsumeOneShotAndQEMUArgsGuard(t *testing.T) {
 	if len(mockBE.deleted) == 0 || mockBE.deleted[0] != "CustomCLIEntry" {
 		t.Fatalf("expected CustomCLIEntry delete, got %v", mockBE.deleted)
 	}
-	if err := run([]string{"consume-oneshot", "--data-root", root, "--token", rec.TokenID, "--entry-name", "CustomCLIEntry"}, &out); err == nil {
+	if err := Run([]string{"consume-oneshot", "--data-root", root, "--token", rec.TokenID, "--entry-name", "CustomCLIEntry"}, &out); err == nil {
 		t.Fatal("replayed consume-oneshot must fail closed")
 	}
 
@@ -628,7 +630,7 @@ func TestPhase2BReclaimModeGuardConsumeOneShotAndQEMUArgsGuard(t *testing.T) {
 	}
 	mockBE.deleted = nil
 	out.Reset()
-	if err := run([]string{"recover", "--data-root", rootRec}, &out); err != nil {
+	if err := Run([]string{"recover", "--data-root", rootRec}, &out); err != nil {
 		t.Fatalf("recover custom OneShotEntryName: %v", err)
 	}
 	if len(mockBE.deleted) != 1 || mockBE.deleted[0] != "RecoveredCustomRunOnce" {
@@ -644,7 +646,7 @@ func TestPhase2BReclaimModeGuardConsumeOneShotAndQEMUArgsGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WriteHandoffProof: %v", err)
 	}
-	if err := run([]string{"run", "--runtime", "qemu", "--data-root", root, "--handoff-proof", proofPath, "--vmm-exe", "qemu-system-x86_64", "--qmp-addr", "127.0.0.1:4444"}, &out); err == nil || !strings.Contains(err.Error(), "--qemu-args-json") {
+	if err := Run([]string{"run", "--runtime", "qemu", "--data-root", root, "--handoff-proof", proofPath, "--vmm-exe", "qemu-system-x86_64", "--qmp-addr", "127.0.0.1:4444"}, &out); err == nil || !strings.Contains(err.Error(), "--qemu-args-json") {
 		t.Fatalf("run --runtime=qemu without --qemu-args-json = %v", err)
 	}
 	emptyArgsFile := filepath.Join(root, "empty-qemu-args.json")
@@ -653,13 +655,13 @@ func TestPhase2BReclaimModeGuardConsumeOneShotAndQEMUArgsGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WriteHandoffProof 2: %v", err)
 	}
-	if err := run([]string{"run", "--runtime", "qemu", "--data-root", root, "--handoff-proof", proofPath2, "--vmm-exe", "qemu-system-x86_64", "--qmp-addr", "127.0.0.1:4444", "--qemu-args-json", emptyArgsFile}, &out); err == nil || !strings.Contains(err.Error(), "non-empty VM arguments") {
+	if err := Run([]string{"run", "--runtime", "qemu", "--data-root", root, "--handoff-proof", proofPath2, "--vmm-exe", "qemu-system-x86_64", "--qmp-addr", "127.0.0.1:4444", "--qemu-args-json", emptyArgsFile}, &out); err == nil || !strings.Contains(err.Error(), "non-empty VM arguments") {
 		t.Fatalf("run --runtime=qemu with empty --qemu-args-json = %v", err)
 	}
 
 	// 4. Cross-module integration: linux-probe runs read-only and WailsLauncher rejects non-Wails exe.
 	out.Reset()
-	if err := run([]string{"linux-probe"}, &out); err != nil {
+	if err := Run([]string{"linux-probe"}, &out); err != nil {
 		t.Fatalf("linux-probe: %v", err)
 	}
 	if !bytes.Contains(out.Bytes(), []byte(`"read_only": true`)) {

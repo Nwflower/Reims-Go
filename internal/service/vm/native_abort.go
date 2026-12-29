@@ -58,7 +58,7 @@ func requestAgentExit(ctx context.Context, store *journal.Store, proc agentProce
 		if err != nil || json.Unmarshal(raw, &rec) != nil || id.CreateTime100ns <= 0 || rec.PID != id.PID || rec.Created != id.CreateTime100ns || rec.Ticket == "" || rec.Endpoint == "" {
 			continue
 		}
-		client, err := prociso.DialLocalIPCContext(ctx, rec.Endpoint, rec.Ticket)
+		client, err := prociso.DialProcessIPC(ctx, rec.Endpoint, rec.Ticket, id)
 		if err != nil {
 			continue
 		}

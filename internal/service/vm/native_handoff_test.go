@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/handoff"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/prociso"
+	"github.com/Nwflower/reims-go/internal/nativemode/reclaim"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
@@ -98,6 +101,15 @@ func TestNativeHandoffServiceEndToEndOverlayAckAndFailClosed(t *testing.T) {
 	// 1. Clean handoff: receives --handoff-ack-pipe / --handoff-ack-ticket, sends overlay_ready, commits quit!
 	var quitCommitted bool
 	var receivedProof string
+	var desktop, digest string
+	pinned := filepath.Join(root, "reims-go-v1.2.3.exe")
+	if err := os.WriteFile(pinned, []byte("pinned test image"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	svc.desktopExecutable = func() (string, error) { return pinned, nil }
+	if args, err := desktopRelaunchArgs(filepath.Join(root, "other.exe")); err != nil || len(args) != 0 {
+		t.Fatal("untrusted image forwarded", args, err)
+	}
 	err = svc.HandoffToNativeAgent(context.Background(), NativeHandoffRequest{
 		DataRoot:         root,
 		AgentExe:         "reims-native-agent.exe",
@@ -109,6 +121,10 @@ func TestNativeHandoffServiceEndToEndOverlayAckAndFailClosed(t *testing.T) {
 			var pipeEp, tok string
 			for i := 0; i < len(args)-1; i++ {
 				switch args[i] {
+				case "--wails-exe":
+					desktop = args[i+1]
+				case "--wails-sha256":
+					digest = args[i+1]
 				case "--handoff-proof":
 					receivedProof = args[i+1]
 				case "--handoff-ack-pipe":
@@ -126,6 +142,9 @@ func TestNativeHandoffServiceEndToEndOverlayAckAndFailClosed(t *testing.T) {
 	})
 	if err != nil || !quitCommitted || receivedProof == "" {
 		t.Fatalf("clean handoff = (err=%v, quit=%v, proof=%q)", err, quitCommitted, receivedProof)
+	}
+	if hash, err := reclaim.HashFileSHA256(pinned); err != nil || desktop != pinned || digest != hash {
+		t.Fatalf("desktop pin = %s %s (%v)", desktop, digest, err)
 	}
 	if _, err := handoff.ConsumeHandoffProof(receivedProof, root); err != nil {
 		t.Fatalf("proof emitted by NativeHandoffService should be consumable: %v", err)
@@ -145,6 +164,26 @@ func TestNativeHandoffServiceEndToEndOverlayAckAndFailClosed(t *testing.T) {
 	})
 	if !errors.Is(err, handoff.ErrDriverEnumerationUnknown) {
 		t.Fatalf("driver list error = %v, want ErrDriverEnumerationUnknown", err)
+	}
+}
+
+func TestDiscoverNativeHost(t *testing.T) {
+	root := t.TempDir()
+	self := filepath.Join(root, "reims-go-v1.2.3.exe")
+	if _, err := discoverNativeHost(self); err == nil {
+		t.Fatal("missing host accepted")
+	}
+	for _, name := range []string{"reims-native-agent", "reims-host"} {
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := discoverNativeHost(self); err != nil || got != path {
+			t.Fatalf("host=%q, want %q: %v", got, path, err)
+		}
 	}
 }
 

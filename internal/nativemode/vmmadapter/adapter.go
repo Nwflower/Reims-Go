@@ -64,15 +64,16 @@ type Config struct {
 }
 
 type runtimeJobLauncher struct {
-	job     *prociso.RuntimeJob
-	workDir string
+	onSpawned func(uint32, int64) error
+	job       *prociso.RuntimeJob
+	workDir   string
 }
 
 func (l runtimeJobLauncher) Launch(ctx context.Context, exe string, args []string) (vmmdriver.Process, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return prociso.SpawnInRuntimeJobWithStdio(l.job, exe, args, l.workDir)
+	return prociso.SpawnInRuntimeJobWithStdio(l.job, exe, args, l.workDir, l.onSpawned)
 }
 
 // singleWaitProcess guarantees the underlying Process.Wait() is invoked at most
@@ -223,11 +224,11 @@ func (a *Adapter) emitPromptBestEffort(ev supervisor.PromptEvent) {
 	}
 }
 
-// LaunchAndWaitReady probes runtime capabilities, builds D3-downgradable args,
+// Launch probes runtime capabilities, builds D3-downgradable args,
 // spawns reims-vmm inside RuntimeJob (CREATE_SUSPENDED on Windows / dedicated
 // PGID on Unix), records OS process identity before waiting for ready, and
 // completes the Control Plane v1 ready + hello handshake.
-func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLaunchInfo, error) {
+func (a *Adapter) Launch(ctx context.Context, req supervisor.LaunchRequest) (supervisor.RuntimeLaunchInfo, error) {
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
 
@@ -244,7 +245,8 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 	launcher := a.cfg.Launcher
 	if launcher == nil {
 		if a.cfg.RuntimeJob != nil {
-			launcher = runtimeJobLauncher{job: a.cfg.RuntimeJob, workDir: a.cfg.VMDir}
+			launcher = runtimeJobLauncher{job: a.cfg.RuntimeJob, workDir: a.cfg.VMDir, onSpawned: req.OnSpawned}
+			req.OnSpawned = nil // runtime job publishes before ResumeThread
 		} else {
 			launcher = vmmdriver.DefaultLauncher()
 		}
@@ -261,6 +263,9 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 	proc := &singleWaitProcess{Process: rawProc}
 
 	pid, ct := supervisor.ResolveSpawnedIdentity(proc.PID(), rawProc)
+	if err := req.PublishSpawn(proc, pid, ct); err != nil {
+		return supervisor.RuntimeLaunchInfo{}, err
+	}
 
 	a.mu.Lock()
 	if prev := a.current; prev != nil && prev.stopForward != nil {

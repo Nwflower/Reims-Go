@@ -1,4 +1,4 @@
-package main
+package hostcli
 
 import (
 	"bytes"
@@ -33,7 +33,7 @@ func TestPhase2MountGuardNonceBaseline(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		err = run([]string{"reimsos-mount-guard", "--snapshot", path}, &out)
+		err = Run([]string{"reimsos-mount-guard", "--snapshot", path}, &out)
 		if !errors.Is(err, tc.want) {
 			t.Fatalf("%+v: %v", tc, err)
 		}
@@ -57,7 +57,7 @@ func TestPhase2MountGuardNonceBaseline(t *testing.T) {
 
 func TestPhase2HostProbeRequiresDisks(t *testing.T) {
 	var out bytes.Buffer
-	err := run([]string{"reimsos-preflight", "--probe-host"}, &out)
+	err := Run([]string{"reimsos-preflight", "--probe-host"}, &out)
 	if err == nil || err.Error() != "--disks is required (refusing preflight with zero verified VM disks)" || out.Len() != 0 {
 		t.Fatalf("missing disk gate: %v %s", err, out.String())
 	}

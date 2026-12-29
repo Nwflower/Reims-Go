@@ -1,4 +1,4 @@
-package main
+package hostcli
 
 import (
 	"context"
@@ -109,6 +109,7 @@ func cmdHandoffCheck(args []string, out io.Writer) error {
 }
 
 type cliHostOps struct {
+	brokerEndpoint     string
 	dataRoot           string
 	vmDir              string
 	guestRAMMiB        uint64
@@ -119,6 +120,20 @@ type cliHostOps struct {
 	wailsExe           string
 	wailsSHA256        string
 	authImages         map[string]string
+	manifestPath       string
+	heartbeat          func() supervisor.Heartbeat
+	heartbeatServer    *prociso.LocalIPCServer
+	probeOverlay       func() bool
+	events             chan<- supervisor.PromptEvent
+	spawn              func(string, []string, string) (*prociso.ManagedProcess, error)
+	watchdog, brokerID journal.ProcessIdentity
+	watchdogProcess    *prociso.ManagedProcess
+	watchdogBound      <-chan error
+	broker             *reclaim.BrokerClient
+	stopMonitor        context.CancelFunc
+	monitorDone        chan struct{}
+	stopTickets        context.CancelFunc
+	ticketsDone        chan struct{}
 	requireIndependent bool
 	cancelRun          context.CancelFunc
 	ipcSrv             *prociso.LocalIPCServer
@@ -128,6 +143,20 @@ type cliHostOps struct {
 }
 
 func (h *cliHostOps) closeIPC() {
+	if h.watchdogProcess != nil {
+		h.watchdogProcess.Close()
+	}
+	if h.heartbeatServer != nil {
+		h.heartbeatServer.Close()
+	}
+	h.stopBrokerMonitor()
+	if h.broker != nil {
+		h.broker.Close()
+	}
+	if h.stopTickets != nil {
+		h.stopTickets()
+		<-h.ticketsDone
+	}
 	if h.ipcRecordPath != "" {
 		_ = os.Remove(h.ipcRecordPath)
 		h.ipcRecordPath = ""
@@ -159,22 +188,29 @@ func (h *cliHostOps) CheckIndependentSurvival(context.Context) error {
 	return nil
 }
 
-func (h *cliHostOps) ArmWatchdogAndBroker(context.Context) error {
-	tickets := journal.NewTicketStore(24 * time.Hour)
+func (h *cliHostOps) armSoftExit() error {
+	tickets := journal.NewTicketStore(30 * time.Second)
 	softExitTicket, err := tickets.Issue()
 	if err != nil {
 		return fmt.Errorf("issue Agent soft-exit ticket: %w", err)
 	}
 	pid := uint32(os.Getpid())
-	ct, _ := journal.ProcessCreateTime100ns(pid)
-	ep := fmt.Sprintf("reims-native-agent-%d", pid)
-	srv, err := prociso.NewLocalIPCServer(ep, tickets, func(_ prociso.PeerIdentity, req prociso.IPCRequest) prociso.IPCResponse {
+	ct, ok := journal.ProcessCreateTime100ns(pid)
+	if !ok || ct <= 0 {
+		return errors.New("missing supervisor creation time")
+	}
+	ep := "reims-soft-" + journal.GenerateSessionID()
+	desktop := journal.ProcessIdentity{PID: h.proof.WailsPID, CreateTime100ns: h.proof.WailsCreateTime100ns}
+	srv, err := prociso.NewLocalIPCServer(ep, tickets, func(peer prociso.PeerIdentity, req prociso.IPCRequest) prociso.IPCResponse {
+		if !prociso.MatchesProcess(peer.PID, h.watchdog) && !prociso.MatchesProcess(peer.PID, desktop) {
+			return prociso.IPCResponse{Error: prociso.ErrIPCUnauthorized.Error()}
+		}
 		if req.Method == "soft_exit" && h.cancelRun != nil {
 			h.cancelRun()
 			return prociso.IPCResponse{OK: true}
 		}
 		return prociso.IPCResponse{OK: false, Error: "unsupported method"}
-	})
+	}, h.watchdog, desktop)
 	if err != nil {
 		return fmt.Errorf("arm Agent soft-exit IPC: %w", err)
 	}
@@ -199,15 +235,50 @@ func (h *cliHostOps) ArmWatchdogAndBroker(context.Context) error {
 	}
 	h.ipcSrv = srv
 	h.ipcRecordPath = recPath
+	// Renew the single-use handoff/soft-exit ticket independently of heartbeats.
+	ctx, stop := context.WithCancel(context.Background())
+	h.stopTickets = stop
+	h.ticketsDone = make(chan struct{})
+	go func() {
+		defer close(h.ticketsDone)
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				token, err := tickets.Issue()
+				if err != nil {
+					continue
+				}
+				data, err := json.Marshal(agentIPCRecord{srv.Endpoint(), token, pid, ct})
+				if err == nil {
+					if err := atomicfile.Write(recPath, data, 0o600); err != nil {
+						fmt.Fprintf(os.Stderr, "renew supervisor soft-exit ticket: %v\n", err)
+					}
+				}
+			}
+		}
+	}()
 	return nil
 }
 
 func (h *cliHostOps) DetachWailsAndWaitExit(ctx context.Context) error {
+	// Check the original process handle. A reused PID or a process that
+	// exited with Windows STILL_ACTIVE as its exit code cannot pass this gate.
+	if err := h.awaitWatchdogBinding(ctx); err != nil {
+		return err
+	}
 	if ep := strings.TrimSpace(h.handoffAckPipe); ep != "" && strings.TrimSpace(h.handoffAckTicket) != "" {
 		ackCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		c, err := prociso.DialLocalIPCContext(ackCtx, ep, h.handoffAckTicket)
+		c, err := prociso.DialProcessIPC(ackCtx, ep, h.handoffAckTicket, journal.ProcessIdentity{PID: h.proof.WailsPID, CreateTime100ns: h.proof.WailsCreateTime100ns})
 		if err == nil {
-			err = c.CallContext(ackCtx, "overlay_ready", nil, nil)
+			if exited, waitErr := h.watchdogProcess.Wait(0); waitErr != nil || exited {
+				err = errors.Join(errors.New("watchdog exited before overlay_ready"), waitErr)
+			} else {
+				err = c.CallContext(ackCtx, "overlay_ready", nil, nil)
+			}
 			_ = c.Close()
 		}
 		cancel()
@@ -277,14 +348,30 @@ func (h *cliHostOps) ReclaimHost(ctx context.Context, j *journal.SessionJournal)
 	}
 
 	switch mode {
-	case "tier-a":
-		// P0-1: In-process RM sessions die with the Agent and cannot survive
-		// crash recovery without an independent RM Broker holding the session
-		// and per-app WAL entries. Fail closed until an external RM Broker is attached.
-		return errors.New("reclaim mode tier-a requires an independent RM Broker process; use --reclaim-mode=tier-b or auto")
-	case "auto", "tier-b":
-		// P0-1 & P1-1: Without an independent RM Broker, auto routes cleanly to
-		// WAL-backed Tier B (5-state per-app WAL + live identity & SHA-256 checks).
+	case "tier-a", "auto":
+		if h.broker == nil {
+			if mode == "auto" {
+				return runTierB(h.reclaimTargets)
+			}
+			return errors.New("tier-a requires an independent RM Broker")
+		}
+		if len(h.authImages) == 0 {
+			return reclaim.ErrUnauthorizedRelaunch
+		}
+		protected[h.brokerID.PID], protected[h.watchdog.PID] = true, true
+		call, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		exec := &reclaim.TierBExecutor{AuthorizedImages: h.authImages}
+		skipped, err := exec.CloseWithBroker(call, store, j, h.reclaimTargets, protected, h.broker, mode == "auto")
+		h.reclaimSkipped = skipped
+		if call.Err() != nil {
+			return errors.Join(err, supervisor.ErrBrokerLost, h.stopStalledBroker())
+		}
+		if err == nil && j.Reclaim.Tier == reclaim.TierARM {
+			h.monitorBroker()
+		}
+		return err
+	case "tier-b":
 		return runTierB(h.reclaimTargets)
 	default:
 		return fmt.Errorf("unsupported --reclaim-mode %q (want none|auto|tier-a|tier-b)", h.reclaimMode)
@@ -337,15 +424,23 @@ func (h *cliHostOps) RestoreDesktopFirst(shellWasExplorer bool) error {
 	return prociso.EnsureExplorerShellIfExpected(shellWasExplorer)
 }
 
-func (h *cliHostOps) RestoreReclaimedHost(_ context.Context, j *journal.SessionJournal, _ bool) error {
+func (h *cliHostOps) RestoreReclaimedHost(ctx context.Context, j *journal.SessionJournal, bypass bool) error {
+	h.stopBrokerMonitor()
 	store := journal.NewStore(h.dataRoot)
-	return recoverJournalItems(store, j, h.dataRoot, "agent", h.authImages)
+	return h.restore(ctx, store, j, "agent", bypass)
 }
 
 func (h *cliHostOps) RelaunchWails(ctx context.Context) error {
 	exe := strings.TrimSpace(h.wailsExe)
 	if exe == "" {
 		return nil
+	}
+	// Handoff may have been cancelled before the original shell exited.
+	if h.proof.WailsPID != 0 {
+		alive, err := journal.ProcessAliveCheck(h.proof.WailsPID, h.proof.WailsCreateTime100ns)
+		if err != nil || alive {
+			return err
+		}
 	}
 	return reclaim.WailsLauncher{ExePath: exe, ExpectedSHA256: h.wailsSHA256}.RelaunchWails(ctx)
 }
@@ -545,6 +640,9 @@ func cmdRun(args []string, out io.Writer) error {
 		wailsExe:           *wailsExe,
 		wailsSHA256:        *wailsSHA,
 		authImages:         authImages,
+		manifestPath:       *manifestPath,
+		events:             events,
+		probeOverlay:       overlayResponsive,
 		requireIndependent: *requireIndep,
 		cancelRun:          cancelRun,
 		handoffAckPipe:     *handoffAckPipe,
@@ -562,6 +660,7 @@ func cmdRun(args []string, out io.Writer) error {
 		Overlay:          wm,
 		Events:           events,
 	})
+	hostOps.heartbeat = sup.Heartbeat
 	runErr := sup.Run(runCtx)
 	_ = writeJSON(out, map[string]any{
 		"vm_name":            name,

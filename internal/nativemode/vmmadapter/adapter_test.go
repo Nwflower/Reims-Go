@@ -163,10 +163,11 @@ func (p *scriptedVMMProc) serveRPC() {
 	}
 }
 
-func (p *scriptedVMMProc) Stdin() io.WriteCloser { return p.stdinW }
-func (p *scriptedVMMProc) Stdout() io.ReadCloser { return p.stdoutR }
-func (p *scriptedVMMProc) Stderr() io.ReadCloser { return p.stderrR }
-func (p *scriptedVMMProc) PID() int              { return p.pid }
+func (p *scriptedVMMProc) Stdin() io.WriteCloser  { return p.stdinW }
+func (p *scriptedVMMProc) Stdout() io.ReadCloser  { return p.stdoutR }
+func (p *scriptedVMMProc) Stderr() io.ReadCloser  { return p.stderrR }
+func (p *scriptedVMMProc) PID() int               { return p.pid }
+func (p *scriptedVMMProc) CreateTime100ns() int64 { return int64(p.pid) * 100 }
 
 // Wait enforces single-waiter semantics (P1-1, P2-3): duplicate Wait() calls
 // immediately fail the test!
@@ -543,7 +544,16 @@ func TestE2EUnconfirmedOSExitAndPreSpawnAndSingleWaitFaultInjection(t *testing.T
 		ReadyTimeout:         60 * time.Millisecond,
 		VerifyOSProcessAlive: func(uint32, int64) (bool, error) { return false, nil },
 	})
-	info, lErr := timeoutAdapter.LaunchAndWaitReady(context.Background())
+	failed := errors.New("cannot save spawn")
+	if _, err := timeoutAdapter.Launch(t.Context(), supervisor.LaunchRequest{OnSpawned: func(pid uint32, ct int64) error {
+		if pid != 6262 || ct <= 0 {
+			t.Fatal("bad identity")
+		}
+		return failed
+	}}); !errors.Is(err, failed) || timeoutProc.waitCalls.Load() != 1 {
+		t.Fatal("unready VMM not reaped on WAL failure", err)
+	}
+	info, lErr := timeoutAdapter.Launch(context.Background(), supervisor.LaunchRequest{})
 	if lErr == nil || !info.ProcessSpawned || info.VMMPID != 6262 {
 		t.Fatalf("pre-ready timeout = (%+v, %v), want ProcessSpawned=true pid=6262 error", info, lErr)
 	}
@@ -571,7 +581,7 @@ func TestE2EUnconfirmedOSExitAndPreSpawnAndSingleWaitFaultInjection(t *testing.T
 		NativeOpts:           NativeLaunchOptions{NativeFullscreen: true},
 		HasHostHotkeyChannel: false,
 	})
-	if _, err := noHotkeyAdapter.LaunchAndWaitReady(context.Background()); !errors.Is(err, ErrNoExitHotkeyChannel) {
+	if _, err := noHotkeyAdapter.Launch(context.Background(), supervisor.LaunchRequest{}); !errors.Is(err, ErrNoExitHotkeyChannel) {
 		t.Fatalf("fullscreen without exit hotkey err = %v, want ErrNoExitHotkeyChannel", err)
 	}
 	_ = noHotkeyAdapter.AbortUnready(context.Background())
@@ -588,7 +598,7 @@ func TestFingerprintMismatchNeverRunsHelpOrLauncher(t *testing.T) {
 			a := New(Config{VMMPath: path, Launcher: launcher, BinaryCaps: caps, NativeOpts: NativeLaunchOptions{ExpectedBinarySHA256: digest}})
 			probes := 0
 			a.probe = func(context.Context, string) ([]byte, error) { probes++; return nil, nil }
-			_, err := a.LaunchAndWaitReady(t.Context())
+			_, err := a.Launch(t.Context(), supervisor.LaunchRequest{})
 			a.Close()
 			if !errors.Is(err, ErrArtifactFingerprintMismatch) || probes != 0 || launcher.attempts != 0 {
 				t.Fatalf("digest=%q supplied=%v err=%v probes=%d launches=%d", digest, caps, err, probes, launcher.attempts)
@@ -689,8 +699,8 @@ func TestE2EColdRebootExitCode10AndReliableExitDeliveryWhenSinkFull(t *testing.T
 		PromptSink: fullSink,
 	})
 	defer discAdapter.Close()
-	if _, err := discAdapter.LaunchAndWaitReady(context.Background()); err != nil {
-		t.Fatalf("LaunchAndWaitReady(disc): %v", err)
+	if _, err := discAdapter.Launch(context.Background(), supervisor.LaunchRequest{}); err != nil {
+		t.Fatalf("Launch(disc): %v", err)
 	}
 	// Close stdout while process stays alive (Wait still blocked) -> control_disconnected!
 	_ = discProc.stdoutW.Close()
@@ -728,8 +738,8 @@ func TestE2EColdRebootExitCode10AndReliableExitDeliveryWhenSinkFull(t *testing.T
 		PromptSink: exitSink,
 	})
 	defer exitAdapter.Close()
-	if _, err := exitAdapter.LaunchAndWaitReady(context.Background()); err != nil {
-		t.Fatalf("LaunchAndWaitReady(exit full sink): %v", err)
+	if _, err := exitAdapter.Launch(context.Background(), supervisor.LaunchRequest{}); err != nil {
+		t.Fatalf("Launch(exit full sink): %v", err)
 	}
 	exitProc.finish(vmmdriver.ExitCodeReboot, nil)
 	time.Sleep(40 * time.Millisecond)
@@ -804,9 +814,9 @@ func TestD3LegacyBinaryDowngradeAndArtifactFingerprintAndCorpusValidation(t *tes
 		ProbeHostWindow: func(uint32) (uint64, bool, bool) { return 999999, true, true },
 	})
 	defer mismatchAdapter.Close()
-	mInfo, mErr := mismatchAdapter.LaunchAndWaitReady(context.Background())
+	mInfo, mErr := mismatchAdapter.Launch(context.Background(), supervisor.LaunchRequest{})
 	if mErr != nil {
-		t.Fatalf("LaunchAndWaitReady(hwnd mismatch): %v", mErr)
+		t.Fatalf("Launch(hwnd mismatch): %v", mErr)
 	}
 	if _, ffErr := mismatchAdapter.WaitFirstFrame(context.Background(), mInfo.SessionGen); ffErr == nil {
 		t.Fatal("WaitFirstFrame MUST NOT succeed when host HWND != engine info.HWND")

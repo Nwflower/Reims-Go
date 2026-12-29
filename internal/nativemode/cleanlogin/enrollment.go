@@ -151,6 +151,12 @@ func (o *EnrollmentOrchestrator) Enroll(ctx context.Context, j *journal.SessionJ
 	if agentExe == "" || !filepath.IsAbs(agentExe) || hasASCIIControl(agentExe) {
 		return OneShotTokenRecord{}, ErrInvalidLauncherPath
 	}
+	// Both binaries consume the same token and revoke the original entry name.
+	switch strings.ToLower(filepath.Base(agentExe)) {
+	case "reims-host.exe", "reims-host", "reims-native-agent.exe", "reims-native-agent":
+	default:
+		return OneShotTokenRecord{}, ErrInvalidLauncherPath
+	}
 	dataRoot := strings.TrimSpace(req.DataRoot)
 	if dataRoot == "" {
 		dataRoot = o.TokenStore.DataRoot
@@ -267,6 +273,9 @@ func (o *EnrollmentOrchestrator) ConsumeOnRelogon(entryName, tokenID string) (On
 			return OneShotTokenRecord{}, fmt.Errorf("load session journal before consuming one-shot token: %w", err)
 		}
 		if exists {
+			if j.HostMutations.OneShotPhase == journal.WALRestored {
+				return OneShotTokenRecord{}, fmt.Errorf("%w: already consumed", ErrTokenMismatch)
+			}
 			storedTok := strings.TrimSpace(j.HostMutations.OneShotTokenID)
 			if storedTok == "" || storedTok != strings.TrimSpace(tokenID) {
 				return OneShotTokenRecord{}, fmt.Errorf("%w: journal has %q, consume requested %q", ErrTokenMismatch, storedTok, tokenID)

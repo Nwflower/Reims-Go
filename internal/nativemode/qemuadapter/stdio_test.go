@@ -74,7 +74,7 @@ func checkNullIOProcess(t *testing.T, exe string, args []string, mode string) {
 	}
 	defer job.Close()
 	start := time.Now()
-	proc, err := (jobLauncher{job}).Launch(context.Background(), exe, args, dir)
+	proc, err := (jobLauncher{job: job}).Launch(context.Background(), exe, args, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

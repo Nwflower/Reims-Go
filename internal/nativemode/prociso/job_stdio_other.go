@@ -4,12 +4,9 @@ package prociso
 
 import (
 	"errors"
-	"fmt"
 	"os/exec"
 	"sync"
 	"syscall"
-
-	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 )
 
 // StdioManagedProcess wraps a RuntimeJob-owned Unix child process started in
@@ -26,7 +23,7 @@ type StdioManagedProcess struct {
 
 // SpawnInRuntimeJobWithStdio launches exe in a dedicated process group
 // registered with job and exposes its stdio pipes.
-func SpawnInRuntimeJobWithStdio(job *RuntimeJob, exe string, args []string, workDir string) (*StdioManagedProcess, error) {
+func SpawnInRuntimeJobWithStdio(job *RuntimeJob, exe string, args []string, workDir string, onSpawned func(uint32, int64) error) (*StdioManagedProcess, error) {
 	if job == nil {
 		return nil, errors.New("RuntimeJob is required")
 	}
@@ -55,26 +52,14 @@ func SpawnInRuntimeJobWithStdio(job *RuntimeJob, exe string, args []string, work
 		_ = stdout.Close()
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start %s: %w", exe, err)
+	ct, err := job.startChild(cmd, onSpawned)
+	if err != nil {
+		return nil, err
 	}
-	pid := cmd.Process.Pid
-	ct, _ := journal.ProcessCreateTime100ns(uint32(pid))
-
-	// Register ONLY the freshly created dedicated PGID (== pid), never the Agent PGID.
-	job.mu.Lock()
-	if job.closed {
-		job.mu.Unlock()
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		_ = cmd.Wait()
-		return nil, errors.New("RuntimeJob closed during spawn")
-	}
-	job.pgids = append(job.pgids, pid)
-	job.mu.Unlock()
 
 	return &StdioManagedProcess{
 		stdioCommon: stdioCommon{
-			pid:             pid,
+			pid:             cmd.Process.Pid,
 			createTime100ns: ct,
 			stdin:           stdin,
 			stdout:          stdout,

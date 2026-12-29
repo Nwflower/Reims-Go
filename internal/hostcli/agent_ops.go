@@ -1,4 +1,4 @@
-package main
+package hostcli
 
 import (
 	"context"
@@ -60,9 +60,21 @@ func cmdWatchdogTakeover(args []string, out io.Writer) error {
 	if err := preJ.VerifyOwner(); err != nil {
 		return err
 	}
-	agentID := preJ.Agent
+	h := &cliHostOps{dataRoot: root, wailsExe: *wailsExe, wailsSHA256: *wailsSHA256, authImages: authImages}
+	wd := h.newWatchdog(preJ.Agent, *agentPipe, *agentTicket, false)
+	if err := wd.TakeoverHungAgent(context.Background()); err != nil {
+		return err
+	}
+	return writeJSON(out, map[string]any{
+		"takeover_completed": true,
+		"explorer_present":   prociso.HasExplorerShell(),
+	})
+}
 
-	wd := &supervisor.Watchdog{
+func (h *cliHostOps) newWatchdog(agentID journal.ProcessIdentity, agentPipe, agentTicket string, bound bool) *supervisor.Watchdog {
+	root := h.dataRoot
+	store := journal.NewStore(root)
+	return &supervisor.Watchdog{
 		Store: store,
 		Ops: supervisor.WatchdogOps{
 			SendSoftExit: func(ctx context.Context) (bool, error) {
@@ -78,30 +90,35 @@ func cmdWatchdogTakeover(args []string, out io.Writer) error {
 				if agentID.CreateTime100ns <= 0 {
 					return false, fmt.Errorf("journal.Agent pid=%d lacks create_time_100ns", agentID.PID)
 				}
-				ep := strings.TrimSpace(*agentPipe)
-				tok := strings.TrimSpace(*agentTicket)
-				if ep == "" || tok == "" {
-					if raw, rErr := os.ReadFile(agentIPCFilePath(root)); rErr == nil {
-						var rec agentIPCRecord
-						if json.Unmarshal(raw, &rec) == nil &&
-							rec.AgentPID == agentID.PID &&
-							rec.AgentCreateTime100ns == agentID.CreateTime100ns &&
-							strings.TrimSpace(rec.Endpoint) != "" &&
-							strings.TrimSpace(rec.Ticket) != "" {
-							ep = rec.Endpoint
-							tok = rec.Ticket
-						}
-					}
+				live, err := journal.ProcessAliveCheck(agentID.PID, agentID.CreateTime100ns)
+				if err != nil {
+					return false, errors.Join(prociso.ErrIPCUnauthorized, err)
 				}
-				if ep != "" && tok != "" {
-					if c, err := prociso.DialLocalIPCContext(ctx, ep, tok); err == nil {
-						_ = c.CallContext(ctx, "soft_exit", nil, nil)
-						_ = c.Close()
+				if !live {
+					return true, nil
+				}
+				if !bound {
+					// Standalone watchdog-takeover is never authorized to force-terminate
+					// an alive supervisor, even if IPC is unavailable or fails transiently;
+					// only the bound daemon watchdog owns hung-supervisor termination.
+					return false, fmt.Errorf("%w: active supervisor pid=%d is still alive and caller is unbound", prociso.ErrIPCUnauthorized, agentID.PID)
+				}
+				// Bound watchdog verifies the recorded endpoint before requesting soft-exit.
+				raw, readErr := os.ReadFile(agentIPCFilePath(root))
+				var rec agentIPCRecord
+				if readErr == nil && json.Unmarshal(raw, &rec) == nil && rec.AgentPID == agentID.PID &&
+					rec.AgentCreateTime100ns == agentID.CreateTime100ns && rec.Endpoint != "" && rec.Ticket != "" {
+					if (agentPipe != "" && agentPipe != rec.Endpoint) || (agentTicket != "" && agentTicket != rec.Ticket) {
+						return false, prociso.ErrIPCUnauthorized
+					}
+					err = requestSoftExit(ctx, rec, agentID)
+					if errors.Is(err, prociso.ErrIPCUnauthorized) {
+						return false, err
 					}
 				}
 				// Wait up to soft-exit deadline using kernel process wait.
-				if err := waitIdentityExit(ctx, agentID.PID, agentID.CreateTime100ns, 0, ""); err != nil {
-					return false, err
+				if waitErr := waitIdentityExit(ctx, agentID.PID, agentID.CreateTime100ns, 0, ""); waitErr != nil {
+					return false, errors.Join(err, waitErr)
 				}
 				return true, nil
 			},
@@ -115,25 +132,28 @@ func cmdWatchdogTakeover(args []string, out io.Writer) error {
 				return waitIdentityExit(ctx, pid, ct, timeout, fmt.Sprintf("VMM pid=%d still alive after %s", pid, timeout))
 			},
 			RestoreDesktopFirst: prociso.EnsureExplorerShellIfExpected,
-			RestoreHostWAL: func(_ context.Context, st *journal.Store, j *journal.SessionJournal) error {
-				return recoverJournalItems(st, j, root, "watchdog", authImages)
+			RestoreHostWAL: func(ctx context.Context, st *journal.Store, j *journal.SessionJournal) error {
+				return h.restore(ctx, st, j, "watchdog", j.BrokerLost)
 			},
-			RelaunchWails: func(ctx context.Context) error {
-				exe := strings.TrimSpace(*wailsExe)
-				if exe == "" {
-					return nil
-				}
-				return reclaim.WailsLauncher{ExePath: exe, ExpectedSHA256: *wailsSHA256}.RelaunchWails(ctx)
-			},
+			RelaunchWails: h.RelaunchWails,
 		},
 	}
-	if err := wd.TakeoverHungAgent(context.Background()); err != nil {
-		return err
+}
+
+func requestSoftExit(ctx context.Context, rec agentIPCRecord, agent journal.ProcessIdentity) error {
+	c, err := prociso.DialProcessIPC(ctx, rec.Endpoint, rec.Ticket, agent)
+	if err != nil {
+		return fmt.Errorf("soft-exit handshake: %w", err)
 	}
-	return writeJSON(out, map[string]any{
-		"takeover_completed": true,
-		"explorer_present":   prociso.HasExplorerShell(),
-	})
+	defer c.Close()
+	if err := c.CallContext(ctx, "soft_exit", nil, nil); err != nil {
+		var rejected prociso.RPCRejection
+		if errors.As(err, &rejected) {
+			return fmt.Errorf("%w: soft_exit rejected: %v", prociso.ErrIPCUnauthorized, err)
+		}
+		return fmt.Errorf("soft_exit RPC: %w", err)
+	}
+	return nil
 }
 
 func cmdIPCProbe(args []string, out io.Writer) error {

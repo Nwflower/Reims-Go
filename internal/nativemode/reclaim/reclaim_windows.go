@@ -253,20 +253,30 @@ func (s *RMSession) ShutdownRegistered() error {
 // RestoreAndEnd restarts any shutdown applications via RmRestart (even if
 // ShutdownRegistered partially failed) and closes the RM session handle.
 func (s *RMSession) RestoreAndEnd() error {
+	return s.end(true)
+}
+
+// EndSessionOnly releases RM ownership without requesting a restart.
+func (s *RMSession) EndSessionOnly() error { return s.end(false) }
+
+func (s *RMSession) end(restart bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.open {
 		return nil
 	}
 	var restartErr error
-	if s.shutdownDone {
+	if restart && s.shutdownDone {
 		r, _, _ := procRmRestart.Call(uintptr(s.handle), 0, 0)
 		if code := uint32(r); code != 0 {
 			restartErr = fmt.Errorf("RmRestart failed (win32=%d)", code)
 		}
 		s.shutdownDone = false
 	}
-	_, _, _ = procRmEndSession.Call(uintptr(s.handle))
+	r, _, _ := procRmEndSession.Call(uintptr(s.handle))
+	if r != 0 && restartErr == nil {
+		restartErr = fmt.Errorf("RmEndSession failed (win32=%d)", r)
+	}
 	s.open = false
 	s.verified = false
 	s.handle = 0
@@ -381,7 +391,7 @@ func postClose(pid uint32, createTime100ns int64, hwnds []uintptr) (bool, error)
 }
 
 func launchVerified(cleaned string) (uint32, error) {
-	return createImage(cleaned, nil)
+	return createImage(cleaned, nil, nil)
 }
 
 func lockImage(path string) (func(), error) {
@@ -404,7 +414,7 @@ func openLockedImage(path string) (*os.File, error) {
 	}
 	return os.NewFile(uintptr(h), path), nil
 }
-func launchWails(path, digest string) (uint32, error) {
+func launchWails(path, digest string, args []string) (uint32, error) {
 	unlock, err := lockImage(path)
 	if err != nil {
 		return 0, err
@@ -414,7 +424,7 @@ func launchWails(path, digest string) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return createImage(cleaned, func(pid uint32) error {
+	return createImage(cleaned, args, func(pid uint32) error {
 		live, err := InspectLiveProcess(pid)
 		if err != nil {
 			return err
@@ -434,7 +444,7 @@ func launchWails(path, digest string) (uint32, error) {
 	})
 }
 
-func createImage(cleaned string, verify func(uint32) error) (uint32, error) {
+func createImage(cleaned string, args []string, verify func(uint32) error) (uint32, error) {
 	exePtr, err := syscall.UTF16PtrFromString(cleaned)
 	if err != nil {
 		return 0, err
@@ -443,13 +453,25 @@ func createImage(cleaned string, verify func(uint32) error) (uint32, error) {
 	si.Cb = uint32(unsafe.Sizeof(si))
 	var pi windows.ProcessInformation
 	flags := uint32(windows.CREATE_NEW_PROCESS_GROUP | windows.NORMAL_PRIORITY_CLASS)
-	if err := windows.CreateProcess(exePtr, nil, nil, nil, false, flags, nil, nil, &si, &pi); err != nil {
+	cmd, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{cleaned}, args...)))
+	if err != nil {
+		return 0, err
+	}
+	if verify != nil {
+		flags |= windows.CREATE_SUSPENDED
+	}
+	if err := windows.CreateProcess(exePtr, cmd, nil, nil, false, flags, nil, nil, &si, &pi); err != nil {
 		return 0, fmt.Errorf("CreateProcess(%s): %w", cleaned, err)
 	}
-	_ = windows.CloseHandle(pi.Thread)
+	defer windows.CloseHandle(pi.Thread)
 	defer windows.CloseHandle(pi.Process)
 	if verify != nil {
 		if err := verify(pi.ProcessId); err != nil {
+			_ = windows.TerminateProcess(pi.Process, 1)
+			return 0, err
+		}
+		if _, err := windows.ResumeThread(pi.Thread); err != nil {
+			_ = windows.TerminateProcess(pi.Process, 1)
 			return 0, err
 		}
 	}

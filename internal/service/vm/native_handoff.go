@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -14,10 +16,33 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/handoff"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/prociso"
+	"github.com/Nwflower/reims-go/internal/nativemode/reclaim"
 )
 
+func discoverNativeHost(self string) (string, error) {
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	for _, name := range []string{"reims-host", "reims-native-agent"} {
+		path := filepath.Join(filepath.Dir(self), name+suffix)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("invalid native host at %s", path)
+		}
+		return path, nil
+	}
+	return "", fmt.Errorf("native host unavailable in %s", filepath.Dir(self))
+}
+
 // NativeHandoffRequest configures a cold-start handoff from the desktop shell
-// or CLI to the standalone zero-WebView2 reims-native-agent binary.
+// or CLI to the installed standalone host.
 type NativeHandoffRequest struct {
 	target           *driver.VMRef
 	DataRoot         string
@@ -38,8 +63,9 @@ type NativeHandoffRequest struct {
 // NativeHandoffService coordinates atomic v1.5 §2.1 cold-start handoff across
 // all registered drivers in lifecycle.Service.
 type NativeHandoffService struct {
-	gate *handoff.LaunchGate
-	lc   *lifecycle.Service
+	desktopExecutable func() (string, error)
+	gate              *handoff.LaunchGate
+	lc                *lifecycle.Service
 }
 
 // NewNativeHandoffService binds a LaunchGate to the driver-routed lifecycle.Service.
@@ -47,22 +73,22 @@ func NewNativeHandoffService(gate *handoff.LaunchGate, lc *lifecycle.Service) *N
 	if gate == nil {
 		gate = &handoff.LaunchGate{}
 	}
-	return &NativeHandoffService{gate: gate, lc: lc}
+	return &NativeHandoffService{gate: gate, lc: lc, desktopExecutable: os.Executable}
 }
 
 // HandoffToNativeAgent freezes new launches, drains in-flight starts,
 // re-enumerates every registered driver via lifecycle.Service.List (failing
 // closed on any enumeration error or active/unknown VM), emits a single-use
-// HandoffProof, spawns detached reims-native-agent, waits for its authenticated
+// HandoffProof, spawns the detached host, waits for its authenticated
 // same-user IPC "overlay_ready" ACK, and commits shell exit (rolling back both
 // the spawned Agent and proof on any failure or cancellation).
 func (s *NativeHandoffService) HandoffToNativeAgent(ctx context.Context, req NativeHandoffRequest) error {
 	if s == nil || s.lc == nil {
 		return errors.New("native handoff service requires lifecycle.Service")
 	}
-	if strings.TrimSpace(req.DataRoot) == "" || strings.TrimSpace(req.AgentExe) == "" ||
+	if strings.TrimSpace(req.DataRoot) == "" ||
 		strings.TrimSpace(req.VMMExe) == "" || strings.TrimSpace(req.ConfigPath) == "" {
-		return errors.New("native handoff requires data_root, agent_exe, vmm_exe, and config_path")
+		return errors.New("native handoff requires data_root, vmm_exe, and config_path")
 	}
 	if req.CommitShellQuit == nil {
 		return errors.New("native handoff requires CommitShellQuit callback")
@@ -136,6 +162,20 @@ func (s *NativeHandoffService) HandoffToNativeAgent(ctx context.Context, req Nat
 		},
 		CheckIndependentSurvival: indepFn,
 		LaunchAgentAndWaitOverlay: func(aCtx context.Context, proofPath string) error {
+			self, err := s.desktopExecutable()
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(req.AgentExe) == "" {
+				req.AgentExe, err = discoverNativeHost(self)
+				if err != nil {
+					return err
+				}
+			}
+			desktopArgs, err := desktopRelaunchArgs(self)
+			if err != nil {
+				return err
+			}
 			tickets := journal.NewTicketStore(ackWait + 5*time.Second)
 			ackTok, err := tickets.Issue()
 			if err != nil {
@@ -146,7 +186,7 @@ func (s *NativeHandoffService) HandoffToNativeAgent(ctx context.Context, req Nat
 			epName := fmt.Sprintf("reims-handoff-ack-%d-%d", selfPID, time.Now().UnixNano())
 			ackSrv, err := prociso.NewLocalIPCServer(epName, tickets, func(peer prociso.PeerIdentity, ipcReq prociso.IPCRequest) prociso.IPCResponse {
 				<-spawned
-				if ipcReq.Method != "overlay_ready" || peer.PID != identity.PID {
+				if ipcReq.Method != "overlay_ready" || !prociso.MatchesProcess(peer.PID, identity) {
 					err := errors.New("expected overlay_ready from the launched agent")
 					select {
 					case ackCommitted <- err:
@@ -175,6 +215,7 @@ func (s *NativeHandoffService) HandoffToNativeAgent(ctx context.Context, req Nat
 				"--vmm-exe", req.VMMExe,
 				"--config", req.ConfigPath,
 			}
+			agentArgs = append(agentArgs, desktopArgs...)
 			if strings.TrimSpace(req.VMName) != "" {
 				agentArgs = append(agentArgs, "--vm-name", req.VMName)
 			}
@@ -196,7 +237,7 @@ func (s *NativeHandoffService) HandoffToNativeAgent(ctx context.Context, req Nat
 			}
 			close(spawned)
 			if err != nil {
-				return fmt.Errorf("spawn reims-native-agent: %w", err)
+				return fmt.Errorf("spawn native host: %w", err)
 			}
 			if identity.PID == 0 || identity.CreateTime100ns <= 0 {
 				return errors.New("could not verify launched agent identity")
@@ -225,6 +266,18 @@ func (s *NativeHandoffService) HandoffToNativeAgent(ctx context.Context, req Nat
 		return errors.Join(err, fmt.Errorf("roll back native agent: %w", abortErr))
 	}
 	return err
+}
+
+func desktopRelaunchArgs(self string) ([]string, error) {
+	if err := reclaim.ValidateDesktopPath(self); err != nil {
+		fmt.Fprintf(os.Stderr, "native handoff: automatic desktop relaunch disabled: %v\n", err)
+		return nil, nil
+	}
+	digest, err := reclaim.HashFileSHA256(self)
+	if err != nil {
+		return nil, fmt.Errorf("hash desktop for trusted relaunch: %w", err)
+	}
+	return []string{"--wails-exe", self, "--wails-sha256", digest}, nil
 }
 
 // WaitForAgentACK joins the process waiter before returning. Only cancellation
@@ -263,7 +316,7 @@ func WaitForAgentACK(ctx context.Context, ack, exited <-chan error, cancel conte
 	case <-timer.C:
 		cancel()
 		<-exited
-		return fmt.Errorf("timed out waiting %s for reims-native-agent overlay_ready ACK", limit)
+		return fmt.Errorf("timed out waiting %s for native host overlay_ready ACK", limit)
 	}
 }
 

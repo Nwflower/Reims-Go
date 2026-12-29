@@ -98,9 +98,11 @@ func (a *App) ValidateSet(opts reims.SetOpts) ([]reims.ValidationIssue, error) {
 
 func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 	defer a.localizeNetworkError(&err)
-	if err := a.requireWritableDataRoot(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		return err
 	}
+	defer release()
 	unlock := a.lockVMNetwork(opts.Name)
 	defer unlock()
 	cur, err := a.GetVMDetail(opts.Name)
@@ -365,9 +367,11 @@ func (a *App) ApplyVMNetwork(name, mode, uplink string) (result VMNetworkSetting
 }
 
 func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) (VMNetworkSettings, error) {
-	if err := a.requireWritableDataRoot(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		return VMNetworkSettings{}, err
 	}
+	defer release()
 	if mode != "off" && mode != "nat" && mode != "bridge" {
 		return VMNetworkSettings{}, networkmsg.Error("mode_invalid", nil)
 	}

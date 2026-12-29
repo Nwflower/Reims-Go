@@ -14,6 +14,7 @@ import {
 import React, { useEffect, useState } from 'react'
 import { I18nKey, t } from '../i18n'
 import {
+  canStartNativeMode,
   defaultEndpointAction,
   type EndpointAction,
   guestFamilyOf,
@@ -30,6 +31,7 @@ import { ActionMenu } from '../ui/menu'
 import { HostIcon } from '../ui/themeVisuals'
 import { api } from '../wails'
 import { endpointActionLabel, endpointIcon, endpointKindLabel } from './vmPage/endpoints'
+import { NativeModeItem } from './vmPage/NativeModeItem'
 import { useVMThumbnail } from './vmPage/screen'
 
 function overviewEndpointLabel(locale: Locale, kind: string, action?: EndpointAction): string {
@@ -160,6 +162,7 @@ const VMOverviewCard: React.FC<CardProps> = ({
               <HostIcon name="start"><Play size={14} /></HostIcon> {tr('start')}
             </Menu.Item>
           )}
+          {canStartNativeMode(vm, state, features) && <NativeModeItem locale={locale} busy={vmBusy} onAction={onAction} />}
           {suspended && (
             <>
               <Menu.Item className="menu-item rg-p-menu-item" disabled={vmBusy || !canSuspend} onSelect={() => onAction('resume')}>

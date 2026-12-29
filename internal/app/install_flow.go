@@ -53,10 +53,11 @@ func pickCachedRecoveryInstaller(ic *installer.Client) (string, error) {
 
 // EnterRecovery routes the macOS recovery action through the lifecycle service.
 func (a *App) EnterRecovery(name string) error {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
 	raw, err := svc.InvokeAction(context.Background(), driver.NewVMRef("", name), "enter_recovery", nil)
 	if err != nil {
 		return err
@@ -84,10 +85,11 @@ func (a *App) EnterRecovery(name string) error {
 // complete cached installer in the installers directory is used. Returns the
 // attached file's base name.
 func (a *App) AttachInstaller(name, installerPath string) (string, error) {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return "", err
 	}
+	defer release()
 	c, err := a.client()
 	if err != nil {
 		return "", err
@@ -231,10 +233,11 @@ func (a *App) applyFinishInstallResult(driverID, name string, result map[string]
 // FinishInstall exits recovery through the owning driver and mirrors deferred
 // changes into the existing App pending-change model.
 func (a *App) FinishInstall(name string) error {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
 	vm, err := a.resolveVMInfo("", name)
 	if err != nil {
 		return err
@@ -258,10 +261,11 @@ func (a *App) FinishInstall(name string) error {
 // UpgradeDiskToNVMe switches an existing installed VM from legacy SATA/AHCI to
 // NVMe via `reims-ctl set --disk-controller nvme` (applies at next start if running).
 func (a *App) UpgradeDiskToNVMe(name string) error {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
 	c, err := a.client()
 	if err != nil {
 		return err

@@ -60,6 +60,11 @@ func readVMNote(dir string) string {
 
 // SetVMNote stores a short single-line note next to the VM directory.
 func (a *App) SetVMNote(driverID, name, note string) error {
+	release, err := a.beginVMStart()
+	if err != nil {
+		return err
+	}
+	defer release()
 	note = sanitizeVMNote(note)
 	dir := a.vmDirectoryForDriver(driverID, name)
 	if dir == "" {

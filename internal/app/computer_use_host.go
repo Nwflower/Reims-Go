@@ -262,10 +262,11 @@ func (a *App) handleComputerUseVMFinishInstall(ctx context.Context, raw json.Raw
 	if polled, ok := a.polledVMForDriver(vm.DriverID, vm.Name); ok && polled.State == "running" && polled.PID != nil && *polled.PID > 0 {
 		livePID = *polled.PID
 	}
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	var out any
 	err = a.withComputerUseVM(callCtx, vm.Directory, func(opCtx context.Context) error {
 		var invokeErr error
@@ -404,7 +405,13 @@ func (a *App) handleComputerUseVMClone(ctx context.Context, raw json.RawMessage,
 	}) {
 		return nil, fmt.Errorf("VM name %q is already taken", cloneName)
 	}
-	cloned, err := a.cloneVM(vm.DriverID, vm.Name, cloneName)
+	// Keep ownership persistence in the same drain as the clone.
+	svc, end, err := a.beginVMMutation()
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+	cloned, err := a.cloneVM(svc, vm.DriverID, vm.Name, cloneName)
 	if err != nil {
 		return nil, err
 	}

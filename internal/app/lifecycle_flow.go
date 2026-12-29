@@ -265,10 +265,11 @@ func (a *App) StopVM(driverID, name string, force bool) error {
 }
 
 func (a *App) stopVM(ctx context.Context, driverID, name string, force bool) error {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
 	return a.stopVMWithService(ctx, svc, driverID, name, force)
 }
 
@@ -320,10 +321,11 @@ func (a *App) stopVMWithService(ctx context.Context, svc *vmlifecycle.Service, d
 	})
 }
 func (a *App) EjectInstaller(driverID, name string) error {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
 	vm, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return err
@@ -365,7 +367,7 @@ func (a *App) RestartVM(driverID, name string) error {
 	ref := vm.Ref()
 	if ref.DriverID != driver.BuiltinReimsMacOSDriverID {
 		return a.withComputerUseVM(a.baseCtx(), vm.Directory, func(ctx context.Context) error {
-			if err := a.stopVM(ctx, ref.DriverID, ref.Name, false); err != nil {
+			if err := a.stopVMWithService(ctx, svc, ref.DriverID, ref.Name, false); err != nil {
 				return err
 			}
 			return a.startResolvedVMLocked(ctx, svc, vm)
@@ -380,10 +382,11 @@ func (a *App) DeleteVM(driverID, name string, keepFiles bool) error {
 }
 
 func (a *App) deleteVMContext(ctx context.Context, driverID, name string, keepFiles bool) error {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
 	d, vm, err := svc.ResolveForDelete(ctx, driverID, name)
 	if err != nil {
 		return err

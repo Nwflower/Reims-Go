@@ -16,15 +16,11 @@ func (a *App) SetDriverOptions(driverID, name string, changes map[string]any) er
 	if strings.TrimSpace(driverID) == "" || strings.TrimSpace(name) == "" || len(changes) == 0 {
 		return errors.New("expected a driver, VM name and settings")
 	}
-	release, err := a.beginVMStart()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
 	defer release()
-	svc, err := a.requireLifecycleService()
-	if err != nil {
-		return err
-	}
 	ctx := a.baseCtx()
 	d, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {

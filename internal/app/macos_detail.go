@@ -44,9 +44,11 @@ func (a *App) GetVMExtraDevices(name string) ([]reims.ExtraDevice, error) {
 }
 
 func (a *App) ChangeVMExtraDevice(name, action, value string) ([]reims.ExtraDevice, error) {
-	if err := a.requireWritableDataRoot(); err != nil {
+	end, err := a.beginVMStart()
+	if err != nil {
 		return nil, err
 	}
+	defer end()
 	unlock := a.lockVMNetwork(name)
 	defer unlock()
 	c, err := a.client()
@@ -86,9 +88,11 @@ func (a *App) GetVMUSB(name string) (reims.USBStatus, error) {
 }
 
 func (a *App) SetVMUSB(name, id string, selected bool) (reims.USBStatus, error) {
-	if err := a.requireWritableDataRoot(); err != nil {
+	releaseStart, err := a.beginVMStart()
+	if err != nil {
 		return reims.USBStatus{}, err
 	}
+	defer releaseStart()
 	c, err := a.client()
 	if err != nil {
 		return reims.USBStatus{}, err

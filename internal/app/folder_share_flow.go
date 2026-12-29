@@ -294,6 +294,11 @@ func (a *App) RemoveVMSharedFolder(name, folderID string) (SharedFolderSettings,
 }
 
 func (a *App) changeVMSharedFolder(vmName, vmDir, folderID, action, hostPath string, epoch uint64) (SharedFolderSettings, error) {
+	end, err := a.beginVMStart()
+	if err != nil {
+		return SharedFolderSettings{}, err
+	}
+	defer end()
 	if vmDir == "" {
 		return SharedFolderSettings{}, fmt.Errorf("VM %s has no directory", vmName)
 	}

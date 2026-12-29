@@ -395,6 +395,11 @@ func (a *App) populateGuestToolsDetail(d *reims.VMDetail, epoch uint64) {
 // and localhost bridge are active, builds the read-only REIMSTOOLS HFS+ disk,
 // and attaches it to the VM via `reims-ctl set --extra-args`.
 func (a *App) AttachGuestTools(name string) error {
+	end, err := a.beginVMStart()
+	if err != nil {
+		return err
+	}
+	defer end()
 	epoch := a.vmDeleteEpoch(name)
 	c, err := a.client()
 	if err != nil {
@@ -449,6 +454,11 @@ func (a *App) AttachGuestTools(name string) error {
 // DetachGuestTools removes the REIMSTOOLS installer USB disk from QEMU
 // extra-args while keeping the background clipboard/shared-folder bridge active.
 func (a *App) DetachGuestTools(name string) error {
+	end, err := a.beginVMStart()
+	if err != nil {
+		return err
+	}
+	defer end()
 	c, err := a.client()
 	if err != nil {
 		return err

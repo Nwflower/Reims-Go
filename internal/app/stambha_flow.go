@@ -15,14 +15,12 @@ import (
 
 // ApplyARMNetwork targets the driver explicitly: x86 and ARM guests may share a name.
 func (a *App) ApplyARMNetwork(name, uplink string) (err error) {
-	defer a.localizeNetworkError(&err)
-	if err := a.requireWritableDataRoot(); err != nil {
-		return err
-	}
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
+	defer a.localizeNetworkError(&err)
 	ref := driver.NewVMRef(driver.BuiltinStambhaDriverID, name)
 	return svc.Set(a.baseCtx(), ref, map[string]any{"bridge_uplink": uplink}, io.Discard, io.Discard)
 }

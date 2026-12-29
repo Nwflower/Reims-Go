@@ -74,9 +74,11 @@ func (a *App) ApplyVMSMBIOS(name string, id opencore.SMBIOSIdentity) (opencore.S
 	if err := a.requireMacOSEnabled(); err != nil {
 		return opencore.SMBIOSIdentity{}, err
 	}
-	if err := a.requireWritableDataRoot(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		return opencore.SMBIOSIdentity{}, err
 	}
+	defer release()
 	norm, err := opencore.NormalizeAndValidateSMBIOS(id)
 	if err != nil {
 		return opencore.SMBIOSIdentity{}, err

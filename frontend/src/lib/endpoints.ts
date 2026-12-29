@@ -62,6 +62,16 @@ export function driverRunnerReady(driverID?: string, host?: HostPlatform): boole
   return true
 }
 
+/** The desktop agent currently accepts the Linux VMM configuration format. */
+export function canStartNativeMode(
+  vm: Pick<VMListItem, 'driver_id' | 'state' | 'headless' | 'capabilities'> | VMInfo | null | undefined,
+  state: string | undefined,
+  features: Pick<VMFeatures, 'runnerReady' | 'window'>,
+): boolean {
+  return vm?.driver_id === 'reims.driver.linux-vmm' && vm.state === 'stopped' && state === 'stopped'
+    && !vm.headless && features.runnerReady && features.window && hasCap(vm.capabilities, 'native_display')
+}
+
 export interface VMFeatures {
   runnerReady: boolean
   macos: boolean

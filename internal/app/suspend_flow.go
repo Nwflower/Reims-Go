@@ -17,13 +17,11 @@ import (
 
 // SuspendVM saves a VM's running state and closes its QEMU process.
 func (a *App) SuspendVM(driverID, name string) error {
-	if err := a.requireWritableDataRoot(); err != nil {
-		return err
-	}
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
 	a.mu.Lock()
 	gt := a.guestTools
 	a.mu.Unlock()
@@ -46,7 +44,7 @@ func (a *App) SuspendVM(driverID, name string) error {
 	err = a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
 		var suspendErr error
 		res, suspendErr = svc.Suspend(operationCtx, ref, func(p driver.SuspendProgress) {
-			if pct, ok := suspendProgressPercent(p); ok {
+			if pct, ok := vmsvc.SuspendProgressPercent(p); ok {
 				if pct >= lastPct+25 || p.Status == "completed" {
 					lastPct = pct
 					a.emitVMLogForDriver(ref.DriverID, ref.Name, fmt.Sprintf("Suspend progress: %s (%d%%)", p.Status, pct))
@@ -244,13 +242,11 @@ func (a *App) registerResumeGuestTools(vm driver.VMInfo, epoch uint64, unicodeIn
 
 // DiscardSuspend deletes a stopped VM's saved execution state.
 func (a *App) DiscardSuspend(driverID, name string) error {
-	if err := a.requireWritableDataRoot(); err != nil {
-		return err
-	}
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
 	ctx := a.baseCtx()
 	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
@@ -283,27 +279,4 @@ func (a *App) beginSuspendTransition(key, displayName, state string) (func(), er
 		a.wakePoll()
 		a.emitStateChanged()
 	}, nil
-}
-
-func suspendProgressPercent(p driver.SuspendProgress) (int, bool) {
-	if p.Status == "completed" {
-		return 100, true
-	}
-	if p.Total <= 0 {
-		return 0, false
-	}
-	// With mapped-ram, zero pages are skipped so Transferred stays below Total;
-	// Total - Remaining tracks actual scan/save completion across all RAM.
-	done := p.Total - p.Remaining
-	if done < 0 {
-		done = 0
-	}
-	if done > p.Total {
-		done = p.Total
-	}
-	pct := int(done * 100 / p.Total)
-	if pct >= 100 {
-		pct = 99
-	}
-	return pct, true
 }

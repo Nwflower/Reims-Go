@@ -168,6 +168,11 @@ func (a *App) GetVMDriveShareSettings(name string) (DriveShareSettings, error) {
 
 // SetVMDriveShareSettings persists selected drive letters and applies access control immediately.
 func (a *App) SetVMDriveShareSettings(name string, enabled bool, drives []string) (DriveShareSettings, error) {
+	release, err := a.beginVMStart()
+	if err != nil {
+		return DriveShareSettings{}, err
+	}
+	defer release()
 	epoch := a.vmDeleteEpoch(name)
 	detail, err := a.getVMDetail(name, epoch)
 	if err != nil {

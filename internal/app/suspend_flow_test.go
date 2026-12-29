@@ -18,6 +18,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 type resumeGuestToolsDriver struct {
@@ -253,7 +254,7 @@ func TestSuspendProgressPercentTracksRemainingAcrossSparseRAM(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			pct, ok := suspendProgressPercent(tc.prog)
+			pct, ok := vmsvc.SuspendProgressPercent(tc.prog)
 			if pct != tc.pct || ok != tc.ok {
 				t.Fatalf("suspendProgressPercent(%+v) = (%d, %t), want (%d, %t)", tc.prog, pct, ok, tc.pct, tc.ok)
 			}

@@ -26,6 +26,7 @@ import { Button } from '../../ui/controls'
 import { ConfirmDialog } from '../../ui/dialog'
 import { ActionMenu } from '../../ui/menu'
 import { HostIcon } from '../../ui/themeVisuals'
+import { NativeModeItem } from './NativeModeItem'
 
 export function ShutdownButton({
   locale,
@@ -87,6 +88,7 @@ interface MoreMenuProps {
   locale: Locale
   vmKey: string
   running: boolean
+  canStartNative: boolean
   suspended: boolean
   transitioning: boolean
   busy: boolean
@@ -122,6 +124,7 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
   locale,
   vmKey,
   running,
+  canStartNative,
   suspended,
   transitioning,
   busy,
@@ -151,6 +154,7 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
   return (
     <>
     <ActionMenu key={vmKey} locale={locale} label={tr('more')} onCloseFocus={onCloseFocus}>
+      {canStartNative && <NativeModeItem locale={locale} busy={busy} onAction={onAction} />}
       {running && (
         <>
           {canSuspend && (

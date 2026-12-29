@@ -68,7 +68,7 @@ func (a *App) GetVMStats(driverID, name string) (VMStats, error) {
 	hosted := driver.IsHosted(vm.Capabilities)
 	var pids []uint32
 	if !hosted {
-		pids = a.vmProcessPIDs(ref, pid)
+		pids = a.vmProcesses().PIDs(ref, pid)
 	}
 	if stats.Running && !hosted && (pid > 0 || len(pids) > 0) {
 		if len(pids) > 0 {

@@ -285,3 +285,19 @@ func TestSpawnInRuntimeJobWithStdioCapturesIdentityAndKillsOnJobClose(t *testing
 	_ = proc.Stdout().Close()
 	_ = proc.Stderr().Close()
 }
+
+type nopCloser struct{}
+
+func (nopCloser) Close() error { return nil }
+
+func TestRunWithConnContextCommitsOnSuccessDespiteSimultaneousCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	err := runWithConnContext(ctx, nopCloser{}, func() error {
+		// Simulate ctx expiring right after receipt write succeeded cleanly.
+		cancel()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("runWithConnContext returned %v after fn succeeded cleanly, want nil", err)
+	}
+}

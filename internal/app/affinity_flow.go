@@ -113,6 +113,11 @@ func (a *App) GetVMAffinity(driverID, name string) (VMAffinityStatus, error) {
 // SetVMAffinity saves a VM's processor affinity mapping and immediately applies
 // it (plus EcoQoS power-throttling control) to the running QEMU process if active.
 func (a *App) SetVMAffinity(driverID, name string, req VMAffinityUpdate) (VMAffinityStatus, error) {
+	release, err := a.beginVMStart()
+	if err != nil {
+		return VMAffinityStatus{}, err
+	}
+	defer release()
 	if !host.Platform().CPUAffinity {
 		return VMAffinityStatus{}, fmt.Errorf("CPU affinity is unavailable on this host")
 	}
@@ -152,8 +157,9 @@ func (a *App) SetVMAffinity(driverID, name string, req VMAffinityUpdate) (VMAffi
 			pid = *vm.PID
 		}
 	}
-	if pid > 0 || a.brokerRunsVM(vm.DriverID, name) {
-		line, applyErr := a.applyVMAffinity(loc, rep, vm.Ref(), detail.Directory, globalAutoPin, pid, detail.CPUs, true)
+	processes := a.vmProcesses()
+	if pid > 0 || processes.Managed(vm.DriverID, name) {
+		line, applyErr := processes.ApplyAffinity(loc, rep, vm.Ref(), detail.Directory, globalAutoPin, pid, detail.CPUs, true)
 		if line != "" {
 			a.emitVMLogForDriver(driverID, name, line)
 		}

@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"strings"
 	"time"
@@ -10,7 +9,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
@@ -95,9 +93,10 @@ func (p *vmPoller) tick(ctx context.Context) {
 	// Only VMs whose process the host neither spawned (the broker watches
 	// those through their job) nor leaves to the driver (hosted) need a
 	// per-PID exit watcher.
+	processes := a.vmProcesses()
 	procVMs := make([]driver.VMListItem, 0, len(vms))
 	for _, vm := range vms {
-		if !driver.IsHosted(vm.Capabilities) && !a.brokerRunsVM(vm.DriverID, vm.Name) {
+		if !driver.IsHosted(vm.Capabilities) && !processes.Managed(vm.DriverID, vm.Name) {
 			procVMs = append(procVMs, vm)
 		}
 	}
@@ -200,7 +199,7 @@ func (a *App) recordVMList(vms []driver.VMListItem) vmListChange {
 				delete(a.vm.pendingChanges, key)
 			}
 		}
-		fmt.Fprintf(&sig, "%s:%s:%t:%s:%s:%s:%s;", key, vm.State, vm.Headless, a.vm.transitions[key], vm.Phase, readyToken(vm.Ready), endpointSignature(vm.Endpoints))
+		vmsvc.AppendPollSignature(&sig, key, a.vm.transitions[key], vm)
 	}
 	change.signature = sig.String()
 
@@ -342,7 +341,7 @@ func (p *vmPoller) pinStarted(vms []driver.VMListItem, loc i18n.Locale, autoPin 
 		}
 		details[vmKeyForDriver(vm.DriverID, vm.Name)] = det
 		ref := driver.NewVMRef(vm.DriverID, vm.Name)
-		if line, _ := p.a.applyVMAffinity(loc, p.host, ref, vmDir, autoPin, pid, det.CPUs, false); line != "" {
+		if line, _ := p.a.vmProcesses().ApplyAffinity(loc, p.host, ref, vmDir, autoPin, pid, det.CPUs, false); line != "" {
 			p.a.emitVMLogForDriver(vm.DriverID, vm.Name, line)
 		}
 	}
@@ -354,19 +353,24 @@ func (a *App) listVMsInternal(ctx context.Context) ([]driver.VMListItem, error) 
 	if err != nil {
 		return nil, err
 	}
-	return listVMsWithService(ctx, svc)
+	return vmsvc.ListItems(ctx, svc)
 }
 
-func listVMsWithService(ctx context.Context, svc *vmlifecycle.Service) ([]driver.VMListItem, error) {
-	vms, err := svc.List(ctx)
-	out := make([]driver.VMListItem, 0, len(vms))
-	for _, vm := range vms {
-		out = append(out, driver.VMListItem{
-			Name: vm.Name, DriverID: vm.DriverID, Dir: vm.Directory, PID: vm.PID, State: vm.State, Headless: vm.Headless,
-			Capabilities: vm.Capabilities, GuestOS: vm.GuestOS, Phase: vm.Phase, Ready: vm.Ready, Endpoints: vm.Endpoints,
-		})
+// stateTable returns the table of driver-reported VM states (nil-safe to use).
+func (a *App) stateTable() *driver.StateTable {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.vmStateTable
+}
+
+func (a *App) vmProcesses() vmsvc.Processes {
+	a.mu.Lock()
+	mgr := a.pluginMgr
+	a.mu.Unlock()
+	if mgr == nil {
+		return vmsvc.Processes{}
 	}
-	return out, err
+	return vmsvc.Processes{Broker: mgr.Broker()}
 }
 
 // runningPIDs is the set of process IDs of the running VMs.

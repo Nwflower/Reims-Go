@@ -147,3 +147,27 @@ func ApplyResumedAffinity(ctx context.Context, lc *lifecycle.Service, cfg *confi
 	}
 	return ""
 }
+
+// SuspendProgressPercent normalizes mapped-ram and conventional driver progress.
+func SuspendProgressPercent(p driver.SuspendProgress) (int, bool) {
+	if p.Status == "completed" {
+		return 100, true
+	}
+	if p.Total <= 0 {
+		return 0, false
+	}
+	// With mapped-ram, zero pages are skipped so Transferred stays below Total;
+	// Total - Remaining tracks actual scan/save completion across all RAM.
+	done := p.Total - p.Remaining
+	if done < 0 {
+		done = 0
+	}
+	if done > p.Total {
+		done = p.Total
+	}
+	pct := int(done * 100 / p.Total)
+	if pct >= 100 {
+		pct = 99
+	}
+	return pct, true
+}

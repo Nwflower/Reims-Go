@@ -33,9 +33,38 @@ type IPCRequest struct {
 
 // IPCResponse is one bounded JSON-lines response.
 type IPCResponse struct {
-	OK     bool            `json:"ok"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  string          `json:"error,omitempty"`
+	OK      bool            `json:"ok"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   string          `json:"error,omitempty"`
+	Receipt string          `json:"receipt,omitempty"`
+	// OnDelivery opts into a read receipt on this authenticated connection.
+	// The callback must not block or close the server.
+	OnDelivery func(error) `json:"-"`
+}
+
+// Deliver writes an unbuffered reply. A successful pipe write alone does not
+// prove delivery: disconnecting a Windows pipe can discard unread bytes.
+func (r IPCResponse) Deliver(w io.Writer, br *bufio.Reader) (err error) {
+	if r.OnDelivery == nil {
+		return WriteBoundedJSON(w, r)
+	}
+	defer func() { r.OnDelivery(err) }()
+	r.Receipt = journal.GenerateSessionID()
+	if err = WriteBoundedJSON(w, r); err != nil {
+		return err
+	}
+	line, err := ReadBoundedLine(br)
+	if err != nil {
+		return err
+	}
+	var receipt string
+	if err = json.Unmarshal(line, &receipt); err != nil {
+		return err
+	}
+	if receipt == "" || receipt != r.Receipt {
+		return errors.New("invalid IPC delivery receipt")
+	}
+	return nil
 }
 
 // PeerIdentity identifies a connected local IPC client verified by the OS kernel.
@@ -69,7 +98,10 @@ func WriteBoundedJSON(w io.Writer, v any) error {
 		return ErrIPCFrameTooLarge
 	}
 	raw = append(raw, '\n')
-	_, err = w.Write(raw)
+	n, err := w.Write(raw)
+	if n != len(raw) && err == nil {
+		return io.ErrShortWrite
+	}
 	return err
 }
 
@@ -176,11 +208,13 @@ func serveIPCConnection(rw io.ReadWriter, peer PeerIdentity, expectedUserSID str
 				return
 			}
 			authed = true
-			_ = WriteBoundedJSON(rw, IPCResponse{OK: true})
+			if err := WriteBoundedJSON(rw, IPCResponse{OK: true}); err != nil {
+				return
+			}
 			continue
 		}
 		resp := handler(peer, req)
-		if err := WriteBoundedJSON(rw, resp); err != nil {
+		if err := resp.Deliver(rw, br); err != nil {
 			return
 		}
 	}
@@ -212,6 +246,9 @@ func runWithConnContext(ctx context.Context, conn io.Closer, fn func() error) er
 	}()
 	err := fn()
 	close(done)
+	if err == nil {
+		return nil
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -282,7 +319,12 @@ func (c *LocalIPCClient) CallContext(ctx context.Context, method string, params 
 			return errors.New(resp.Error)
 		}
 		if out != nil && len(resp.Result) > 0 {
-			return json.Unmarshal(resp.Result, out)
+			if err := json.Unmarshal(resp.Result, out); err != nil {
+				return err
+			}
+		}
+		if resp.Receipt != "" {
+			return WriteBoundedJSON(c.conn, resp.Receipt)
 		}
 		return nil
 	})

@@ -1,8 +1,7 @@
-package app
+package vm
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
@@ -11,56 +10,23 @@ import (
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
-// readyToken and endpointSignature fold a VM's readiness and endpoints into
-// the poll signature, so the UI refreshes when a driver flips them.
-func readyToken(ready *bool) string {
-	switch {
-	case ready == nil:
-		return "?"
-	case *ready:
-		return "1"
-	default:
-		return "0"
-	}
+// Processes groups VM process operations against one broker snapshot.
+// A nil broker falls back to the driver-reported root PID.
+type Processes struct {
+	Broker *plugin.Broker
 }
 
-func endpointSignature(eps []driver.VMEndpoint) string {
-	var b strings.Builder
-	for _, ep := range eps {
-		fmt.Fprintf(&b, "%s/%t,", ep.Kind, ep.Ready)
-	}
-	return b.String()
-}
-
-// stateTable returns the table of driver-reported VM states (nil-safe to use).
-func (a *App) stateTable() *driver.StateTable {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.vmStateTable
-}
-
-// broker returns the plugin broker, or nil before plugins start.
-func (a *App) broker() *plugin.Broker {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
-	if mgr == nil {
-		return nil
-	}
-	return mgr.Broker()
-}
-
-// brokerRunsVM reports whether the host spawned a still-running process tree
+// Managed reports whether the host spawned a still-running process tree
 // for the VM on a driver's behalf; the broker's job watches that tree.
-func (a *App) brokerRunsVM(driverID, name string) bool {
-	br := a.broker()
+func (p Processes) Managed(driverID, name string) bool {
+	br := p.Broker
 	return br != nil && driverID != "" && br.IsManagedVMRunning(driverID, name)
 }
 
-// vmProcessPIDs lists every process of a VM: the whole job tree when the host
+// PIDs lists every process of a VM: the whole job tree when the host
 // spawned it for a driver, else only rootPID.
-func (a *App) vmProcessPIDs(ref driver.VMRef, rootPID int) []uint32 {
-	if br := a.broker(); br != nil {
+func (p Processes) PIDs(ref driver.VMRef, rootPID int) []uint32 {
+	if br := p.Broker; br != nil {
 		if pids := br.ManagedVMPIDs(ref.DriverID, ref.Name); len(pids) > 0 {
 			return pids
 		}
@@ -71,11 +37,11 @@ func (a *App) vmProcessPIDs(ref driver.VMRef, rootPID int) []uint32 {
 	return nil
 }
 
-// applyVMAffinity applies the VM's saved CPU affinity. A VM the host spawned in
+// ApplyAffinity applies the VM's saved CPU affinity. A VM the host spawned in
 // a per-VM job is limited through the job, so children the launcher starts
 // later are covered; other VMs are pinned by PID.
-func (a *App) applyVMAffinity(loc i18n.Locale, rep host.Report, ref driver.VMRef, vmDir string, globalAutoPin bool, pid, vcpus int, force bool) (string, error) {
-	br := a.broker()
+func (p Processes) ApplyAffinity(loc i18n.Locale, rep host.Report, ref driver.VMRef, vmDir string, globalAutoPin bool, pid, vcpus int, force bool) (string, error) {
+	br := p.Broker
 	if br == nil || !br.IsManagedVMRunning(ref.DriverID, ref.Name) {
 		return vmstart.ApplyVMAffinity(loc, rep, vmDir, globalAutoPin, pid, vcpus, force)
 	}

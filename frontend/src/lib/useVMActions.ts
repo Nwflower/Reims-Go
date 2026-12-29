@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { I18nKey, parseAppError, t } from '../i18n'
-import { isMacOSDriver, primaryVMAccess, vmFeatures, type VMFeatures } from './endpoints'
+import { canStartNativeMode, isMacOSDriver, primaryVMAccess, vmFeatures, type VMFeatures } from './endpoints'
 import type { useVMBusy } from './useVMBusy'
 import { vmRefKey } from './vmRef'
 import { resolveVMSettingsTarget } from './vmSettingsFlow'
@@ -13,6 +13,7 @@ const errText = (e: unknown) => parseAppError(e).summary
 
 const failKey: Record<VMBusyAction, I18nKey> = {
   start: 'failStart',
+  startNativeMode: 'failStart',
   suspend: 'failSuspend',
   resume: 'failResume',
   discardSuspend: 'failDiscardSuspend',
@@ -226,6 +227,9 @@ export function useVMActions(opts: {
     }
     switch (action) {
       case 'start': return runVMAction(key, action, () => api.StartVM(actionDriverID, name))
+      case 'startNativeMode':
+        if (showReadOnly || state?.quit_mode || !canStartNativeMode(actionVM, state?.transitions[key] ?? actionVM?.state, features)) return
+        return runVMAction(key, action, () => api.StartVMNativeMode(actionDriverID, name))
       case 'suspend': return runVMAction(key, action, () => api.SuspendVM(actionDriverID, name), tr('toastSuspended', { name }))
       case 'resume': return runVMAction(key, action, () => api.ResumeVM(actionDriverID, name), tr('toastResumed', { name }))
       case 'discardSuspend': return setDiscardSuspendTarget(key)

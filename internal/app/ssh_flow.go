@@ -64,6 +64,11 @@ func (a *App) GetVMSSHUser(driverID, name string) string {
 
 // SetVMSSHUser persists the preferred SSH login user for a VM.
 func (a *App) SetVMSSHUser(driverID, name, user string) error {
+	release, err := a.beginVMStart()
+	if err != nil {
+		return err
+	}
+	defer release()
 	user = strings.TrimSpace(user)
 	if user != "" && !safeSSHUserRe.MatchString(user) {
 		return fmt.Errorf("invalid SSH username %q", user)

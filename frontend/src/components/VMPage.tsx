@@ -17,6 +17,7 @@ import { hasVisibleDialog } from '../lib/dialogState'
 import { isWindowsRawDevicePath } from '../lib/diskPaths'
 import {
   canShowMacOSRestorePoints,
+  canStartNativeMode,
   defaultEndpointAction,
   endpointKey,
   guestFamilyOf,
@@ -288,7 +289,7 @@ export const VMPage: React.FC<Props> = ({
   if (state === 'stopped' && features.runnerReady) {
     primary = (
       <Tip label={tr('start')} shortcut={PRIMARY_SHORTCUT}>
-        <Button variant="primary" icon={<Play size={14} aria-hidden="true" />} busy={busyAction === 'start'} disabled={busy} onClick={() => onAction('start')}>
+        <Button variant="primary" icon={<Play size={14} aria-hidden="true" />} busy={busyAction === 'start' || busyAction === 'startNativeMode'} disabled={busy} onClick={() => onAction('start')}>
           {tr('start')}
         </Button>
       </Tip>
@@ -479,6 +480,7 @@ export const VMPage: React.FC<Props> = ({
               locale={locale}
               vmKey={vmKey}
               running={running}
+              canStartNative={canStartNativeMode(vmInfo, state, features)}
               suspended={suspended}
               transitioning={transitioning}
               busy={busy}

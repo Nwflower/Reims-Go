@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -19,6 +19,7 @@ import (
 // NativeHandoffRequest configures a cold-start handoff from the desktop shell
 // or CLI to the standalone zero-WebView2 reims-native-agent binary.
 type NativeHandoffRequest struct {
+	target           *driver.VMRef
 	DataRoot         string
 	AgentExe         string
 	VMName           string
@@ -77,14 +78,10 @@ func (s *NativeHandoffService) HandoffToNativeAgent(ctx context.Context, req Nat
 	indepFn := req.CheckIndependent
 	if indepFn == nil {
 		indepFn = func(context.Context) error {
-			inJob, err := prociso.IsCurrentProcessInJob()
-			if err != nil {
-				return err
-			}
-			if inJob {
-				return prociso.ErrBreakawayDenied
-			}
-			return nil
+			// A job-bound parent can still launch independently. The default
+			// spawner verifies the suspended child's job membership before resume.
+			_, err := prociso.IsCurrentProcessInJob()
+			return err
 		}
 	}
 
@@ -94,29 +91,48 @@ func (s *NativeHandoffService) HandoffToNativeAgent(ctx context.Context, req Nat
 		return fmt.Errorf("failed to resolve current process creation time (pid=%d)", selfPID)
 	}
 
-	var procMu sync.Mutex
 	var launchedProc *prociso.ManagedProcess
+	var identity journal.ProcessIdentity
+	var abortErr error
+	freeze := req.FreezeNewStarts
+	if freeze == nil {
+		freeze = s.gate.FreezeAndDrain
+	}
+	defer func() {
+		if launchedProc != nil {
+			launchedProc.Close()
+		}
+	}()
 
-	return s.gate.ExecuteHandoff(ctx, handoff.GateDeps{
-		FreezeNewStarts:      req.FreezeNewStarts,
+	err := s.gate.ExecuteHandoff(ctx, handoff.GateDeps{
+		FreezeNewStarts: func() (func(), error) {
+			unfreeze, err := freeze()
+			return func() {
+				if unfreeze != nil && !errors.Is(abortErr, ErrAgentTerminationUnconfirmed) {
+					unfreeze()
+				}
+			}, err
+		},
 		DataRoot:             req.DataRoot,
 		WailsPID:             selfPID,
 		WailsCreateTime100ns: selfCT,
 		Store:                journal.NewStore(req.DataRoot),
 		ListAllVMs: func(lCtx context.Context) ([]driver.VMListItem, error) {
-			vms, err := s.lc.List(lCtx)
-			if err != nil {
-				return nil, err
+			items, err := ListItems(lCtx, s.lc)
+			active, probeErr := s.lc.HasActiveSessions(lCtx)
+			if err != nil || probeErr != nil {
+				return nil, errors.Join(err, probeErr)
 			}
-			items := make([]driver.VMListItem, 0, len(vms))
-			for _, v := range vms {
-				items = append(items, driver.VMListItem{
-					DriverID: v.DriverID,
-					Name:     v.Name,
-					State:    v.State,
-				})
+			if active {
+				return nil, handoff.ErrActiveVMExists
 			}
-			return items, nil
+			if req.target != nil && !slices.ContainsFunc(items, func(vm driver.VMListItem) bool {
+				return driver.NewVMRef(vm.DriverID, vm.Name) == *req.target && vm.Dir == req.VMDir && vm.State == "stopped" &&
+					!vm.Headless && driver.HasCapability(vm.Capabilities, driver.CapNativeDisplay)
+			}) {
+				return nil, fmt.Errorf("native target %s changed during handoff", req.target.Key())
+			}
+			return items, err
 		},
 		CheckIndependentSurvival: indepFn,
 		LaunchAgentAndWaitOverlay: func(aCtx context.Context, proofPath string) error {
@@ -125,17 +141,25 @@ func (s *NativeHandoffService) HandoffToNativeAgent(ctx context.Context, req Nat
 			if err != nil {
 				return err
 			}
-			ackCh := make(chan struct{}, 1)
+			ackCommitted := make(chan error, 1)
+			spawned := make(chan struct{})
 			epName := fmt.Sprintf("reims-handoff-ack-%d-%d", selfPID, time.Now().UnixNano())
-			ackSrv, err := prociso.NewLocalIPCServer(epName, tickets, func(_ prociso.PeerIdentity, ipcReq prociso.IPCRequest) prociso.IPCResponse {
-				if ipcReq.Method == "overlay_ready" {
+			ackSrv, err := prociso.NewLocalIPCServer(epName, tickets, func(peer prociso.PeerIdentity, ipcReq prociso.IPCRequest) prociso.IPCResponse {
+				<-spawned
+				if ipcReq.Method != "overlay_ready" || peer.PID != identity.PID {
+					err := errors.New("expected overlay_ready from the launched agent")
 					select {
-					case ackCh <- struct{}{}:
+					case ackCommitted <- err:
 					default:
 					}
-					return prociso.IPCResponse{OK: true}
+					return prociso.IPCResponse{Error: err.Error()}
 				}
-				return prociso.IPCResponse{OK: false, Error: "unknown method"}
+				return prociso.IPCResponse{OK: true, OnDelivery: func(err error) {
+					select {
+					case ackCommitted <- err:
+					default:
+					}
+				}}
 			})
 			if err != nil {
 				return fmt.Errorf("start handoff ACK IPC: %w", err)
@@ -165,35 +189,66 @@ func (s *NativeHandoffService) HandoffToNativeAgent(ctx context.Context, req Nat
 			}
 
 			proc, err := spawnFn(req.AgentExe, agentArgs, req.VMDir)
+			launchedProc = proc
+			if proc != nil {
+				identity.PID = proc.PID
+				identity.CreateTime100ns, _ = journal.ProcessCreateTime100ns(proc.PID)
+			}
+			close(spawned)
 			if err != nil {
 				return fmt.Errorf("spawn reims-native-agent: %w", err)
 			}
-			procMu.Lock()
-			launchedProc = proc
-			procMu.Unlock()
-
+			if identity.PID == 0 || identity.CreateTime100ns <= 0 {
+				return errors.New("could not verify launched agent identity")
+			}
 			timer := time.NewTimer(ackWait)
 			defer timer.Stop()
-			select {
-			case <-ackCh:
-				return nil
-			case <-aCtx.Done():
-				return aCtx.Err()
-			case <-timer.C:
-				return fmt.Errorf("timed out waiting %s for reims-native-agent overlay_ready ACK", ackWait)
+			poll := time.NewTicker(25 * time.Millisecond)
+			defer poll.Stop()
+			for {
+				select {
+				case err := <-ackCommitted:
+					if err != nil {
+						return fmt.Errorf("overlay ACK delivery: %w", err)
+					}
+					return nil
+				case <-poll.C:
+					if err := checkAgentRunning(proc); err != nil {
+						return err
+					}
+				case <-aCtx.Done():
+					return aCtx.Err()
+				case <-timer.C:
+					return fmt.Errorf("timed out waiting %s for reims-native-agent overlay_ready ACK", ackWait)
+				}
 			}
 		},
-		AbortLaunchedAgent: func(context.Context) error {
-			procMu.Lock()
-			proc := launchedProc
-			launchedProc = nil
-			procMu.Unlock()
-			if proc == nil {
-				return nil
+		AbortLaunchedAgent: func(ctx context.Context) error {
+			if launchedProc != nil {
+				abortErr = abortNativeAgent(ctx, req.DataRoot, launchedProc, identity)
 			}
-			defer proc.Close()
-			return proc.TerminateAndWait(3 * time.Second)
+			return abortErr
 		},
-		CommitWailsQuit: req.CommitShellQuit,
+		CommitWailsQuit: func() error {
+			if err := checkAgentRunning(launchedProc); err != nil {
+				return fmt.Errorf("%w: %v", handoff.ErrAgentLaunchUnconfirmed, err)
+			}
+			return req.CommitShellQuit()
+		},
 	})
+	if abortErr != nil {
+		return errors.Join(err, fmt.Errorf("roll back native agent: %w", abortErr))
+	}
+	return err
+}
+
+func checkAgentRunning(proc *prociso.ManagedProcess) error {
+	exited, err := proc.Wait(0)
+	if err != nil {
+		return err
+	}
+	if exited {
+		return errors.New("native agent exited before handoff commit")
+	}
+	return nil
 }

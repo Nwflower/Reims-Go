@@ -16,6 +16,7 @@ import (
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/tray"
 )
 
@@ -48,7 +49,8 @@ type vmInventoryController struct {
 	installSupervisedElsewhere map[string]time.Time
 	nextWatcherID              uint64
 	deleteEpochs               map[string]uint64
-	starts                     sync.WaitGroup
+	mutations                  int
+	drained                    chan struct{}
 	createCtx                  context.Context
 	cancelCreates              context.CancelFunc
 	lastVMs                    []driver.VMListItem
@@ -235,6 +237,7 @@ type desktopShellController struct {
 	trayMgr            *tray.Manager
 	allowQuit          bool
 	quitMode           string
+	nativeRuntime      vmsvc.NativeRuntimeResolver
 	imeBridge          *host.IMEBridge
 	uiHealth           uiHealthState
 	themeMode          string

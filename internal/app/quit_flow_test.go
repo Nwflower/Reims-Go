@@ -18,6 +18,7 @@ import (
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 func TestStopListedVMs(t *testing.T) {
@@ -36,7 +37,7 @@ func TestStopListedVMs(t *testing.T) {
 					{Name: "two", State: "running"}, {Name: "saved", State: "suspended"}, {Name: "three", State: "running"},
 				}
 				var calls []string
-				err := stopListedVMs(t.Context(), i18n.ZhCN, func(context.Context) ([]driver.VMListItem, error) {
+				err := vmsvc.StopListedVMs(t.Context(), i18n.ZhCN, func(context.Context) ([]driver.VMListItem, error) {
 					return vms, nil
 				}, func(ctx context.Context, vm driver.VMListItem) error {
 					name := vm.Name

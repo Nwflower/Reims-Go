@@ -273,6 +273,7 @@ export type DriverSummary = driver.DriverSummary
 /** A "reims:log" event (internal/app/app.go emitLog); not a Go struct, so not generated. */
 export type VMAction =
   | 'start'
+  | 'startNativeMode'
   | 'suspend'
   | 'resume'
   | 'discardSuspend'

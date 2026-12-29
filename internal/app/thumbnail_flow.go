@@ -138,7 +138,7 @@ func (a *App) FocusVMWindow(driverID, name string) error {
 	if vm.PID != nil {
 		rootPID = *vm.PID
 	}
-	pids := a.vmProcessPIDs(info.Ref(), rootPID)
+	pids := a.vmProcesses().PIDs(info.Ref(), rootPID)
 	if len(pids) == 0 {
 		return fmt.Errorf("VM %s is not running", name)
 	}
@@ -196,7 +196,7 @@ func (a *App) ToggleVMFullscreen(driverID, name string) (bool, error) {
 		if listed.PID != nil {
 			rootPID = *listed.PID
 		}
-		pids := a.vmProcessPIDs(vm.Ref(), rootPID)
+		pids := a.vmProcesses().PIDs(vm.Ref(), rootPID)
 		if len(pids) == 0 {
 			return false, i18n.NewCodedError(loc, "E_VM_NOT_RUNNING", "err.vm_not_running", vars, nil)
 		}
@@ -293,7 +293,7 @@ func (a *App) captureThumb(driverID, name, path string) (VMThumbnail, bool) {
 		if vm.PID != nil {
 			rootPID = *vm.PID
 		}
-		if host.ForegroundInPIDs(a.vmProcessPIDs(info.Ref(), rootPID)) {
+		if host.ForegroundInPIDs(a.vmProcesses().PIDs(info.Ref(), rootPID)) {
 			return VMThumbnail{}, false
 		}
 	}

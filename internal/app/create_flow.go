@@ -304,6 +304,11 @@ type ProvisionRequest struct {
 // (hash-only), skips Setup Assistant & Keyboard Setup Assistant, and optionally
 // stages Guest Tools for first login.
 func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
+	end, err := a.beginVMStart()
+	if err != nil {
+		return err
+	}
+	defer end()
 	password := req.Password
 	req.Password = ""
 	defer func() { password = "" }()

@@ -39,9 +39,11 @@ func (a *App) GetVMTimezone(driverID, name string) (VMTimezoneStatus, error) {
 }
 
 func (a *App) SetVMTimezone(driverID, name, setting string) (VMTimezoneStatus, error) {
-	if err := a.requireWritableDataRoot(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		return VMTimezoneStatus{}, err
 	}
+	defer release()
 	switch setting {
 	case "", "host", "off":
 	default:

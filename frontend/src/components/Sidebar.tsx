@@ -24,7 +24,8 @@ import { I18nKey, localeDir, t } from '../i18n'
 import { hasVisibleDialog } from '../lib/dialogState'
 import { shortcut } from '../lib/shortcuts'
 import type { HostPlatform } from '../lib/hostCapabilities'
-import { guestFamilyOf, vmFeatures, type VMFeatures } from '../lib/endpoints'
+import { nativeModeLabel } from '../i18n/nativeMode'
+import { canStartNativeMode, guestFamilyOf, vmFeatures, type VMFeatures } from '../lib/endpoints'
 import type { VMIconsMap } from '../lib/vmIconPrefs'
 import { vmRefKey } from '../lib/vmRef'
 import { VersionArt } from '../macos/VersionArt'
@@ -289,6 +290,11 @@ export const Sidebar: React.FC<Props> = ({
                       {stopped && features.runnerReady && (
                         <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(key, 'start')}>
                           <HostIcon name="start"><Play size={14} /></HostIcon> {tr('start')}
+                        </Ctx.Item>
+                      )}
+                      {canStartNativeMode(vm, st, features) && (
+                        <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(key, 'startNativeMode')}>
+                          <Maximize2 size={14} aria-hidden="true" /> {nativeModeLabel(locale)}
                         </Ctx.Item>
                       )}
                       {suspended && (

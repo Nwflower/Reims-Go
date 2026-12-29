@@ -10,10 +10,11 @@ import (
 
 // ResizeVMDisk expands a stopped VM's virtual disk through its owning driver.
 func (a *App) ResizeVMDisk(driverID, name, newSize string) (driver.DiskResizeResult, error) {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return driver.DiskResizeResult{}, err
 	}
+	defer release()
 	ref := driver.VMRef{DriverID: driverID, Name: name}
 	taskCtx, cancel := context.WithCancel(a.baseCtx())
 	defer cancel()
@@ -43,10 +44,11 @@ func (a *App) OptimizeVMDisk(driverID, name string) (driver.DiskCompactResult, e
 }
 
 func (a *App) runCompactVMDisk(driverID, name string, optimize bool) (driver.DiskCompactResult, error) {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return driver.DiskCompactResult{}, err
 	}
+	defer release()
 	ref := driver.VMRef{DriverID: driverID, Name: name}
 	taskCtx, cancel := context.WithCancel(a.baseCtx())
 	defer cancel()

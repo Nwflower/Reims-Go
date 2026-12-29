@@ -240,7 +240,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	published = true
 	a.driverRouter = drvRouter
 	a.vmStateTable = stateTable
-	a.lifecycleSvc = vmlifecycle.New(mgr.Registry(), drvRouter, a.startHookPayload)
+	a.lifecycleSvc = vmlifecycle.New(mgr.Registry(), drvRouter, a.startHookPayload).WithSidecarCall(mgr.CallSidecar)
 	a.shell.runtimeKinds = kindReg
 	a.bumpControlGenLocked()
 	a.shell.finishReloadLocked()

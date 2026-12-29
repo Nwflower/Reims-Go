@@ -99,18 +99,11 @@ func cmdWatchdogTakeover(args []string, out io.Writer) error {
 						_ = c.Close()
 					}
 				}
-				// Wait up to soft-exit deadline to confirm clean Agent exit.
-				for {
-					alive, err := journal.ProcessAliveCheck(agentID.PID, agentID.CreateTime100ns)
-					if err == nil && !alive {
-						return true, nil
-					}
-					select {
-					case <-ctx.Done():
-						return false, ctx.Err()
-					case <-time.After(50 * time.Millisecond):
-					}
+				// Wait up to soft-exit deadline using kernel process wait.
+				if err := waitIdentityExit(ctx, agentID.PID, agentID.CreateTime100ns, 0, ""); err != nil {
+					return false, err
 				}
+				return true, nil
 			},
 			TerminateAgentWait: func(_ context.Context, timeout time.Duration) error {
 				if agentID.PID == 0 {
@@ -119,24 +112,7 @@ func cmdWatchdogTakeover(args []string, out io.Writer) error {
 				return prociso.TerminateProcessByIdentity(agentID.PID, agentID.CreateTime100ns, timeout)
 			},
 			WaitVMMExit: func(ctx context.Context, pid uint32, ct int64, timeout time.Duration) error {
-				deadline := time.Now().Add(timeout)
-				for {
-					alive, err := journal.ProcessAliveCheck(pid, ct)
-					if err != nil {
-						return err
-					}
-					if !alive {
-						return nil
-					}
-					if time.Now().After(deadline) {
-						return fmt.Errorf("VMM pid=%d still alive after %s", pid, timeout)
-					}
-					select {
-					case <-ctx.Done():
-						return ctx.Err()
-					case <-time.After(50 * time.Millisecond):
-					}
-				}
+				return waitIdentityExit(ctx, pid, ct, timeout, fmt.Sprintf("VMM pid=%d still alive after %s", pid, timeout))
 			},
 			RestoreDesktopFirst: prociso.EnsureExplorerShellIfExpected,
 			RestoreHostWAL: func(_ context.Context, st *journal.Store, j *journal.SessionJournal) error {

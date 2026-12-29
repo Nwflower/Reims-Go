@@ -215,24 +215,42 @@ func (h *cliHostOps) DetachWailsAndWaitExit(ctx context.Context) error {
 			return fmt.Errorf("send handoff overlay_ready ACK: %w", err)
 		}
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		alive, err := journal.ProcessAliveCheck(h.proof.WailsPID, h.proof.WailsCreateTime100ns)
-		if err != nil {
-			return fmt.Errorf("verify Wails pid=%d exit: %w", h.proof.WailsPID, err)
+	err := waitIdentityExit(ctx, h.proof.WailsPID, h.proof.WailsCreateTime100ns, 10*time.Second, fmt.Sprintf("handing-off Wails pid=%d did not exit within 10s", h.proof.WailsPID))
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
 		}
-		if !alive {
-			return nil
+		if strings.HasPrefix(err.Error(), "handing-off Wails pid=") {
+			return err
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("handing-off Wails pid=%d did not exit within 10s", h.proof.WailsPID)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(50 * time.Millisecond):
-		}
+		return fmt.Errorf("verify Wails pid=%d exit: %w", h.proof.WailsPID, err)
 	}
+	return nil
+}
+
+// waitIdentityExit blocks via OS kernel wait (WaitForMultipleObjects / pidfd)
+// instead of polling OpenProcess, distinguishing inner timeout vs parent ctx.
+func waitIdentityExit(ctx context.Context, pid uint32, createTime100ns int64, timeout time.Duration, timeoutMsg string) error {
+	if pid == 0 {
+		return nil
+	}
+	if createTime100ns <= 0 {
+		return fmt.Errorf("invalid process create time %d for pid=%d", createTime100ns, pid)
+	}
+	waitCtx := ctx
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		waitCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	err := prociso.WaitProcessExit(waitCtx, pid, uint64(createTime100ns))
+	if err == nil {
+		return nil
+	}
+	if timeout > 0 && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && timeoutMsg != "" {
+		return errors.New(timeoutMsg)
+	}
+	return err
 }
 
 func (h *cliHostOps) ReclaimHost(ctx context.Context, j *journal.SessionJournal) error {

@@ -670,3 +670,39 @@ func TestPhase2BReclaimModeGuardConsumeOneShotAndQEMUArgsGuard(t *testing.T) {
 		t.Fatalf("RelaunchWails(non-reims-go.exe) = %v, want ErrUnauthorizedRelaunch", err)
 	}
 }
+
+func TestWaitIdentityExitKernelWait(t *testing.T) {
+	if err := waitIdentityExit(context.Background(), 0, 0, time.Second, "unused"); err != nil {
+		t.Fatalf("pid=0 should return nil, got %v", err)
+	}
+	if err := waitIdentityExit(context.Background(), uint32(os.Getpid()), -1, time.Second, "unused"); err == nil {
+		t.Fatal("negative createTime100ns must fail")
+	}
+	if err := waitIdentityExit(context.Background(), uint32(os.Getpid()), 0, time.Second, "unused"); err == nil {
+		t.Fatal("zero createTime100ns with non-zero pid must fail")
+	}
+	selfPID := uint32(os.Getpid())
+	selfCT, ok := journal.ProcessCreateTime100ns(selfPID)
+	if !ok {
+		t.Skip("platform does not expose process create time")
+	}
+	// Live self process times out with custom timeoutMsg (not context.DeadlineExceeded).
+	err := waitIdentityExit(context.Background(), selfPID, selfCT, 25*time.Millisecond, "custom still alive")
+	if err == nil || err.Error() != "custom still alive" {
+		t.Fatalf("live process timeout = %v, want custom still alive", err)
+	}
+	// Parent cancellation propagates context.Canceled.
+	parentCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := waitIdentityExit(parentCtx, selfPID, selfCT, time.Second, "custom still alive"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled parent = %v, want context.Canceled", err)
+	}
+	// Mismatched create time immediately treats original process as exited.
+	start := time.Now()
+	if err := waitIdentityExit(context.Background(), selfPID, selfCT+1, time.Second, "custom still alive"); err != nil {
+		t.Fatalf("mismatched createTime = %v, want nil", err)
+	}
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Fatalf("mismatched createTime wait took %s, expected immediate kernel check", elapsed)
+	}
+}

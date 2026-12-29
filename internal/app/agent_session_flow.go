@@ -13,10 +13,11 @@ import (
 )
 
 type completedOverlayEntry struct {
-	pluginID string
-	driverID string
-	vmName   string
-	pid      uint32
+	pluginID    string
+	driverID    string
+	vmName      string
+	pid         uint32
+	completedAt time.Time
 }
 
 type agentSession struct {

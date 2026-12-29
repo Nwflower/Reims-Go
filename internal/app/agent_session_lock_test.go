@@ -235,11 +235,8 @@ func TestCompletedSessionRetainsCompletedOverlayAndUnlocksInput(t *testing.T) {
 	}
 
 	// Polling while VM is stopped cleans up the completed overlay automatically.
-	a.mu.Lock()
-	a.vm.lastVMs = []driver.VMListItem{{DriverID: vm.DriverID, Name: vm.Name, State: "stopped"}}
-	a.vm.lastVMsAt = time.Now()
-	a.mu.Unlock()
-	a.cleanupStaleCompletedOverlays()
+	change := a.recordVMList([]driver.VMListItem{{DriverID: vm.DriverID, Name: vm.Name, State: "stopped"}})
+	a.cleanupStaleCompletedOverlays(change.live, time.Now().Add(time.Second))
 	if a.isCompletedOverlay(vmKey) {
 		t.Fatal("completed overlay marker should be cleared when VM stops")
 	}

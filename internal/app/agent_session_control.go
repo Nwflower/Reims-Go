@@ -220,10 +220,11 @@ func (a *App) finalizeEndedAgentSession(mgr *plugin.Manager, sess *agentSession,
 				a.sessions.completedOverlays = map[string]completedOverlayEntry{}
 			}
 			a.sessions.completedOverlays[vmKey] = completedOverlayEntry{
-				pluginID: sess.pluginID,
-				driverID: sess.driverID,
-				vmName:   sess.vmName,
-				pid:      sess.lastOverlayPID,
+				pluginID:    sess.pluginID,
+				driverID:    sess.driverID,
+				vmName:      sess.vmName,
+				pid:         sess.lastOverlayPID,
+				completedAt: time.Now(),
 			}
 			showCompleted = true
 		} else {

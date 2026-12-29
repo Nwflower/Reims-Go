@@ -13,8 +13,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
-// HostedReportMaxAge is how long a driver-pushed state counts as fresh; past
-// it the host asks the driver with `driver/show` while listing.
+// HostedReportMaxAge is how long a pushed state can supplement a bare list
+// entry before the host asks for details with `driver/show`.
 const HostedReportMaxAge = 15 * time.Second
 
 // Router aggregates active guest drivers from the plugin Registry and routes
@@ -175,10 +175,9 @@ func (rt *Router) ListAllVMs(ctx context.Context) ([]VMInfo, error) {
 			if len(vm.Capabilities) == 0 {
 				vm.Capabilities = d.Capabilities()
 			}
-			// A hosted VM has no process the host can look at. A driver that has
-			// not pushed its state lately is asked with `driver/show`, which
-			// carries what a list entry may leave out (endpoints, readiness).
-			if IsHosted(vm.Capabilities) && rt.states != nil && rt.states.NeedsFallback(vm.Ref(), HostedReportMaxAge, time.Now()) {
+			// A full list row avoids a second lookup. Still merge any reports
+			// pushed during List without advancing their timestamps.
+			if IsHosted(vm.Capabilities) && !vm.ListIncludesSession && rt.states != nil && rt.states.NeedsFallback(vm.Ref(), HostedReportMaxAge, time.Now()) {
 				if full, showErr := d.Show(ctx, vm.Name); showErr == nil {
 					full.DriverID = d.ID()
 					if len(full.Capabilities) == 0 {
@@ -187,6 +186,7 @@ func (rt *Router) ListAllVMs(ctx context.Context) ([]VMInfo, error) {
 					vm = full
 				}
 			}
+			vm.ListIncludesSession = false
 			rt.states.Merge(&vm, fetchedAt)
 			seen[key] = true
 			out = append(out, vm)

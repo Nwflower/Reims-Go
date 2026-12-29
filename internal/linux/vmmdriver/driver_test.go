@@ -427,6 +427,14 @@ func TestDriverCreateConfigIsolationEndpointsAndLifecycle(t *testing.T) {
 	if vm.State != "running" || vm.PID != nil || vm.SSHPort != 55122 {
 		t.Fatalf("unexpected running VMInfo: %+v", vm)
 	}
+	listed, err := drv.List(ctx)
+	if err != nil || len(listed) != 1 || !listed[0].ListIncludesSession {
+		t.Fatalf("running List = %+v, err=%v", listed, err)
+	}
+	listed[0].ListIncludesSession = false
+	if !reflect.DeepEqual(listed[0], vm) {
+		t.Fatalf("live List and Show disagree: %+v vs %+v", listed[0], vm)
+	}
 	if vm.GuestOS == nil || vm.GuestOS.Family != driver.GuestFamilyLinux || vm.GuestOS.Arch != "amd64" {
 		t.Fatalf("unexpected GuestOS: %+v", vm.GuestOS)
 	}

@@ -49,11 +49,11 @@ const (
 	CapNativeDisplay    = "native_display"
 	CapGracefulShutdown = "graceful_shutdown"
 	CapConsole          = "console"
-	CapTPM        = "tpm"
-	CapRDP        = "rdp"
-	CapADB        = "adb"
-	CapUnattended = "unattended"
-	CapCreatePlan = "create_plan"
+	CapTPM              = "tpm"
+	CapRDP              = "rdp"
+	CapADB              = "adb"
+	CapUnattended       = "unattended"
+	CapCreatePlan       = "create_plan"
 )
 
 // HasCapability reports whether caps contains capability.
@@ -175,6 +175,10 @@ type VMInfo struct {
 	// Ready tells whether the guest finished booting; nil means unknown.
 	Ready     *bool        `json:"ready,omitempty"`
 	Endpoints []VMEndpoint `json:"endpoints,omitempty"`
+	// ListIncludesSession opts a driver/list row into skipping driver/show.
+	// The row must include the same live session details as Show, including
+	// readiness and endpoints. Older sidecars omit it and retain the fallback.
+	ListIncludesSession bool `json:"list_includes_session,omitempty"`
 }
 
 // DriverSummary exposes metadata and schemas for the creation wizard and UI.

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -17,8 +18,6 @@ const sessionDiscoverGraceWindow = 30 * time.Second
 func (a *App) hasUnboundAgentSession() bool {
 	type unboundRef struct {
 		vmKey        string
-		driverID     string
-		vmName       string
 		startedAt    time.Time
 		unboundSince time.Time
 	}
@@ -28,8 +27,6 @@ func (a *App) hasUnboundAgentSession() bool {
 		if s != nil && s.lastOverlayPID == 0 {
 			unbound = append(unbound, unboundRef{
 				vmKey:        key,
-				driverID:     s.driverID,
-				vmName:       s.vmName,
 				startedAt:    s.startedAt,
 				unboundSince: s.unboundSince,
 			})
@@ -42,13 +39,7 @@ func (a *App) hasUnboundAgentSession() bool {
 
 	now := time.Now()
 	a.mu.Lock()
-	var activeTransitions map[string]string
-	if len(a.vm.transitions) > 0 {
-		activeTransitions = make(map[string]string, len(a.vm.transitions))
-		for k, v := range a.vm.transitions {
-			activeTransitions[k] = v
-		}
-	}
+	activeTransitions := maps.Clone(a.vm.transitions)
 	var cachedStates map[string]string
 	if len(a.vm.lastVMs) > 0 {
 		cachedStates = make(map[string]string, len(a.vm.lastVMs))
@@ -578,8 +569,8 @@ func (a *App) refreshAgentSessionVisualsWithPID(vmKey string, pidHint uint32) {
 	}
 }
 
-func (a *App) syncAgentSessionsOnPoll() {
-	a.cleanupStaleCompletedOverlays()
+func (a *App) syncAgentSessionsOnPoll(live map[string]driver.VMListItem, sampledAt time.Time) {
+	a.cleanupStaleCompletedOverlays(live, sampledAt)
 	sessions := a.activeAgentSessions()
 	if len(sessions) == 0 {
 		return
@@ -590,23 +581,23 @@ func (a *App) syncAgentSessionsOnPoll() {
 	}
 }
 
-func (a *App) cleanupStaleCompletedOverlays() {
+func (a *App) cleanupStaleCompletedOverlays(live map[string]driver.VMListItem, sampledAt time.Time) {
 	a.sessions.mu.Lock()
-	if len(a.sessions.completedOverlays) == 0 {
-		a.sessions.mu.Unlock()
-		return
+	var remove []string
+	for key, ent := range a.sessions.completedOverlays {
+		if !sampledAt.IsZero() && ent.completedAt.After(sampledAt) {
+			continue
+		}
+		if pid := live[key].RunningPID(); pid == 0 || (ent.pid > 0 && uint32(pid) != ent.pid) {
+			delete(a.sessions.completedOverlays, key)
+			remove = append(remove, key)
+		}
 	}
-	snapshot := make(map[string]completedOverlayEntry, len(a.sessions.completedOverlays))
-	for k, v := range a.sessions.completedOverlays {
-		snapshot[k] = v
-	}
+	ov := a.sessions.overlay
 	a.sessions.mu.Unlock()
-
-	for key, ent := range snapshot {
-		polled, ok := a.polledVMForDriver(ent.driverID, ent.vmName)
-		alive := ok && polled.State == "running" && polled.PID != nil && *polled.PID > 0
-		if !alive || (ent.pid > 0 && uint32(*polled.PID) != ent.pid) {
-			a.dismissCompletedOverlay(key)
+	if ov != nil {
+		for _, key := range remove {
+			ov.Remove(key)
 		}
 	}
 }

@@ -51,6 +51,11 @@ func (a *App) pollVMs(ctx context.Context) {
 		exitWatched: make(map[int]bool),
 		guides:      a.newGuideTracker(),
 	}
+	p.run(ctx, timer)
+}
+
+func (p *vmPoller) run(ctx context.Context, timer *time.Timer) {
+	a := p.a
 	for {
 		select {
 		case <-ctx.Done():
@@ -69,12 +74,13 @@ func (a *App) pollVMs(ctx context.Context) {
 		} else if next > pollBusy && a.hasActiveAgentSessions() {
 			next = pollBusy
 		}
-		timer.Reset(next)
 		// reims-ctl keeps its state in the data folder; leave it alone until
 		// setup has chosen one, and while it is open read-only.
 		if a.dataRootUsable() {
 			p.tick(ctx)
 		}
+		// Leave a full interval after slow listings. Explicit wakes still win.
+		timer.Reset(next)
 	}
 }
 
@@ -147,7 +153,7 @@ func (p *vmPoller) tick(ctx context.Context) {
 	a.syncFullscreenHotkeyTargets()
 	a.syncAspectLockTargets()
 	a.trackVMPhaseTransitions(vms)
-	a.syncAgentSessionsOnPoll()
+	a.syncAgentSessionsOnPoll(change.live, sampledAt)
 	if tm != nil {
 		tm.UpdateTooltip(trayTooltip(loc, vms))
 	}
@@ -177,6 +183,7 @@ func (a *App) recordVMListError(vms []driver.VMListItem, err error) bool {
 
 // vmListChange is how a listing differs from the one before it.
 type vmListChange struct {
+	live           map[string]driver.VMListItem
 	signature      string              // everything the UI shows about the VMs
 	removed        map[string]struct{} // keys of VMs no longer listed
 	stoppedBridges []string            // macOS VMs that stopped by themselves
@@ -187,8 +194,8 @@ type vmListChange struct {
 func (a *App) recordVMList(vms []driver.VMListItem) vmListChange {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	change := vmListChange{removed: make(map[string]struct{}), recovered: a.vm.lastVMListErr != nil}
 	live := make(map[string]driver.VMListItem, len(vms))
+	change := vmListChange{live: live, removed: make(map[string]struct{}), recovered: a.vm.lastVMListErr != nil}
 	var sig strings.Builder
 	for _, vm := range vms {
 		key := vmKeyForDriver(vm.DriverID, vm.Name)

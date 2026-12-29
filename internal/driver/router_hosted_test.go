@@ -2,8 +2,10 @@ package driver
 
 import (
 	"context"
+	"encoding/json"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
@@ -78,5 +80,39 @@ func TestNonHostedVMNeverFallsBackToShow(t *testing.T) {
 	}
 	if d.shows.Load() != 0 {
 		t.Fatalf("a non-hosted VM triggered %d Show calls", d.shows.Load())
+	}
+}
+
+func TestHostedListSessionOptInSurvivesSidecarNormalization(t *testing.T) {
+	d := &hostedFake{fakeDriver: fakeDriver{id: "test.driver.mixed"}}
+	sidecar := &SidecarDriver{contrib: plugin.GuestDriverContribution{ID: d.id, Capabilities: d.Capabilities()}}
+	const rows = `[
+		{"name":"full","state":"running","ready":true,"pid":42,"list_includes_session":true},
+		{"name":"legacy","state":"stopped","ready":false}
+	]`
+	if err := json.Unmarshal([]byte(rows), &d.vms); err != nil {
+		t.Fatal(err)
+	}
+	router := routerWithHosted(t, d)
+	table := NewStateTable()
+	expired := time.Now().Add(-2 * HostedReportMaxAge)
+	table.now = func() time.Time { return expired }
+	router.SetStateTable(table)
+	for i := range d.vms {
+		sidecar.normalize(&d.vms[i])
+		if err := table.Report(ReportedState{Ref: d.vms[i].Ref(), State: "stopped"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	table.now = time.Now
+	vms, err := router.ListAllVMs(t.Context())
+	if err != nil || len(vms) != 2 || d.shows.Load() != 1 {
+		t.Fatalf("list=%+v shows=%d err=%v", vms, d.shows.Load(), err)
+	}
+	if vms[0].State != "running" || vms[0].PID != nil || len(vms[0].Endpoints) != 0 || len(vms[1].Endpoints) != 1 {
+		t.Fatalf("unexpected normalized list or legacy fallback: %+v", vms)
+	}
+	if rep, ok := table.Get(vms[0].Ref()); !ok || rep.UpdatedAt != expired {
+		t.Fatalf("listing replaced a pushed report: %+v", rep)
 	}
 }

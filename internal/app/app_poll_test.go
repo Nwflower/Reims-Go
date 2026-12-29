@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -12,6 +14,114 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 )
+
+type slowPollDriver struct {
+	appSecondDriver
+	startsAt []time.Time
+	cancel   context.CancelFunc
+}
+
+func (d *slowPollDriver) List(context.Context) ([]driver.VMInfo, error) {
+	d.startsAt = append(d.startsAt, time.Now())
+	if len(d.startsAt) == 1 {
+		time.Sleep(2 * pollSteady)
+	} else {
+		d.cancel()
+	}
+	return nil, errors.New("slow listing failed")
+}
+
+func TestSlowVMPollWaitsFullInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		d := &slowPollDriver{appSecondDriver: appSecondDriver{id: "test.slow"}, cancel: cancel}
+		p := vmPoller{a: newDisplayTestApp(t, d)}
+		timer := time.NewTimer(pollBusy)
+		defer timer.Stop()
+		p.run(ctx, timer)
+		if gap := d.startsAt[1].Sub(d.startsAt[0]) - 2*pollSteady; gap != pollSteady {
+			t.Fatalf("idle time after slow tick = %s, want %s", gap, pollSteady)
+		}
+	})
+}
+
+func TestCompletedOverlaysUseCurrentPollIndex(t *testing.T) {
+	a := &App{}
+	a.sessions.completedOverlays = make(map[string]completedOverlayEntry)
+	var rows []driver.VMListItem
+	var keep []string
+	for i := range 100 {
+		id, name := fmt.Sprintf("test.driver.%d", i), "shared"
+		key := vmKeyForDriver(id, name)
+		pid := i + 1
+		entry := completedOverlayEntry{driverID: id, vmName: name, pid: uint32(pid)}
+		row := driver.VMListItem{DriverID: id, Name: name, State: "running", PID: &pid}
+		switch i % 6 {
+		case 0:
+			keep = append(keep, key)
+		case 1:
+			entry.pid = 0
+			keep = append(keep, key)
+		case 2:
+			entry.pid++
+		case 3:
+			row.State = "stopped"
+		case 4:
+			row.PID = nil
+		case 5:
+			a.sessions.completedOverlays[key] = entry
+			continue
+		}
+		a.sessions.completedOverlays[key] = entry
+		rows = append(rows, row)
+	}
+	change := a.recordVMList(rows)
+	// A wake can invalidate the cache between recording and overlay cleanup.
+	a.wakePoll()
+	a.syncAgentSessionsOnPoll(change.live, time.Now())
+	if len(a.sessions.completedOverlays) != len(keep) {
+		t.Fatalf("retained %d overlays, want %d", len(a.sessions.completedOverlays), len(keep))
+	}
+	for _, key := range keep {
+		if !a.isCompletedOverlay(key) {
+			t.Errorf("removed live overlay %q", key)
+		}
+	}
+}
+
+func TestStalePollDoesNotDismissNewerCompletedOverlay(t *testing.T) {
+	a := &App{}
+	const (
+		drvID  = "test.driver"
+		vmName = "restarted"
+	)
+	key := vmKeyForDriver(drvID, vmName)
+	oldPID, newPID := 1001, 2002
+	pollSampledAt := time.Now()
+	change := a.recordVMList([]driver.VMListItem{{DriverID: drvID, Name: vmName, State: "running", PID: &oldPID}})
+
+	// A concurrent restart finishes and creates a completed overlay after pollSampledAt.
+	a.sessions.completedOverlays = map[string]completedOverlayEntry{
+		key: {
+			driverID:    drvID,
+			vmName:      vmName,
+			pid:         uint32(newPID),
+			completedAt: pollSampledAt.Add(10 * time.Millisecond),
+		},
+	}
+	a.syncAgentSessionsOnPoll(change.live, pollSampledAt)
+	if !a.isCompletedOverlay(key) {
+		t.Fatal("stale poll dismissed a completed overlay created after the poll sample")
+	}
+
+	// A newer poll that observes the VM stopped clears the overlay as expected.
+	stopped := a.recordVMList([]driver.VMListItem{{DriverID: drvID, Name: vmName, State: "stopped"}})
+	a.syncAgentSessionsOnPoll(stopped.live, pollSampledAt.Add(time.Second))
+	if a.isCompletedOverlay(key) {
+		t.Fatal("newer poll did not clear completed overlay for stopped VM")
+	}
+}
 
 func TestPolledVMsReusesFreshPoll(t *testing.T) {
 	pid := 42

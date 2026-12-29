@@ -1505,6 +1505,7 @@ export type I18nKey =
   | "whpxUnsupported"
   | "whpxUnsupportedShort"
   | "wifiBridgeHint"
+  | "wifiBridgeRuntimeHint"
   | "wifiRuntimeHint"
   | "wifiScanHint"
   | "wifiStopHint"

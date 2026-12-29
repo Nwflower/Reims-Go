@@ -355,7 +355,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
                     label={tr('inspectorFieldHostNIC')}
                     value={netUplink}
                     options={nicOptions}
-                    disabled={netUplinkDisabled}
+                    disabled={netUplinkDisabled || netInfo?.wifi_enabled}
                     onChange={changeUplink}
                   />
                 ) : (
@@ -363,13 +363,10 @@ export const VMInspectorConfig: React.FC<Props> = ({
                 )}
               </div>
               {netActive && canSwitchUplink && <div className="insp-field-hint">{tr('bridgeLiveSwitchHint')}</div>}
-              {host.os === 'windows' && netInfo?.adapters?.some((adapter) => adapter.guid === netUplink && adapter.wireless) && (
-                <div className="insp-field-hint">{tr('wifiBridgeHint')}</div>
-              )}
             </div>
           )}
 
-          {host.os === 'windows' && netInfo && ((netMode === 'nat' && !netIsCustom) || netInfo.wifi_enabled) && (
+          {host.os === 'windows' && netInfo && ((!netIsCustom && netMode !== 'off') || netInfo.wifi_enabled) && (
             <div className="insp-field-block has-sep">
               <div className="insp-field-top">
                 <span className="insp-field-label">{tr('wifiTitle')}</span>
@@ -380,7 +377,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
                   onChange={(enabled) => { void setWiFi(enabled) }}
                 />
               </div>
-              <div className="insp-field-hint">{tr(netInfo.wifi_available ? 'wifiScanHint' : 'wifiRuntimeHint')}</div>
+              <div className="insp-field-hint">{tr(netMode === 'bridge' ? (netInfo.wifi_available ? 'wifiBridgeHint' : 'wifiBridgeRuntimeHint') : (netInfo.wifi_available ? 'wifiScanHint' : 'wifiRuntimeHint'))}</div>
               {netActive && <div className="insp-field-hint">{tr('wifiStopHint')}</div>}
             </div>
           )}

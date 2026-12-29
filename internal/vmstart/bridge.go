@@ -44,6 +44,17 @@ func CheckBridge(ctx context.Context, enabled bool, guid string) (packetbridge.A
 	return packetbridge.Adapter{}, networkmsg.Error("physical_uplink_select", nil)
 }
 
+func CheckWiFiBridgeUplink(ctx context.Context, enabled bool, guid string) error {
+	adapter, err := CheckBridge(ctx, enabled, guid)
+	if err != nil {
+		return err
+	}
+	if !adapter.Wireless {
+		return networkmsg.Error("wifi_unavailable", nil)
+	}
+	return nil
+}
+
 // StartBridge waits for an authenticated QEMU connection before reporting start success.
 // The worker outlives the CLI; only its handshake belongs to the start context.
 func StartBridge(ctx context.Context, req BridgeRequest, qemuAttrs *syscall.SysProcAttr) error {

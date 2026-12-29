@@ -12,6 +12,10 @@ import (
 
 var startHeadlessProbe = newHelpProbe("start", "--headless")
 var wirelessSetProbe = newHelpProbe("set", "--wireless")
+var wifiBridgeProbe = newHelpProbe("set", WindowsWiFiBridgeAdapter)
+
+// WindowsWiFiBridgeAdapter pins the radio to the same WLAN that Npcap uses.
+const WindowsWiFiBridgeAdapter = "REIMS_CTL_WINDOWS_WIFI_BRIDGE_ADAPTER"
 
 // ReimsCTLSupportsStartHeadless reports whether `reims-ctl start --help`
 // advertises `--headless`. Unlike legacy option probes, a failed probe returns
@@ -51,4 +55,12 @@ func (c *Client) SupportsNativeWiFi(ctx context.Context) bool {
 		}
 	}
 	return false
+}
+
+func (c *Client) SupportsNativeWiFiBridge(ctx context.Context) bool {
+	if !c.wifiBridge || !c.SupportsNativeWiFi(ctx) {
+		return false
+	}
+	ok, err := wifiBridgeProbe.check(c.Binary, c.Env)
+	return err == nil && ok
 }

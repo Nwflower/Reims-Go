@@ -4,6 +4,10 @@
 
 Windows 上的 Intel 虚拟机可以在「配置 → 网络与连接」中启用「虚拟 Wi-Fi（预览）」。先关闭虚拟机并应用 NAT 模式，再使用支持 Native Wi-Fi 的主运行时开启。冷启动后在兼容的 macOS 构建中打开「系统设置 → Wi-Fi」查看扫描结果；Windows 11 可能提示为 QEMU 允许定位访问。该预览可能随上游首次启动流程更新 OpenCore 镜像，客体加入网络也可能改变宿主关联。自定义 OpenCore 请先单独备份。
 
+桥接版本保留原来的 Npcap AF_UNIX 通道，以 `reims-wlan` 替换该通道上的一张客体虚拟网卡。Windows 无线后端按 Npcap 所选 WLAN 的 GUID 获取关联状态和扫描结果。macOS 关闭 Wi-Fi 时断开自己的网络，Windows 保持原连接；需要切换热点时在 Windows 操作。桥接模式要求启动时 WLAN 已连接。若要换物理网卡或网络模式，先关机并关闭虚拟 Wi-Fi。
+
+桥接开关只对声明 `windows-wifi-bridge-v1`、包含新 `reims-ctl` 和重新链接 Native Wi-Fi 后端的 Windows 运行时开放。已经发布的 `c3f4008`、`1ca308b` 均缺少这套能力。打包时须验证控制程序与 QEMU 同属本次构建，再写入能力声明。部署前通过 macOS 开关、真实扫描、Windows 切换两处热点、DHCP/ARP/NDP 和本机 LAN 往返测试。回退运行时前先关闭虚拟 Wi-Fi。
+
 如果目标是在 Mac 上控制 iPhone，Apple 的「iPhone 镜像」要求 Apple 芯片或 T2 芯片，并同时使用 Wi-Fi 和蓝牙。Windows 的现有虚拟无线后端只提供 Wi-Fi，上游也记录了 Intel 虚拟机可以打开镜像应用但无法连接的报告。扫描、桥接和 AirPlay 接收不能作为 iPhone 镜像通过的证据。 [Apple iPhone 镜像要求](https://support.apple.com/120421) · [reims-vgpu 已知问题](https://github.com/qmdq/reims-vgpu/blob/8ab97b7d59a5bafa46c6f98739cb3ed37c189f0a/docs/known-issues.md#apples-iphone-mirroring-doesnt-work-in-a-vm)
 
 ## 源码与运行时基线

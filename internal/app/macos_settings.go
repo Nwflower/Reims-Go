@@ -107,12 +107,23 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 	if err != nil {
 		return err
 	}
-	if record, err := reims.ReadNetworkRecord(cur.Directory); err != nil {
+	record, err := reims.ReadNetworkRecord(cur.Directory)
+	if err != nil {
 		return err
 	} else if record.Corrupt {
 		return networkmsg.Error("record_invalid", nil)
 	} else if record.Pending {
 		return networkmsg.Error("packet_pending", nil)
+	}
+	if opts.Wireless != nil {
+		guid := ""
+		if *opts.Wireless && cur.NetworkMode == "bridge" {
+			if err := vmstart.CheckWiFiBridgeUplink(a.baseCtx(), a.npcapPluginEnabled(), record.UplinkGUID); err != nil {
+				return err
+			}
+			guid = record.UplinkGUID
+		}
+		opts.Env = append(slices.Clip(opts.Env), reims.WindowsWiFiBridgeAdapter+"="+guid)
 	}
 	if cur.NetworkMode == "bridge" {
 		if opts.Network != nil {
@@ -308,7 +319,6 @@ func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err e
 	if vm, err := reims.ReadVMToml(d.Directory); err == nil {
 		result.WiFiEnabled = vm.WirelessEnabled()
 	}
-	result.WiFiAvailable = d.NetworkMode == "nat" && d.Graphics == "reims-vgpu" && c.SupportsNativeWiFi(ctx)
 	result.UplinkGUID = record.UplinkGUID
 	result.RecoveryPending = record.Pending || record.Corrupt
 	result.Ready = d.NetworkMode != "custom" && !result.RecoveryPending
@@ -339,6 +349,8 @@ func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err e
 		}
 	}
 	result.UplinkName = selected.Name
+	result.WiFiAvailable = d.Graphics == "reims-vgpu" && ((d.NetworkMode == "nat" && c.SupportsNativeWiFi(ctx)) ||
+		(d.NetworkMode == "bridge" && selected.Wireless && selected.Status == "Up" && a.npcapPluginEnabled() && c.SupportsNativeWiFiBridge(ctx)))
 	if result.UplinkGUID == "" && d.NetworkMode != "bridge" && len(connected) == 1 {
 		result.UplinkGUID = connected[0].GUID
 	}
@@ -454,7 +466,7 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 	if d.NetworkMode == "custom" {
 		return VMNetworkSettings{}, networkmsg.Error("custom_topology", nil)
 	}
-	if mode != "nat" && mode != d.NetworkMode {
+	if mode != d.NetworkMode || mode == "bridge" {
 		if vm, err := reims.ReadVMToml(d.Directory); err == nil && vm.WirelessEnabled() {
 			return VMNetworkSettings{}, networkmsg.Error("wifi_disable_first", nil)
 		}

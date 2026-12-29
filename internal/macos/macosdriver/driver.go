@@ -496,8 +496,8 @@ func ApplyVMOptions(ctx context.Context, c *reims.Client, cur reims.VMDetail, op
 		if cur.State != "stopped" {
 			return i18n.NewCodedError(c.Locale, "E_NETWORK_STOP_FIRST", "network.err.stop_first", nil, nil)
 		}
-		if *opts.Wireless && (cur.NetworkMode != "nat" || cmp.Or(opts.Graphics, cur.Graphics) != "reims-vgpu" ||
-			opts.Network != nil || opts.ExtraArgs != nil || !c.SupportsNativeWiFi(ctx)) {
+		if *opts.Wireless && (cmp.Or(opts.Graphics, cur.Graphics) != "reims-vgpu" ||
+			opts.Network != nil || opts.ExtraArgs != nil || !supportsWiFiMode(ctx, c, cur.NetworkMode)) {
 			return i18n.NewCodedError(c.Locale, "E_NETWORK_WIFI_UNAVAILABLE", "network.err.wifi_unavailable", nil, nil)
 		}
 	}
@@ -596,6 +596,17 @@ func ApplyVMOptions(ctx context.Context, c *reims.Client, cur reims.VMDetail, op
 		*outcome = settingsOutcome(cur, opts, nextDisplay, live)
 	}
 	return nil
+}
+
+func supportsWiFiMode(ctx context.Context, c *reims.Client, mode string) bool {
+	switch mode {
+	case "nat":
+		return c.SupportsNativeWiFi(ctx)
+	case "bridge":
+		return c.SupportsNativeWiFiBridge(ctx)
+	default:
+		return false
+	}
 }
 
 func settingsOutcome(cur reims.VMDetail, applied reims.SetOpts, display vmstart.VMDisplayConfig, live bool) SettingsOutcome {

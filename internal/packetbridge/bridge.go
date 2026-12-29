@@ -34,20 +34,22 @@ type Config struct {
 	VMDir        string
 	QEMUPath     string
 	Wireless     *bool
+	// LearnPrivateMAC is for the single authenticated reims-wlan port.
+	LearnPrivateMAC bool
 }
 
 // uplinkHub 按物理出口共享单一 Npcap 捕获句柄与事件驱动收包协程，避免多台 VM 复制 N 份内核流量。
 type uplinkHub struct {
-	key      string
-	guid     string
-	wireless bool
-	hostMAC  net.HardwareAddr
-	capture  *capture
-	host     *hostLink
-	hostSend chan hostPacket
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	key        string
+	guid       string
+	wireless   bool
+	hostMAC    net.HardwareAddr
+	capture    *capture
+	host       *hostLink
+	hostSend   chan hostPacket
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
 	mu         sync.RWMutex
 	bridges    map[*Bridge]bool
 	bridgeSnap atomic.Pointer[[]*Bridge]
@@ -63,6 +65,7 @@ var hubRegistry = struct {
 type Bridge struct {
 	cfg                     Config
 	translator              *translator
+	privateTranslator       atomic.Pointer[translator]
 	hub                     *uplinkHub
 	listener                net.Listener
 	ctx                     context.Context
@@ -268,7 +271,7 @@ func (h *uplinkHub) dispatchInbound(frame []byte) {
 	bridges := h.snapshotBridges()
 	// 物理发送与宿主接收注入都会被捕获，不能再次回送到客体。
 	for _, b := range bridges {
-		if bytes.Equal(frame[6:12], b.translator.guest) {
+		if bytes.Equal(frame[6:12], b.activeTranslator().guest) {
 			return
 		}
 	}
@@ -278,7 +281,7 @@ func (h *uplinkHub) dispatchInbound(frame []byte) {
 			return
 		}
 		for _, b := range bridges {
-			if packet, ok := b.translator.hostInbound(frame); ok {
+			if packet, ok := b.activeTranslator().hostInbound(frame); ok {
 				packets := normalizeHostFrames(packet, h.host.mtu)
 				if len(packets) == 0 {
 					b.dropped.Add(1)
@@ -292,7 +295,7 @@ func (h *uplinkHub) dispatchInbound(frame []byte) {
 		return
 	}
 	for _, b := range bridges {
-		if packet, ok := b.translator.inbound(frame); ok {
+		if packet, ok := b.activeTranslator().inbound(frame); ok {
 			b.enqueue(packet)
 			b.received.Add(1)
 		}
@@ -307,7 +310,7 @@ func (h *uplinkHub) forwardLocal(sender *Bridge, frame []byte) (unicastDelivered
 		if peer == sender {
 			continue
 		}
-		if isMulticast || bytes.Equal(frame[:6], peer.translator.guest) {
+		if isMulticast || bytes.Equal(frame[:6], peer.activeTranslator().guest) {
 			peer.enqueue(append([]byte(nil), frame...))
 			if !isMulticast {
 				unicastDelivered = true
@@ -349,6 +352,10 @@ func Open(cfg Config) (*Bridge, error) {
 	hub, err := acquireHub(cfg.AdapterGUID, cfg.AdapterIndex, cfg.Wireless)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.LearnPrivateMAC && !hub.wireless {
+		releaseBridgeFromHub(hub, nil)
+		return nil, networkmsg.Error("wifi_unavailable", nil)
 	}
 	listener, err := openBridgeListener(&cfg)
 	if err != nil {
@@ -464,6 +471,7 @@ func (b *Bridge) serveGuest(conn net.Conn) {
 		b.mu.Unlock()
 		return
 	}
+	b.privateTranslator.Store(nil)
 	b.conn = conn
 	b.mu.Unlock()
 	var send func([][]byte) int
@@ -512,14 +520,15 @@ func (b *Bridge) readGuest(conn io.Reader, send func([][]byte) int) {
 			end := used + 4 + int(size)
 			frame := data[used+4 : end : end]
 			used = end
-			if b.translator == nil || !bytes.Equal(frame[6:12], b.translator.guest) {
+			translator := b.translatorForFrame(frame)
+			if translator == nil {
 				continue
 			}
-			b.translator.learnGuest(frame)
+			translator.learnGuest(frame)
 			if b.hub != nil && (b.hub.forwardLocal(b, frame) || b.hub.forwardHost(b, frame)) {
 				continue
 			}
-			if packet, ok := b.translator.outbound(frame); ok {
+			if packet, ok := translator.outbound(frame); ok {
 				packets = append(packets, packet)
 			}
 		}

@@ -28,6 +28,7 @@ type Client struct {
 	Locale           i18n.Locale
 	DisplayFixedMode bool
 	WindowAspectLock bool
+	wifiBridge       bool
 
 	imagesDir   string
 	tempDir     string
@@ -49,6 +50,7 @@ func NewClient(cfg *config.Config, installed rt.Installed) *Client {
 		Env:              rt.BuildChildEnv(cfg, installed),
 		DisplayFixedMode: installed.Manifest.HasCapability("display-fixed-mode"),
 		WindowAspectLock: installed.Manifest.HasCapability(rt.WindowAspectLockCapability),
+		wifiBridge:       installed.Manifest.HasCapability("windows-wifi-bridge-v1"),
 	}
 	if cfg != nil {
 		c.Locale = cfg.Locale

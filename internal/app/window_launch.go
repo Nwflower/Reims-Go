@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/appwindow"
-	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/Nwflower/reims-go/internal/uihost"
 )
 
 // afterStartup runs the launch request once the window's context exists. A
@@ -27,7 +27,7 @@ func (a *App) afterStartup() {
 }
 
 // onSecondInstance handles another `reims-go.exe` started while this one runs.
-func (a *App) onSecondInstance(data options.SecondInstanceData) {
+func (a *App) onSecondInstance(data uihost.SecondInstanceEvent) {
 	w, ok := appwindow.ParseWindowArgs(data.Args)
 	if !ok {
 		// Command-line mode never gets here (it does not take the lock), so

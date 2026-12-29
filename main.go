@@ -1,3 +1,5 @@
+//go:build !bindings
+
 package main
 
 import (
@@ -15,6 +17,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/selfupdate"
+	"github.com/Nwflower/reims-go/internal/uihost"
+	"github.com/Nwflower/reims-go/internal/uihost/wailsadapter"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 
 	"github.com/wailsapp/wails/v2"
@@ -111,12 +115,14 @@ func main() {
 		}
 	}
 	app.RegisterLicenseTexts(licenseText, noticeText)
-	desktopApp, hooks := app.New(trayIconPNG, launch)
+	desktopApp, hooks := app.New(trayIconPNG, launch, wailsadapter.New())
 	// A simulated first launch must open its own window even when an installed
 	// instance is already running. The test mode requires a separate location file.
 	instanceLock := &options.SingleInstanceLock{
-		UniqueId:               cli.InstanceID,
-		OnSecondInstanceLaunch: hooks.OnSecondInstanceLaunch,
+		UniqueId: cli.InstanceID,
+		OnSecondInstanceLaunch: func(data options.SecondInstanceData) {
+			hooks.OnSecondInstanceLaunch(uihost.SecondInstanceEvent{Args: data.Args, WorkingDirectory: data.WorkingDirectory})
+		},
 	}
 	if firstRun {
 		instanceLock = nil

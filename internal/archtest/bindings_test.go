@@ -5,10 +5,20 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/Nwflower/reims-go/internal/app"
+	"github.com/Nwflower/reims-go/internal/uihost"
 )
+
+func TestRemoteBindings(t *testing.T) {
+	if err := uihost.ValidateRemoteBindingSignatures(reflect.TypeFor[*app.App]()); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // TestWindowBindingsMatch keeps the methods App exposes to the window in step
 // with the frontend: Wails exposes every exported method, so each one needs a

@@ -22,7 +22,7 @@ func packageTier(dir string) int {
 	switch {
 	case isSubtree(dir, "pkg"):
 		return 0
-	case dir == "." || isSubtree(dir, "internal/app") || isSubtree(dir, "internal/cli") || isSubtree(dir, "cmd/reims-native-agent"):
+	case dir == "." || dir == "internal/uihost/wailsadapter" || isSubtree(dir, "internal/app") || isSubtree(dir, "internal/cli") || isSubtree(dir, "cmd/reims-native-agent"):
 		return 4
 	case isSubtree(dir, "internal/service"):
 		return 3
@@ -74,12 +74,50 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/syncutil") ||
 		isSubtree(dir, "internal/thumb") ||
 		isSubtree(dir, "internal/tray") ||
+		dir == "internal/uihost" ||
 		isSubtree(dir, "internal/version") ||
 		isSubtree(dir, "internal/vmstart") ||
 		isSubtree(dir, "locales"):
 		return 1
 	default:
 		return -1
+	}
+}
+
+func TestUIHostBoundary(t *testing.T) {
+	imports := map[string][]string{}
+	for _, s := range sources(t) {
+		if s.isTest() {
+			continue
+		}
+		for _, imp := range s.file.Imports {
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			imports[s.dir()] = append(imports[s.dir()], path)
+		}
+	}
+	seen := map[string]bool{}
+	var visit func(string, string)
+	visit = func(dir, chain string) {
+		if seen[dir] {
+			return
+		}
+		seen[dir] = true
+		for _, path := range imports[dir] {
+			if isSubtree(path, "github.com/wailsapp/wails/v2") || isSubtree(path, modulePath+"/internal/uihost/wailsadapter") {
+				t.Errorf("desktop dependency in UI-independent code: %s -> %s", chain, path)
+			} else if next, ok := strings.CutPrefix(path, modulePath+"/"); ok {
+				visit(next, chain+" -> "+next)
+			}
+		}
+	}
+	visit("internal/app", "internal/app")
+	for dir := range imports {
+		if isSubtree(dir, "internal/app") || dir == "internal/uihost" {
+			visit(dir, dir)
+		}
 	}
 }
 

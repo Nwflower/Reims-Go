@@ -21,7 +21,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/privsock"
 	"github.com/Nwflower/reims-go/internal/vmstart"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func (a *App) stopGuestTools() {
@@ -544,12 +543,7 @@ func (a *App) SetGuestPreventSleep(name string, enabled bool) error {
 // DeliverFileToGuest opens a file picker and copies the selected host file into
 // `<DataRoot>/shared/<vmName>` so it immediately appears inside macOS ReimsShare.
 func (a *App) DeliverFileToGuest(name string) (string, error) {
-	if a.ctx == nil {
-		return "", fmt.Errorf("window not ready")
-	}
-	picked, err := wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{
-		Title: "Select file to send to " + name,
-	})
+	picked, err := a.PickFile("Select file to send to "+name, "")
 	if err != nil || picked == "" {
 		return "", err
 	}

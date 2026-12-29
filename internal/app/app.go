@@ -18,9 +18,8 @@ import (
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
+	"github.com/Nwflower/reims-go/internal/uihost"
 	"github.com/Nwflower/reims-go/internal/version"
-	"github.com/wailsapp/wails/v2/pkg/options"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func (a *App) OpenWindowsSecurityExclusions() error {
@@ -105,6 +104,7 @@ func vmNameFromKey(key string) string {
 
 type App struct {
 	ctx         context.Context
+	ui          uihost.Connection
 	mu          sync.Mutex
 	configMu    sync.Mutex // serializes config writes and data root changes
 	selectionMu sync.Mutex // keeps a GUI selection in its data root across UAC
@@ -136,12 +136,13 @@ type Lifecycle struct {
 	OnStartup              func(context.Context)
 	OnBeforeClose          func(context.Context) bool
 	OnShutdown             func(context.Context)
-	OnSecondInstanceLaunch func(options.SecondInstanceData)
+	OnSecondInstanceLaunch func(uihost.SecondInstanceEvent)
+	DetachUI               func()
 	OnSuspend              func()
 	OnResume               func()
 }
 
-func New(trayIcon []byte, launch appwindow.WindowArgs) (*App, Lifecycle) {
+func New(trayIcon []byte, launch appwindow.WindowArgs, hosts ...uihost.UIHost) (*App, Lifecycle) {
 	i18n.SetDetailRedactor(host.RedactText)
 	cfg, needsSetup, err := config.Resolve()
 	launchPrevDataRoot := ""
@@ -182,7 +183,15 @@ func New(trayIcon []byte, launch appwindow.WindowArgs) (*App, Lifecycle) {
 	a.hostAPI.pluginFiles = make(map[string]pluginFileGrant)
 	a.syncGitHubMirrorLocked()
 	return a, Lifecycle{
-		OnStartup:              a.startup,
+		OnStartup: func(ctx context.Context) {
+			var ui uihost.UIHost
+			if len(hosts) > 0 {
+				ui = hosts[0]
+			}
+			attachUI(a, ctx, ui)
+			a.startup(ctx)
+		},
+		DetachUI:               func() { a.ui.DetachUI() },
 		OnBeforeClose:          a.beforeClose,
 		OnShutdown:             a.shutdown,
 		OnSecondInstanceLaunch: a.onSecondInstance,
@@ -198,7 +207,7 @@ func (a *App) startup(ctx context.Context) {
 	a.vm.stopPoll = cancel
 	needsSetup := a.needsSetup
 	a.mu.Unlock()
-	a.bindGuideEvents(ctx)
+	a.bindGuideEvents()
 	a.startTray()
 	// Before first-run setup there is no chosen folder to open; CompleteSetup
 	// opens the one the user picks and starts plugins then.
@@ -272,7 +281,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	}
 	if toTray && hasTray {
 		a.setWindowHidden(true)
-		wailsRuntime.WindowHide(ctx)
+		a.ui.Current().WindowHide()
 		return true
 	}
 	if a.tasks.mgr.hasRunningDownload() || a.tasks.mgr.hasRunningRestore() {
@@ -300,6 +309,7 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	a.shell.finishReloadLocked()
 	a.mu.Unlock()
+	a.ui.DetachUI()
 	a.shell.appleVZProbe.Invalidate(true)
 	if stopPoll != nil {
 		stopPoll()
@@ -376,9 +386,6 @@ func (a *App) emitLog(source, line string) {
 		c.add(redacted)
 	}
 	a.mu.Unlock()
-	if a.ctx == nil {
-		return
-	}
 	a.emit("reims:log", map[string]string{
 		"ts":     ts,
 		"source": source,
@@ -389,7 +396,7 @@ func (a *App) emitLog(source, line string) {
 func (a *App) GetState() AppState { return a.stateWith(a.inspectHost) }
 
 func (a *App) stateWith(inspect hostInspector) AppState {
-	a.noteUIAlive()
+	a.ui.Current().NoteAlive()
 	cfgCopy := a.runtimeConfig()
 	a.mu.Lock()
 	trCopy := make(map[string]string, len(a.vm.transitions))
@@ -518,36 +525,28 @@ func (a *App) SetAgentTakeoverPauseSec(seconds int) error {
 }
 
 // showMainWindow restores and focuses the Wails window from the system tray.
-func (a *App) showMainWindow() {
-	if a.ctx == nil {
+func (a *App) showMainWindow() { showWindow(a, a.ui.Current()) }
+func showWindow(a *App, ui *uihost.Session) {
+	if !ui.IsAlive() {
 		return
 	}
 	a.setWindowHidden(false)
-	wailsRuntime.WindowUnminimise(a.ctx)
-	wailsRuntime.WindowShow(a.ctx)
-	a.scheduleUIHealthProbe("window restore", 1500*time.Millisecond)
+	ui.WindowShow()
+	ui.ScheduleProbe(watchdog(a, ui), "window restore", 1500*time.Millisecond)
 }
 
 // RequestClose handles the custom titlebar close button: hides to system tray
 // when MinimizeToTray is enabled, or quits the application otherwise.
 func (a *App) RequestClose() {
-	if a.ctx != nil {
-		wailsRuntime.Quit(a.ctx) // beforeClose applies the window-close preference.
-	}
+	_ = a.ui.Current().Quit() // beforeClose applies the window-close preference.
 }
 
 func (a *App) PickDirectory(title string) (string, error) {
-	return wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
-		Title: title,
-	})
+	return a.ui.Current().OpenDirectoryDialog(uihost.OpenDialogOptions{Title: title})
 }
 
 func (a *App) PickFile(title, pattern string) (string, error) {
-	opts := wailsRuntime.OpenDialogOptions{Title: title}
-	if pattern != "" {
-		opts.Filters = []wailsRuntime.FileFilter{{DisplayName: pattern, Pattern: pattern}}
-	}
-	return wailsRuntime.OpenFileDialog(a.ctx, opts)
+	return a.ui.Current().OpenFileDialog(uihost.OpenDialogOptions{Title: title, Filters: uihost.Filters(pattern)})
 }
 
 // Opens Windows Performance Options as administrator (one UAC prompt) for the

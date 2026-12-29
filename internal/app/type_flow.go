@@ -18,7 +18,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/qmp"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type remoteTextItem struct {
@@ -335,10 +334,7 @@ func (a *App) runRemoteTextQueue(key, vmName string, ch <-chan remoteTextItem) {
 
 // TypeClipboard types or injects the host clipboard's text into a running VM.
 func (a *App) TypeClipboard(driverID, name string) (int, error) {
-	if a.ctx == nil {
-		return 0, errors.New("no window")
-	}
-	text, err := wailsRuntime.ClipboardGetText(a.ctx)
+	text, err := a.ui.Current().ClipboardGetText()
 	if err != nil {
 		return 0, fmt.Errorf("read clipboard: %w", err)
 	}

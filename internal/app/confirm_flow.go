@@ -12,6 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/uihost"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -52,6 +53,7 @@ type ConfirmPrompt struct {
 
 // ConfirmResolution carries the user's answer from the desktop confirmation dialog.
 type ConfirmResolution struct {
+	uiGen           uint64
 	Approved        bool   `json:"approved"`
 	DurationMinutes int    `json:"duration_minutes,omitempty"`
 	UntilPhaseExit  bool   `json:"until_phase_exit,omitempty"`
@@ -140,7 +142,10 @@ func (a *App) confirmHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 			}
 			if kind == "protected_phase" && vmKeyStr != "" {
 				if res.Approved {
-					if _, err := a.grantProtectedPhaseGuarded(mgr, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard); err != nil {
+					if _, err := a.grantProtectedPhaseForUI(mgr, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard, res.uiGen); err != nil {
+						if errors.Is(err, uihost.ErrDetached) {
+							return nil, err
+						}
 						return pluginproto.ConfirmResult{Approved: false, Reason: "reloading"}, nil
 					}
 				} else {
@@ -169,14 +174,17 @@ func (a *App) requestHostConfirmGuarded(ctx context.Context, broker *plugin.Brok
 	}
 	emit := a.confirm.emit
 	dismiss := a.confirm.dismiss
-	hasWindow := a.ctx != nil
+	ui := a.ui.Current()
+	if guard != nil {
+		guard.uiGen = ui.Generation()
+	}
 	locale := i18n.EffectiveLocale(i18n.Auto)
 	if a.cfg != nil {
 		locale = i18n.EffectiveLocale(a.cfg.Locale)
 	}
 	a.mu.Unlock()
-	if emit == nil && !hasWindow {
-		return ConfirmResolution{}, errors.New("confirmation_unavailable: the desktop window is required to confirm this action")
+	if !ui.IsAlive() && (emit == nil || ui != nil) {
+		return ConfirmResolution{}, fmt.Errorf("confirmation_unavailable: %w", uihost.ErrDetached)
 	}
 
 	prompt.PluginID = pluginID
@@ -196,12 +204,17 @@ func (a *App) requestHostConfirmGuarded(ctx context.Context, broker *plugin.Brok
 	ch := make(chan ConfirmResolution, 1)
 	a.confirm.dispatchMu.Lock()
 	a.confirm.mu.Lock()
+	if err := a.ui.Commit(ui.Generation(), nil); err != nil {
+		a.confirm.mu.Unlock()
+		a.confirm.dispatchMu.Unlock()
+		return ConfirmResolution{}, err
+	}
 	gerr := a.withControlGuardLocked(guard, func() {
 		if a.confirm.pending == nil {
 			a.confirm.pending = map[string]chan ConfirmResolution{}
 		}
 		a.confirm.seq++
-		prompt.ID = fmt.Sprintf("confirm-%d", a.confirm.seq)
+		prompt.ID = ui.PromptID("confirm", a.confirm.seq)
 		a.confirm.pending[prompt.ID] = ch
 	})
 	a.confirm.mu.Unlock()
@@ -213,8 +226,8 @@ func (a *App) requestHostConfirmGuarded(ctx context.Context, broker *plugin.Brok
 	if emit != nil {
 		emit(prompt)
 	} else {
-		a.showMainWindow()
-		a.emit("reims:confirm-request", prompt)
+		showWindow(a, ui)
+		emitUI(ui, "reims:confirm-request", prompt)
 	}
 	a.confirm.dispatchMu.Unlock()
 
@@ -230,7 +243,7 @@ func (a *App) requestHostConfirmGuarded(ctx context.Context, broker *plugin.Brok
 		if dismiss != nil {
 			dismiss(prompt.ID, reason)
 		} else if emit == nil {
-			a.emit("reims:confirm-resolved", ConfirmResolvedEvent{ID: prompt.ID, Reason: reason})
+			emitUI(ui, "reims:confirm-resolved", ConfirmResolvedEvent{ID: prompt.ID, Reason: reason})
 		}
 	}
 	defer clearPrompt("canceled")
@@ -238,7 +251,12 @@ func (a *App) requestHostConfirmGuarded(ctx context.Context, broker *plugin.Brok
 	timer := time.NewTimer(confirmPromptTimeout)
 	defer timer.Stop()
 	select {
+	case <-ui.Done():
+		return ConfirmResolution{}, uihost.ErrDetached
 	case res, open := <-ch:
+		if err := a.ui.Commit(ui.Generation(), nil); err != nil {
+			return ConfirmResolution{}, err
+		}
 		if !open {
 			clearPrompt("canceled")
 			return ConfirmResolution{Approved: false, Reason: "canceled"}, nil
@@ -252,8 +270,14 @@ func (a *App) requestHostConfirmGuarded(ctx context.Context, broker *plugin.Brok
 			}
 		}
 		clearPrompt(reason)
+		if err := a.ui.Commit(ui.Generation(), func() { res.uiGen = ui.Generation() }); err != nil {
+			return ConfirmResolution{}, err
+		}
 		return res, nil
 	case <-ctx.Done():
+		if ui != nil && !ui.IsAlive() {
+			return ConfirmResolution{}, uihost.ErrDetached
+		}
 		clearPrompt("canceled")
 		return ConfirmResolution{Approved: false, Reason: "canceled"}, ctx.Err()
 	case <-timer.C:
@@ -271,39 +295,42 @@ func (a *App) ResolveConfirmRequest(id string, approved bool, durationMinutes in
 		durationMinutes = 30
 	}
 	a.confirm.mu.Lock()
+	defer a.confirm.mu.Unlock()
 	ch, ok := a.confirm.pending[id]
 	if !ok {
-		a.confirm.mu.Unlock()
+		if err := a.ui.Reply(id, nil); err != nil {
+			return err
+		}
 		return errors.New("confirmation request has expired or was already resolved")
 	}
-	delete(a.confirm.pending, id)
-	select {
-	case ch <- ConfirmResolution{
-		Approved:        approved,
-		DurationMinutes: durationMinutes,
-		UntilPhaseExit:  untilPhaseExit,
-	}:
-	default:
+	return a.ui.Reply(id, func() {
+		delete(a.confirm.pending, id)
+		ch <- ConfirmResolution{Approved: approved, DurationMinutes: durationMinutes, UntilPhaseExit: untilPhaseExit}
+	})
+}
+
+func (c *confirmController) invalidate() map[string]chan ConfirmResolution {
+	c.mu.Lock()
+	pending := c.pending
+	c.pending = nil
+	c.protectedPhaseGrants = nil
+	c.protectedPhaseInFlight = nil
+	c.mu.Unlock()
+	for _, ch := range pending {
+		close(ch)
 	}
-	a.confirm.mu.Unlock()
-	return nil
+	return pending
 }
 
 func (a *App) cancelPendingConfirmations() {
 	a.confirm.dispatchMu.Lock()
 	defer a.confirm.dispatchMu.Unlock()
-	a.confirm.mu.Lock()
-	pending := a.confirm.pending
-	a.confirm.pending = nil
-	a.confirm.protectedPhaseGrants = nil
-	a.confirm.protectedPhaseInFlight = nil
-	a.confirm.mu.Unlock()
+	pending := a.confirm.invalidate()
 	a.mu.Lock()
 	emit := a.confirm.emit
 	dismiss := a.confirm.dismiss
 	a.mu.Unlock()
-	for id, ch := range pending {
-		close(ch)
+	for id := range pending {
 		if dismiss != nil {
 			dismiss(id, "canceled")
 		} else if emit == nil {
@@ -339,7 +366,7 @@ func (a *App) lookupProtectedPhaseGrant(pluginID, vmKey string) (protectedPhaseG
 	if !ok {
 		return protectedPhaseGrant{}, false
 	}
-	if g.controlGen != curGen {
+	if g.controlGen != curGen || (!g.denied && a.ui.Commit(g.uiGen, nil) != nil) {
 		delete(a.confirm.protectedPhaseGrants, key)
 		return protectedPhaseGrant{}, false
 	}
@@ -413,11 +440,17 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 			broker.Audit(pluginID, "PHASE_AUTH_EXPIRED", vmKeyStr+" "+g.phase)
 		}
 	}
-	a.confirm.mu.Unlock()
-
 	if exists && g.isActive(now) && g.phase == phase {
-		return nil
+		// Cancellation may already be visible while the disconnect callback
+		// is waiting for confirm.mu. Check the issuing UI at the point of use.
+		err := a.ui.Commit(g.uiGen, nil)
+		if err != nil {
+			delete(a.confirm.protectedPhaseGrants, key)
+		}
+		a.confirm.mu.Unlock()
+		return err
 	}
+	a.confirm.mu.Unlock()
 	if exists && g.denied && !blocking {
 		if a.hasActiveAgentSessionOwnedBy(vmKeyStr, pluginID) {
 			a.handlePluginPermissionDeniedForVMGuarded(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied", guard)
@@ -433,7 +466,10 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 			return err
 		}
 		if res.Approved {
-			if _, err := a.grantProtectedPhaseGuarded(mgr, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard); err != nil {
+			if _, err := a.grantProtectedPhaseForUI(mgr, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard, res.uiGen); err != nil {
+				if errors.Is(err, uihost.ErrDetached) {
+					return err
+				}
 				return a.computerUseHostError("confirmation_denied", "err.computer_use.phase_denied", i18n.Vars{"name": vm.Name})
 			}
 			return nil
@@ -477,7 +513,7 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 				return
 			}
 			if res.Approved {
-				_, _ = a.grantProtectedPhaseGuarded(mgr, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard)
+				_, _ = a.grantProtectedPhaseForUI(mgr, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard, res.uiGen)
 			} else {
 				a.recordProtectedPhaseDenialGuarded(mgr, broker, pluginID, vmKeyStr, vm.Name, phase, guard)
 			}

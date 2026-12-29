@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // Endpoint actions the host knows. A driver chooses which endpoints a VM has;
@@ -183,10 +182,7 @@ func (a *App) OpenVMEndpoint(driverID, name, kind, action string) error {
 		if err != nil {
 			return err
 		}
-		if a.ctx == nil {
-			return fmt.Errorf("no window")
-		}
-		return wailsRuntime.ClipboardSetText(a.ctx, line)
+		return a.ui.Current().ClipboardSetText(line)
 	}
 	if kind == driver.EndpointSSH {
 		switch action {

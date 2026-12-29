@@ -12,7 +12,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 const quitVMTimeout = vmsvc.QuitVMTimeout
@@ -115,12 +114,18 @@ func (v *vmInventoryController) cancelPendingCreates() {
 }
 
 // commitQuitLocked consumes the caller's lock before notifying Wails.
-func (a *App) commitQuitLocked() {
+func (a *App) commitQuitLocked() error {
+	ui := a.ui.Current()
+	handoff := a.shell.quitMode == nativeHandoff
 	a.shell.allowQuit = true
 	a.mu.Unlock()
-	if a.ctx != nil {
-		wailsRuntime.Quit(a.ctx)
+	err := ui.Quit()
+	if err != nil && handoff {
+		a.mu.Lock()
+		a.shell.allowQuit = false
+		a.mu.Unlock()
 	}
+	return err
 }
 
 // ForceQuitApp powers off all running guests before exiting.
@@ -155,8 +160,7 @@ func (a *App) StartVMNativeMode(driverID, name string) error {
 				a.mu.Unlock()
 				return errors.New("native handoff canceled or driver lifecycle changed")
 			}
-			a.commitQuitLocked()
-			return nil
+			return a.commitQuitLocked()
 		})
 	})
 }

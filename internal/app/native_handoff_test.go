@@ -85,6 +85,7 @@ func newNativeTestApp(t *testing.T) (*App, *nativeTestDriver, *vmsvc.NativeHando
 		t.Fatal(err)
 	}
 	a := newDisplayTestApp(t, d)
+	attachUI(a, t.Context(), contractUI{emit: func(string, ...any) {}})
 	a.cfg.DataRoot = root
 	req := &vmsvc.NativeHandoffRequest{
 		AgentExe: "agent", VMMExe: "vmm", OverlayAckWait: 3 * time.Second,

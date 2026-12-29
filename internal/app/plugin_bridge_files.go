@@ -14,8 +14,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/uihost"
 	"github.com/Nwflower/reims-go/pkg/atomicfile"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 const (
@@ -117,9 +117,6 @@ func (a *App) panelFileCall(mgr *plugin.Manager, pluginID, method string, params
 	}
 	switch method {
 	case "file.pick", "file.save":
-		if a.ctx == nil {
-			return nil, errors.New("window context not ready")
-		}
 		title, err := panelTextParam(params, "title", false, 200, false)
 		if err != nil {
 			return nil, err
@@ -142,11 +139,9 @@ func (a *App) panelFileCall(mgr *plugin.Manager, pluginID, method string, params
 		if defaultFilename != "" && (filepath.Base(defaultFilename) != defaultFilename || defaultFilename == "." || defaultFilename == "..") {
 			return nil, errors.New("defaultFilename must be a file name")
 		}
-		opts := wailsRuntime.SaveDialogOptions{Title: title, DefaultFilename: defaultFilename, CanCreateDirectories: true}
-		if pattern != "" {
-			opts.Filters = []wailsRuntime.FileFilter{{DisplayName: pattern, Pattern: pattern}}
-		}
-		path, err := wailsRuntime.SaveFileDialog(a.ctx, opts)
+		path, err := a.ui.Current().SaveFileDialog(uihost.SaveDialogOptions{
+			Title: title, DefaultFilename: defaultFilename, CanCreateDirectories: true, Filters: uihost.Filters(pattern),
+		})
 		if err != nil {
 			return nil, err
 		}

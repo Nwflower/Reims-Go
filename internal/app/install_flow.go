@@ -134,9 +134,7 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 	return base, nil
 }
 
-// DownloadAndAttachOnlineRecovery downloads Apple's ~1 GB online recovery image
-// (`reims-util online-installer`) in a background task and attaches it to the
-// VM via `reims-ctl insert` as soon as it finishes.
+// DownloadAndAttachOnlineRecovery attaches verified media after the background transfer.
 func (a *App) DownloadAndAttachOnlineRecovery(name, version string) (string, error) {
 	ic, err := a.installerClient()
 	if err != nil {
@@ -155,10 +153,7 @@ func (a *App) DownloadAndAttachOnlineRecovery(name, version string) (string, err
 		v = "latest"
 	}
 	a.ensureTaskEmitter()
-	base := a.ctx
-	if base == nil {
-		base = context.Background()
-	}
+	base := a.baseCtx()
 	ctx, cancel := context.WithCancel(base)
 	id := a.tasks.mgr.start("recovery-download", name, name, cancel)
 	a.emitVMLog(name, "Downloading Apple online recovery image (~1 GB) for "+name+"...")

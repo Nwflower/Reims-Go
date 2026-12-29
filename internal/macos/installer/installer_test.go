@@ -1,193 +1,273 @@
 package installer
 
 import (
+	"bytes"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/downloader"
+	"github.com/Nwflower/reims-go/internal/macos/diskfs"
 )
 
-// The test binary doubles as a fake reims-util: with FAKE_REIMS_UTIL set it
-// prints that scenario's lines and exits instead of running tests.
-func TestMain(m *testing.M) {
-	if scenario := os.Getenv("FAKE_REIMS_UTIL"); scenario != "" {
-		fakeUtil(scenario)
-		return
+type fixtureTransport func(*http.Request) (*http.Response, error)
+
+func (f fixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+type fixtureProvider map[string][]byte
+
+func (f fixtureProvider) ID() string { return "fixture" }
+func (f fixtureProvider) Download(ctx context.Context, req downloader.Request, progress func(downloader.Progress)) error {
+	data, ok := f[req.URL]
+	if !ok {
+		return fmt.Errorf("unexpected URL %s", req.URL)
 	}
-	os.Exit(m.Run())
+	out, err := os.OpenFile(req.DestPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	_, err = out.WriteAt(data, req.DestOffset)
+	progress(downloader.Progress{Done: int64(len(data)), Total: req.ExpectedSize})
+	return err
 }
 
-func fakeUtil(scenario string) {
-	// Record the arguments for the test to check.
-	if p := os.Getenv("FAKE_REIMS_UTIL_ARGS"); p != "" {
-		os.WriteFile(p, []byte(strings.Join(os.Args[1:], "\n")), 0o644)
-	}
-	switch scenario {
-	case "download":
-		fmt.Println(`{"event":"step","message":"Downloading the macOS Tahoe 26.7.1 installer"}`)
-		fmt.Println(`{"event":"progress","done":0,"total":2000000000}`)
-		fmt.Println(`{"event":"progress","done":1000000000,"total":2000000000}`)
-		fmt.Println(`not json`)
-		fmt.Println(`{"event":"step","message":"OVMF's code"}`)
-		fmt.Println(`{"event":"progress","done":5,"total":null}`)
-		fmt.Println(`{"event":"note","message":"Wrote it"}`)
-		fmt.Println(`{"event":"done","result":{"installer":{"version":"26.7.1","build":"25G241"},"image":"C:\\x\\macOS-Tahoe-26.7.1-25G241-offline-installer.img"}}`)
-	case "list":
-		fmt.Println(`{"event":"step","message":"Reading Apple's software update catalog"}`)
-		fmt.Println(`{"event":"done","result":[{"product":"142-54128","title":"macOS Tahoe","version":"26.7.3","build":"25G342","posted":"2026-11-16","size":18388869343,"url":"https://x","digest":"ab"},{"product":"042-45246","title":"macOS Big Sur","version":"11.7.10","build":"20G1427","posted":"2023-09-11","size":12416490165}]}`)
-	case "error":
-		fmt.Println(`{"event":"error","message":"no offline installer for \"x\""}`)
-		os.Exit(1)
-	case "crash":
-		fmt.Fprintln(os.Stderr, "oops")
-		os.Exit(2)
-	case "hang":
-		fmt.Println(`{"event":"step","message":"Downloading"}`)
-		time.Sleep(30 * time.Second)
-	}
-	os.Exit(0)
-}
-
-func fakeClient(t *testing.T, scenario string) (*Client, string) {
+func fixtureClient(t *testing.T) *Client {
 	t.Helper()
-	dir := t.TempDir()
-	args := filepath.Join(dir, "args.txt")
-	return &Client{
-		Util:          os.Args[0],
-		Env:           append(os.Environ(), "FAKE_REIMS_UTIL="+scenario, "FAKE_REIMS_UTIL_ARGS="+args),
-		InstallersDir: filepath.Join(dir, "installers"),
-		LockPoll:      20 * time.Millisecond,
-	}, args
+	t.Setenv("REIMS_CTL_CONFIG_DIR", "")
+	t.Setenv("REIMS_CTL_DATA_DIR", "")
+	c := NewClient(&config.Config{DataRoot: t.TempDir()})
+	c.LockPoll = 10 * time.Millisecond
+	return c
 }
 
-func TestDownloadReportsStepsProgressAndResult(t *testing.T) {
-	c, argsFile := fakeClient(t, "download")
-	var got []Update
-	r, err := c.DownloadOffline(context.Background(), "26.7.1", func(u Update) { got = append(got, u) })
+func TestNativeInstallerRoundTrip(t *testing.T) {
+	c := fixtureClient(t)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Version != "26.7.1" || r.Build != "25G241" || !strings.HasSuffix(r.Image, "offline-installer.img") {
-		t.Fatalf("result = %+v", r)
-	}
-	args, _ := os.ReadFile(argsFile)
-	want := strings.Join([]string{"--json", "offline-installer", "26.7.1", "-o", c.InstallersDir}, "\n")
-	if string(args) != want {
-		t.Fatalf("args = %q, want %q", args, want)
-	}
-	if len(got) != 6 {
-		t.Fatalf("updates = %+v", got)
-	}
-	if got[0].Kind != KindStep || got[0].Message != "downloading the macOS Tahoe 26.7.1 installer" {
-		t.Fatalf("step = %+v", got[0])
-	}
-	if got[2].Kind != KindProgress || got[2].Percent != 50 || got[2].Total != 2_000_000_000 || got[2].Step != got[0].Message {
-		t.Fatalf("progress = %+v", got[2])
-	}
-	if got[3].Message != "OVMF's code" {
-		t.Fatalf("names keep their case: %+v", got[3])
-	}
-	if got[4].Total != 0 || got[4].Percent != -1 {
-		t.Fatalf("unknown total = %+v", got[4])
-	}
-	if got[5].Kind != KindNote || got[5].Message != "Wrote it" {
-		t.Fatalf("note = %+v", got[5])
-	}
-}
-
-func TestListOfflineReadsReleases(t *testing.T) {
-	c, _ := fakeClient(t, "list")
-	list, err := c.ListOffline(context.Background(), nil)
+	old := appleRecoveryKey
+	appleRecoveryKey = key.PublicKey
+	t.Cleanup(func() { appleRecoveryKey = old })
+	dmg := bytes.Repeat([]byte("test"), 300001)
+	pkg := bytes.Repeat([]byte("payload"), 10000)
+	chunks := buildCNKLBytes(dmg, 65536)
+	chunks[10] = 1
+	hash := sha256.Sum256(chunks)
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hash[:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || list[0].Version != "26.7.3" || list[0].Build != "25G342" || list[0].Size != 18388869343 || list[1].Title != "macOS Big Sur" {
-		t.Fatalf("list = %+v", list)
+	slices.Reverse(sig)
+	chunks = append(chunks, sig...)
+	const cdn = "https://swcdn.apple.com"
+	const recovery = "https://oscdn.apple.com"
+	catalog := fmt.Sprintf(`<plist><dict><key>Products</key><dict><key>123</key><dict>
+ <key>PostDate</key><date>2026-10-10T12:00:00Z</date>
+ <key>Distributions</key><dict><key>English</key><string>https://swcdn.apple.com/en.dist</string></dict>
+ <key>Packages</key><array><dict><key>URL</key><string>http://swcdn.apple.com/InstallAssistant.pkg</string>
+ <key>Size</key><integer>%d</integer><key>IntegrityDataURL</key><string>https://swcdn.apple.com/integrity</string>
+ </dict></array></dict></dict></dict></plist>`, len(pkg))
+	responses := map[string][]byte{
+		catalogURL:              []byte(catalog),
+		cdn + "/en.dist":        []byte(`<installer-gui-script><auxinfo><dict><key>VERSION</key><string>26.1</string><key>BUILD</key><string>25B1</string></dict></auxinfo></installer-gui-script>`),
+		cdn + "/integrity":      buildCNKLBytes(pkg, 32768),
+		osRecoveryBaseURL + "/": nil,
+		osRecoveryBaseURL + "/InstallationPayload/RecoveryImage": []byte("AU: " + recovery + "/image\nCU: " + recovery + "/chunks\n"),
+		recovery + "/chunks": chunks,
 	}
-}
-
-func TestErrorsComeFromTheErrorEventElseStderr(t *testing.T) {
-	c, _ := fakeClient(t, "error")
-	_, err := c.DownloadOffline(context.Background(), "x", nil)
-	if err == nil || err.Error() != `no offline installer for "x"` {
-		t.Fatalf("err = %v", err)
-	}
-	c, _ = fakeClient(t, "crash")
-	_, err = c.DownloadOffline(context.Background(), "x", nil)
-	if !errors.Is(err, ErrUtilFailed) || !strings.HasSuffix(err.Error(), "oops") {
-		t.Fatalf("err = %v", err)
-	}
-	if _, err := c.DownloadOffline(context.Background(), " list ", nil); err == nil {
-		t.Fatal("list is not a version")
-	}
-}
-
-func TestCancelStopsTheDownload(t *testing.T) {
-	c, _ := fakeClient(t, "hang")
-	ctx, cancel := context.WithCancel(context.Background())
-	started := make(chan struct{}, 1)
-	done := make(chan error, 1)
-	go func() {
-		_, err := c.DownloadOffline(ctx, "tahoe", func(u Update) {
-			if u.Kind == KindStep {
-				started <- struct{}{}
-			}
-		})
-		done <- err
-	}()
-	<-started
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v", err)
+	c.httpClient = &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		data, ok := responses[r.URL.String()]
+		if !ok {
+			return nil, fmt.Errorf("unexpected URL %s", r.URL)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("download did not stop")
-	}
-	// The lock is released: another download can start.
-	if c.Busy() {
-		t.Fatal("lock still held after cancel")
-	}
-}
-
-func TestDownloadWaitsForTheLock(t *testing.T) {
-	c, _ := fakeClient(t, "download")
-	if err := os.MkdirAll(c.InstallersDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	held, err := c.lock(context.Background(), func(Update) {})
+		return &http.Response{StatusCode: 200, Header: http.Header{"Set-Cookie": {"session=test"}}, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}
+	provider := fixtureProvider{cdn + "/InstallAssistant.pkg": pkg, recovery + "/image": dmg}
+	c.Downloader = func() downloader.Provider { return provider }
+	var progress int
+	res, err := c.DownloadOffline(t.Context(), "tahoe", func(u Update) {
+		if u.Percent == 100 {
+			progress++
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Busy() {
-		t.Fatal("Busy should see the held lock")
+	if progress != 2 || res.Version != "26.1" || res.Build != "25B1" || !verifyRecoveryPartition(t.Context(), res.Image) {
+		t.Fatal(res, progress)
 	}
-	notes := make(chan string, 8)
-	done := make(chan error, 1)
-	go func() {
-		_, err := c.DownloadOffline(context.Background(), "26.7.1", func(u Update) {
-			if u.Kind == KindNote {
-				notes <- u.Message
-			}
-		})
-		done <- err
-	}()
-	if n := <-notes; n != waitingNote {
-		t.Fatalf("first note = %q", n)
+	f, err := os.Open(res.Image)
+	if err != nil {
+		t.Fatal(err)
 	}
-	select {
-	case <-done:
-		t.Fatal("download ran while the lock was held")
-	case <-time.After(150 * time.Millisecond):
+	defer f.Close()
+	reader := diskfs.NewFileReader(f)
+	parts, err := diskfs.ReadGPTPartitions(reader)
+	if err != nil || len(parts) < 2 {
+		t.Fatal(len(parts), err)
+	}
+	fs, err := diskfs.OpenFAT32(reader, parts[1].ByteOffset())
+	if err != nil {
+		t.Fatal(err)
+	}
+	boot, err := fs.FindInDir(fs.RootCluster, "com.apple.recovery.boot")
+	if err != nil || boot == nil {
+		t.Fatal(boot, err)
+	}
+	for _, file := range []string{"BaseSystem.dmg", "BaseSystem.chunklist"} {
+		if ent, err := fs.FindInDir(boot.FirstCluster, file); err != nil || ent == nil {
+			t.Fatal(file, err)
+		}
+	}
+	if path, err := c.Prepare(t.Context(), "latest", true, io.Discard); err != nil || path != res.Image {
+		t.Fatal(path, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(res.Image, res.Image+".part"); err != nil {
+		t.Fatal(err)
+	}
+	provider[cdn+"/InstallAssistant.pkg"] = bytes.Repeat([]byte("x"), len(pkg))
+	if _, err := c.DownloadOffline(t.Context(), "latest", nil); err == nil {
+		t.Fatal("published corrupted package")
+	}
+	if _, err := os.Stat(res.Image); !os.IsNotExist(err) {
+		t.Fatal("published partial image", err)
+	}
+	provider[cdn+"/InstallAssistant.pkg"] = pkg
+	if _, err := c.DownloadOffline(t.Context(), "latest", nil); err != nil {
+		t.Fatal(err)
+	}
+	provider[recovery+"/image"] = bytes.Repeat([]byte{1}, len(dmg))
+	if _, err := c.DownloadOnline(t.Context(), "26", nil); err == nil {
+		t.Fatal("published damaged recovery")
+	}
+	provider[recovery+"/image"] = dmg
+	if _, err := c.DownloadOnline(t.Context(), "26", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DownloadOffline(t.Context(), "list", nil); err == nil {
+		t.Fatal("accepted list")
+	}
+}
+
+func TestCachedJSONKeys(t *testing.T) {
+	item := Cached{
+		Name: "test.img", Path: "/images/test.img", Bytes: 18388869343,
+		Kind: "offline", Partial: false, Title: "macOS Tahoe", Version: "26.1", Build: "25B1",
+	}
+	raw, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"name": item.Name, "path": item.Path, "bytes": float64(item.Bytes),
+		"kind": item.Kind, "partial": item.Partial, "title": item.Title,
+		"version": item.Version, "build": item.Build,
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("cached installer JSON = %s, want keys and values %v", raw, want)
+	}
+}
+
+func TestNativeDownloadCancelAndDeleteGuard(t *testing.T) {
+	c := fixtureClient(t)
+	if err := os.MkdirAll(c.InstallersDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(c.InstallersDir, "test.img")
+	if err := os.WriteFile(path, []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	held, err := c.lock(t.Context(), func(Update) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err = c.DownloadOffline(ctx, "latest", func(u Update) {
+		if u.Message == waitingNote {
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) || !c.Busy() {
+		t.Fatal(err)
+	}
+	if err := c.DeleteCached(t.Context(), "test.img", nil); err == nil {
+		t.Fatal("deleted busy file")
 	}
 	held()
-	if err := <-done; err != nil {
+	if c.Busy() {
+		t.Fatal("lock leaked")
+	}
+	for _, name := range []string{".lock", "../test.img", "test.img:stream", "test.img."} {
+		if err := c.DeleteCached(t.Context(), name, nil); err == nil {
+			t.Fatal(name)
+		}
+	}
+	if err := os.MkdirAll(c.registryDir, 0755); err != nil {
 		t.Fatal(err)
+	}
+	vm := t.TempDir()
+	if err := os.WriteFile(filepath.Join(c.registryDir, "vms.toml"), fmt.Appendf(nil, "[[vm]]\nname='test'\ndir=%q\n", vm), 0600); err != nil {
+		t.Fatal(err)
+	}
+	meta := filepath.Join(vm, "vm.toml")
+	relative, err := filepath.Rel(vm, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ field, body string }{
+		{"disk", fmt.Sprintf("disk=%q", path)},
+		{"installer", fmt.Sprintf("[q35]\ninstaller=%q", relative)},
+		{"opencore", fmt.Sprintf("[q35]\nopencore=%q", path)},
+		{"firmware_code", fmt.Sprintf("[q35]\nfirmware_code=%q", path)},
+		{"firmware_vars", fmt.Sprintf("[q35]\nfirmware_vars=%q", path)},
+		{"aux", fmt.Sprintf("[vmapple]\naux=%q", path)},
+		{"extra_args", fmt.Sprintf("extra_args=['-drive',%q]", "file="+filepath.ToSlash(path)+",format=raw")},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			if err := os.WriteFile(meta, []byte(tc.body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.DeleteCached(t.Context(), "test.img", nil); err == nil || !strings.Contains(err.Error(), "in use by test") {
+				t.Fatalf("expected in-use rejection, got %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != "a" {
+				t.Fatalf("referenced image changed: %q, %v", got, err)
+			}
+		})
+	}
+	for _, body := range []string{"[", ""} {
+		if err := os.WriteFile(meta, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.DeleteCached(t.Context(), "test.img", nil); (err == nil) != (body == "") {
+			t.Fatalf("%q %v", body, err)
+		}
 	}
 }
 
@@ -209,7 +289,7 @@ func TestDescribeNamesLikeReimsCtl(t *testing.T) {
 }
 
 func TestListCachedSkipsHiddenFiles(t *testing.T) {
-	c, _ := fakeClient(t, "download")
+	c := fixtureClient(t)
 	os.MkdirAll(c.InstallersDir, 0o755)
 	os.WriteFile(filepath.Join(c.InstallersDir, ".lock"), nil, 0o644)
 	os.WriteFile(filepath.Join(c.InstallersDir, "macOS-Tahoe-online-installer.dmg"), []byte("abc"), 0o644)
@@ -247,18 +327,27 @@ func TestLockExcludesReimsCtl(t *testing.T) {
 		"REIMS_CTL_CONFIG_DIR="+filepath.Join(root, "config"),
 		"XDG_CACHE_HOME="+filepath.Join(root, "cache"),
 	)
-	c := &Client{Ctl: ctl, Env: env, InstallersDir: inst}
+	c := &Client{InstallersDir: inst}
+	remove := func() error {
+		cmd := exec.CommandContext(t.Context(), ctl, "downloads", "delete", name, "--yes")
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, out)
+		}
+		return nil
+	}
 	release, err := c.lock(context.Background(), func(Update) {})
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = c.DeleteCached(context.Background(), name, nil)
+	err = remove()
 	if err == nil || !strings.Contains(err.Error(), "being downloaded") {
 		release()
 		t.Fatalf("reims-ctl ignored our lock: %v", err)
 	}
 	release()
-	if err := c.DeleteCached(context.Background(), name, nil); err != nil {
+	if err := remove(); err != nil {
 		t.Fatalf("delete after unlock: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(inst, name)); !os.IsNotExist(err) {

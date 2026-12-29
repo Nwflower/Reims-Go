@@ -97,9 +97,9 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	}
 	a.emitVMLog(opts.Name, "Creating VM "+opts.Name+"...")
 
-	// Share downloads and progress with the Installers page. reims-ctl reuses the cached image.
+	// Share verified media and progress with the Installers page.
 	if dlKind, dlVersion := createInstallerTarget(opts); dlKind != "" {
-		ic := installer.NewClient(&cfgCopy, *active)
+		ic := installer.NewClient(&cfgCopy)
 		ic.Downloader = a.activeDownloader
 		cached, _ := ic.ListCached()
 		if a.tasks.installers.hasActive(dlKind, dlVersion) || !hasCompleteCachedInstaller(cached, dlKind, dlVersion) {
@@ -120,6 +120,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 				return derr
 			}
 			if res != nil && res.Image != "" {
+				opts.Installer = res.Image
 				a.emitVMLog(opts.Name, "Installer ready: "+res.Image)
 			}
 		}

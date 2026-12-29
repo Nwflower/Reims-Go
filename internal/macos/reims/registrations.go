@@ -10,6 +10,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/macos/registry"
 	"github.com/Nwflower/reims-go/pkg/atomicfile"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -21,46 +22,13 @@ func ListRegisteredVMs(dataRoot string) ([]driver.VMInfo, error) {
 	return readRegisteredVMs(registryDirForDataRoot(dataRoot))
 }
 
-func registryDirForDataRoot(dataRoot string) string {
-	if dir := strings.TrimSpace(os.Getenv("REIMS_CTL_CONFIG_DIR")); dir != "" {
-		return dir
-	}
-	return filepath.Join((&config.Config{DataRoot: dataRoot}).XDGConfigDir(), "reims-ctl")
-}
+func registryDirForDataRoot(dataRoot string) string { return registry.Dir(dataRoot) }
 
-type registeredVMEntry struct {
-	Name string `toml:"name"`
-	Dir  string `toml:"dir"`
-}
-
-type registeredVMRegistry struct {
-	VMs []registeredVMEntry `toml:"vm"`
-}
+type registeredVMEntry = registry.Entry
+type registeredVMRegistry = registry.Registry
 
 func readRegisteredVMs(dir string) ([]driver.VMInfo, error) {
-	path := filepath.Join(dir, "vms.toml")
-	raw, err := readVMMetadata(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var registry registeredVMRegistry
-	if err := toml.Unmarshal(raw, &registry); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
-	}
-	vms := make([]driver.VMInfo, 0, len(registry.VMs))
-	for _, entry := range registry.VMs {
-		if entry.Name == "" || entry.Dir == "" {
-			return nil, fmt.Errorf("incomplete VM registration in %s", path)
-		}
-		vms = append(vms, driver.VMInfo{
-			Name:      entry.Name,
-			Directory: filepath.Clean(entry.Dir),
-		})
-	}
-	return vms, nil
+	return registry.Read(dir, readVMMetadata)
 }
 
 // RelocateRegisteredVMs rewrites stale absolute VM directories in reims-ctl's

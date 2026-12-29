@@ -18,6 +18,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
+	"github.com/Nwflower/reims-go/internal/macos/registry"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
@@ -29,6 +31,7 @@ type Client struct {
 	DisplayFixedMode bool
 	WindowAspectLock bool
 
+	media       *installer.Client
 	imagesDir   string
 	tempDir     string
 	qemuPath    string
@@ -62,15 +65,10 @@ func NewClient(cfg *config.Config, installed rt.Installed) *Client {
 			c.checkLaunch = func(ctx context.Context, warnings io.Writer) error {
 				return rt.CheckLaunch(ctx, selection, installed, warnings)
 			}
+			c.media = installer.NewClient(cfg)
 			c.imagesDir = cfg.ImagesDir()
 			c.tempDir = cfg.TempDir()
-			c.registryDir = filepath.Join(cfg.XDGConfigDir(), "reims-ctl")
-			for _, entry := range c.Env {
-				key, value, _ := strings.Cut(entry, "=")
-				if strings.EqualFold(key, "REIMS_CTL_CONFIG_DIR") {
-					c.registryDir = value
-				}
-			}
+			c.registryDir = registry.Dir(cfg.DataRoot)
 		}
 	}
 	return c
@@ -268,29 +266,35 @@ func (c *Client) runWithEnv(ctx context.Context, env string, stdout, stderr io.W
 }
 
 func (c *Client) List(ctx context.Context) ([]VMListItem, error) {
-	c.recoverForInspection("")
-	var out, errBuf bytes.Buffer
-	if err := c.runWithEnv(ctx, "REIMS_CTL_INSPECT_ONLY=1", &out, &errBuf, "list", "--json"); err != nil {
-		return nil, fmt.Errorf("reims-ctl list: %w (%s)", err, strings.TrimSpace(errBuf.String()))
-	}
 	var list []VMListItem
-	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &list); err != nil {
-		return nil, fmt.Errorf("parse list --json: %w", err)
-	}
-	return list, nil
+	err := c.inventory(ctx, &list)
+	return list, err
 }
 
 func (c *Client) ListRaw(ctx context.Context) ([]map[string]any, error) {
+	var list []map[string]any
+	err := c.inventory(ctx, &list)
+	return list, err
+}
+
+func (c *Client) inventory(ctx context.Context, dst any) error {
 	c.recoverForInspection("")
+	if items, ok := registry.StoppedInventory(ctx, c.registryDir, readVMMetadata); ok {
+		if list, typed := dst.(*[]VMListItem); typed {
+			*list = items
+			return nil
+		}
+		raw, err := json.Marshal(items)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, dst)
+	}
 	var out, errBuf bytes.Buffer
 	if err := c.runWithEnv(ctx, "REIMS_CTL_INSPECT_ONLY=1", &out, &errBuf, "list", "--json"); err != nil {
-		return nil, fmt.Errorf("reims-ctl list: %w (%s)", err, strings.TrimSpace(errBuf.String()))
+		return fmt.Errorf("reims-ctl list: %w (%s)", err, strings.TrimSpace(errBuf.String()))
 	}
-	var list []map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &list); err != nil {
-		return nil, fmt.Errorf("parse list --json: %w", err)
-	}
-	return list, nil
+	return json.Unmarshal(out.Bytes(), dst)
 }
 
 func (c *Client) Show(ctx context.Context, name string) (VMDetail, error) {
@@ -314,6 +318,21 @@ func (c *Client) InspectVM(ctx context.Context, name string) (VMDetail, error) {
 }
 
 func (c *Client) ReadLogs(ctx context.Context, name string, serial bool) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if c.registryDir != "" {
+		vms, err := readRegisteredVMs(c.registryDir)
+		if err != nil {
+			return "", err
+		}
+		if vm := findRegisteredVM(vms, name); vm.Directory != "" {
+			text, err := registry.ReadLog(vm.Directory, serial)
+			if !os.IsNotExist(err) {
+				return text, err
+			}
+		}
+	}
 	args := []string{"logs", name}
 	if serial {
 		args = append(args, "--serial")
@@ -339,6 +358,18 @@ func (c *Client) Create(ctx context.Context, o CreateOpts, stdout, stderr io.Wri
 		if c.imagesDir == "" || o.Start {
 			return c.physicalDiskError()
 		}
+	}
+	// Keep Offline for network defaults, but hand the runtime a concrete
+	// installer so it cannot start another catalog lookup or transfer.
+	if o.MacOS != "" && o.Installer == "" && c.media != nil && o.SourceMode != "disk" && (o.Disk == "" || physical) {
+		image, err := c.media.Prepare(ctx, o.MacOS, o.Offline || o.SourceMode == "offline", stderr)
+		if err != nil {
+			return err
+		}
+		o.Installer = image
+	}
+	if o.Installer != "" {
+		o.MacOS = ""
 	}
 	args, err := BuildCreateArgs(o)
 	if err != nil {

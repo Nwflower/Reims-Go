@@ -1,21 +1,18 @@
 package installer
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/downloader"
-	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/diskfs"
 )
 
@@ -70,255 +67,128 @@ func findOfflinePkgRegion(partPath string) (offset, size int64, ok bool) {
 	return off, sz, true
 }
 
-// prepareOfflinePartWithUtil lets reims-util initialize the 2-partition GPT
-// .img.part (Recovery FAT32 + HFS+ Installer header) and stops it right when it
-// reaches the large InstallAssistant.pkg download stage so the active
-// downloader plugin can take over the multi-GB transfer at full speed.
-func (c *Client) prepareOfflinePartWithUtil(ctx context.Context, version, partPath string, onUpdate func(Update)) (alreadyDone *Result, err error) {
-	prepCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	cmd := exec.CommandContext(prepCtx, c.Util, "--json", "offline-installer", version, "-o", c.InstallersDir)
-	host.HideConsole(cmd)
-	cmd.Env = c.Env
-	cmd.Stdin = nil
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	stdout, err := cmd.StdoutPipe()
+// downloadOffline reserves both payloads in one GPT image. Re-open the
+// filesystem metadata before handing offsets to the downloader, including on
+// resume from an older client. Never publish a provider's unchecked bytes.
+func (c *Client) downloadOffline(ctx context.Context, version string, update func(Update)) (*Result, error) {
+	releases, err := c.ListOffline(ctx, update)
 	if err != nil {
 		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-
-	var (
-		step       string
-		handedOff  bool
-		doneResult json.RawMessage
-		failedMsg  string
-	)
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		var ev event
-		if json.Unmarshal(sc.Bytes(), &ev) != nil {
-			continue
-		}
-		switch ev.Event {
-		case "step":
-			step = lowerFirst(ev.Message)
-			lowStep := strings.ToLower(step)
-			// Once reims-util enters either the recovery image download or the main
-			// macOS package download, .img.part has both GPT partitions formatted
-			// with BaseSystem.dmg (and its chunklist) + InstallAssistant.pkg mapped.
-			if strings.HasPrefix(lowStep, "downloading the macos") || strings.HasPrefix(lowStep, "downloading macos") {
-				if _, _, ok := findOfflinePkgRegion(partPath); ok {
-					if rec, rok := inspectRecoveryPartition(partPath, false); rok && rec.contiguous && len(rec.chunklist) > 0 {
-						handedOff = true
-						cancel()
-						continue
-					}
-					if strings.HasPrefix(lowStep, "downloading macos") {
-						handedOff = true
-						cancel()
-						continue
-					}
-				}
-			}
-			onUpdate(Update{Kind: KindStep, Message: step, Step: step, Percent: -1})
-		case "note":
-			onUpdate(Update{Kind: KindNote, Message: ev.Message, Step: step, Percent: -1})
-		case "progress":
-			if handedOff {
-				continue
-			}
-			lowStep := strings.ToLower(step)
-			if strings.HasPrefix(lowStep, "downloading the macos") || strings.HasPrefix(lowStep, "downloading macos") {
-				if _, _, ok := findOfflinePkgRegion(partPath); ok {
-					if rec, rok := inspectRecoveryPartition(partPath, false); rok && rec.contiguous && len(rec.chunklist) > 0 {
-						handedOff = true
-						cancel()
-						continue
-					}
-					if strings.HasPrefix(lowStep, "downloading macos") {
-						handedOff = true
-						cancel()
-						continue
-					}
-				}
-			}
-			var total int64
-			if ev.Total != nil {
-				total = *ev.Total
-			}
-			onUpdate(Update{Kind: KindProgress, Step: step, Done: ev.Done, Total: total, Percent: percentOf(ev.Done, total)})
-		case "done":
-			doneResult = ev.Result
-		case "error":
-			failedMsg = ev.Message
-		}
-	}
-	waitErr := cmd.Wait()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if handedOff {
-		return nil, nil
-	}
-	if doneResult != nil && waitErr == nil {
-		var r offlineResult
-		if json.Unmarshal(doneResult, &r) == nil {
-			return &Result{Image: r.Image, Version: r.Installer.Version, Build: r.Installer.Build}, nil
-		}
-	}
-	if failedMsg != "" {
-		return nil, fmt.Errorf("%s", failedMsg)
-	}
-	if waitErr != nil {
-		return nil, fmt.Errorf("prepare offline image: %w (%s)", waitErr, strings.TrimSpace(stderr.String()))
-	}
-	return nil, nil
-}
-
-// downloadOfflineAccelerated accelerates the large InstallAssistant.pkg transfer
-// using prov while preserving 100% compatibility with reims-util's .img.part
-// container and finalization. Returns handled=false to fall back to reims-util.
-func (c *Client) downloadOfflineAccelerated(ctx context.Context, version string, prov downloader.Provider, onUpdate func(Update)) (*Result, bool, error) {
-	releases, err := c.ListOffline(ctx, onUpdate)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, true, ctx.Err()
-		}
-		return nil, false, nil
 	}
 	rel, ok := resolveOfflineRelease(releases, version)
-	if !ok || rel.URL == "" || rel.Size <= 0 {
-		return nil, false, nil
+	if !ok {
+		return nil, fmt.Errorf("no offline installer for %q", version)
 	}
-	finalPath := filepath.Join(c.InstallersDir, offlineImageFilename(rel))
-	if st, err := os.Stat(finalPath); err == nil && st.Size() > rel.Size {
-		// Already downloaded completely; let reims-util verify and return immediately.
-		return nil, false, nil
+	board, ok := resolveOnlineRelease(builtinOnlineReleases, rel.Title)
+	if !ok {
+		return nil, fmt.Errorf("no recovery board for %s", rel.Title)
 	}
-	partPath := finalPath + ".part"
-
-	pkgOff, pkgSize, ready := findOfflinePkgRegion(partPath)
-	if !ready || pkgSize != rel.Size {
-		alreadyDone, prepErr := c.prepareOfflinePartWithUtil(ctx, version, partPath, onUpdate)
-		if prepErr != nil {
-			if ctx.Err() != nil {
-				return nil, true, ctx.Err()
-			}
-			onUpdate(Update{Kind: KindNote, Message: "Parallel downloader setup skipped; falling back to reims-util: " + prepErr.Error(), Percent: -1})
-			return nil, false, nil
-		}
-		if alreadyDone != nil {
-			return alreadyDone, true, nil
-		}
-		pkgOff, pkgSize, ready = findOfflinePkgRegion(partPath)
-		if !ready || pkgSize != rel.Size {
-			return nil, false, nil
-		}
-	}
-
-	// Step 1: If the Recovery partition's BaseSystem.dmg is not yet verified,
-	// accelerate it via the active multi-connection downloader plugin too.
-	if rec, rok := inspectRecoveryPartition(partPath, true); rok && !rec.verified && rec.contiguous && len(rec.chunklist) > 0 {
-		onlineList := c.listOnlineReleases(ctx)
-		if onRel, found := resolveOnlineRelease(onlineList, rel.Title); found && onRel.BoardID != "" {
-			httpClient := newDirectRecoveryHTTPClient()
-			asset, osType, aerr := fetchMatchingRecoveryAsset(ctx, httpClient, osRecoveryBaseURL, onRel.BoardID, onRel.Slug, rec.chunklist)
-			if aerr == nil && asset != nil {
-				recStep := fmt.Sprintf("downloading %s recovery (%s)", onRel.Name, prov.ID())
-				onUpdate(Update{Kind: KindStep, Message: recStep, Step: recStep, Percent: -1})
-				rErr := prov.Download(ctx, downloader.Request{
-					URL:                 asset.AssetURL,
-					DestPath:            partPath,
-					DestOffset:          rec.dmgOffset,
-					ExpectedSize:        rec.dmgSize,
-					IntegrityBytes:      rec.chunklist,
-					Headers:             recoveryHeaders(asset.AssetToken),
-					Resume:              true,
-					DirectHint:          true,
-					SameOriginRedirects: true,
-					RefreshHeaders: func(rctx context.Context) (map[string]string, error) {
-						fresh, ferr := fetchRecoveryAsset(rctx, httpClient, osRecoveryBaseURL, onRel.BoardID, osType)
-						if ferr != nil {
-							return nil, ferr
-						}
-						return recoveryHeaders(fresh.AssetToken), nil
-					},
-				}, func(p downloader.Progress) {
-					onUpdate(Update{
-						Kind:    KindProgress,
-						Step:    recStep,
-						Done:    p.Done,
-						Total:   p.Total,
-						Percent: percentOf(p.Done, p.Total),
-					})
-				})
-				if rErr != nil {
-					if ctx.Err() != nil {
-						return nil, true, ctx.Err()
-					}
-					onUpdate(Update{Kind: KindNote, Message: fmt.Sprintf("Recovery parallel download skipped (%v); will finalize via reims-util", rErr), Percent: -1})
-				}
-			}
-		}
-	}
-
-	step := fmt.Sprintf("downloading %s %s (%s)", rel.Title, rel.Version, prov.ID())
-	onUpdate(Update{Kind: KindStep, Message: step, Step: step, Percent: -1})
-
-	dlErr := prov.Download(ctx, downloader.Request{
-		URL:          rel.URL,
-		IntegrityURL: rel.IntegrityURL,
-		DestPath:     partPath,
-		DestOffset:   pkgOff,
-		ExpectedSize: rel.Size,
-		Resume:       true,
-		DirectHint:   true,
-	}, func(p downloader.Progress) {
-		onUpdate(Update{
-			Kind:    KindProgress,
-			Step:    step,
-			Done:    p.Done,
-			Total:   p.Total,
-			Percent: percentOf(p.Done, p.Total),
-		})
-	})
-	if dlErr != nil {
-		if ctx.Err() != nil {
-			return nil, true, ctx.Err()
-		}
-		onUpdate(Update{Kind: KindNote, Message: fmt.Sprintf("Downloader plugin %s failed (%v); falling back to reims-util", prov.ID(), dlErr), Percent: -1})
-		return nil, false, nil
-	}
-
-	// If the FAT32 Recovery partition (part[1]) already holds a complete
-	// BaseSystem.dmg verified against its BaseSystem.chunklist (CNKL), and
-	// InstallAssistant.pkg just passed Apple CNKL verification above, finalize
-	// directly with an atomic rename — avoiding a redundant reims-util pass and
-	// extra osrecovery.apple.com network round-trip.
-	finalStep := fmt.Sprintf("finalizing %s %s offline installer", rel.Title, rel.Version)
-	onUpdate(Update{Kind: KindStep, Message: finalStep, Step: finalStep, Percent: -1})
-	if verifyRecoveryPartition(partPath) {
-		if err := os.Rename(partPath, finalPath); err == nil {
-			return &Result{Image: finalPath, Version: rel.Version, Build: rel.Build}, true, nil
-		}
-	}
-
-	// Fallback finalization via reims-util when Recovery wasn't already complete.
-	raw, err := c.run(ctx, onUpdate, "offline-installer", version, "-o", c.InstallersDir)
+	client := c.metadataClient()
+	defer client.CloseIdleConnections()
+	integrity, err := appleMetadata(ctx, client, rel.IntegrityURL, 32<<20)
 	if err != nil {
-		return nil, true, err
+		return nil, err
 	}
-	var r offlineResult
-	if err := json.Unmarshal(raw, &r); err != nil {
-		return nil, true, fmt.Errorf("read reims-util's result: %w", err)
+	manifest, err := downloader.ParseCNKL(integrity)
+	if err != nil {
+		return nil, err
 	}
-	return &Result{Image: r.Image, Version: r.Installer.Version, Build: r.Installer.Build}, true, nil
+	if manifest.TotalSize != rel.Size {
+		return nil, errors.New("installer package size differs from catalog")
+	}
+	final := filepath.Join(c.InstallersDir, offlineImageFilename(rel))
+	result := &Result{Image: final, Version: rel.Version, Build: rel.Build}
+	if st, err := os.Lstat(final); err == nil {
+		if !st.Mode().IsRegular() || !verifyRecoveryPartition(ctx, final) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("existing offline image has invalid recovery media")
+		}
+		if err := verifyPackage(ctx, final, manifest); err != nil {
+			return nil, err
+		}
+		return result, nil
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	part := final + ".part"
+	st, err := os.Lstat(part)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	var rec *recoveryPartitionInfo
+	if st != nil {
+		if !st.Mode().IsRegular() {
+			return nil, errors.New("invalid offline partial file")
+		}
+		rec, ok = inspectRecoveryPartition(ctx, part, true)
+		if !ok || !rec.contiguous {
+			return nil, errors.New("cannot resume incompatible recovery partition, remove the partial image first")
+		}
+	}
+	if rec == nil || !rec.verified {
+		var expected []byte
+		if rec != nil {
+			expected = rec.chunklist
+		}
+		req, cl, err := c.recoveryRequest(ctx, board, expected, update)
+		if err != nil {
+			return nil, err
+		}
+		if cl.TotalSize < 1<<20 || cl.TotalSize > math.MaxUint32 {
+			return nil, errors.New("invalid FAT32 recovery image size")
+		}
+		if rec == nil {
+			volume := &recoveryVolume{uint32(cl.TotalSize), req.IntegrityBytes}
+			if err := buildDiskImage(part, "Installer", []HFSFile{{Name: "InstallAssistant.pkg", Size: rel.Size, reserve: true}}, volume); err != nil {
+				return nil, err
+			}
+			rec, ok = inspectRecoveryPartition(ctx, part, false)
+			if !ok || !rec.contiguous || !bytes.Equal(rec.chunklist, req.IntegrityBytes) {
+				return nil, errors.New("invalid new recovery partition")
+			}
+		}
+		req.DestPath, req.DestOffset = part, rec.dmgOffset
+		if err := c.transfer(ctx, req, "downloading "+board.Name+" recovery", update); err != nil {
+			return nil, err
+		}
+	}
+	off, size, ok := findOfflinePkgRegion(part)
+	if !ok || size != rel.Size || off > rec.dmgOffset-size {
+		return nil, errors.New("invalid InstallAssistant.pkg extent")
+	}
+	req := downloader.Request{URL: rel.URL, IntegrityBytes: integrity, DestPath: part, DestOffset: off, ExpectedSize: size, Resume: true, DirectHint: true}
+	if err := c.transfer(ctx, req, "downloading "+rel.Title+" "+rel.Version, update); err != nil {
+		return nil, err
+	}
+	update(Update{Kind: KindStep, Message: "verifying offline installer", Percent: -1})
+	if !verifyRecoveryPartition(ctx, part) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("offline recovery validation failed")
+	}
+	if err := verifyPackage(ctx, part, manifest); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(part, final); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func verifyPackage(ctx context.Context, path string, manifest *downloader.Chunklist) error {
+	off, size, ok := findOfflinePkgRegion(path)
+	if !ok || size != manifest.TotalSize {
+		return errors.New("invalid installer package extent")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return verifyChunks(ctx, io.NewSectionReader(f, off, size), manifest)
 }
 
 type recoveryPartitionInfo struct {
@@ -332,15 +202,15 @@ type recoveryPartitionInfo struct {
 // verifyRecoveryPartition checks GPT partition 2 (FAT32 RECOVERY) inside a
 // reims-util .img.part file and verifies that BaseSystem.dmg exists and matches
 // every SHA-256 chunk in BaseSystem.chunklist (CNKL).
-func verifyRecoveryPartition(imagePath string) bool {
-	info, ok := inspectRecoveryPartition(imagePath, true)
+func verifyRecoveryPartition(ctx context.Context, imagePath string) bool {
+	info, ok := inspectRecoveryPartition(ctx, imagePath, true)
 	return ok && info.verified
 }
 
 // inspectRecoveryPartition locates BaseSystem.dmg and BaseSystem.chunklist inside
 // GPT partition 2 (FAT32 RECOVERY). When verifyData is true, it also streams
 // BaseSystem.dmg and verifies every CNKL SHA-256 chunk.
-func inspectRecoveryPartition(imagePath string, verifyData bool) (*recoveryPartitionInfo, bool) {
+func inspectRecoveryPartition(ctx context.Context, imagePath string, verifyData bool) (*recoveryPartitionInfo, bool) {
 	f, err := os.Open(imagePath)
 	if err != nil {
 		return nil, false
@@ -429,6 +299,10 @@ func inspectRecoveryPartition(imagePath string, verifyData bool) (*recoveryParti
 		return info, true
 	}
 
+	if info.contiguous {
+		info.verified = verifyChunks(ctx, io.NewSectionReader(f, info.dmgOffset, info.dmgSize), cl) == nil
+		return info, true
+	}
 	// Stream BaseSystem.dmg clusters sequentially and verify every CNKL chunk SHA-256.
 	c := dmgEnt.FirstCluster
 	clusSize := int64(fs.ClusterSize)
@@ -463,6 +337,9 @@ func inspectRecoveryPartition(imagePath string, verifyData bool) (*recoveryParti
 
 	var chunkBuf []byte
 	for _, ch := range cl.Chunks {
+		if ctx.Err() != nil {
+			return info, true
+		}
 		if int64(cap(chunkBuf)) < ch.Size {
 			chunkBuf = make([]byte, ch.Size)
 		} else {

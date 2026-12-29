@@ -1,6 +1,17 @@
 package reims
 
+import (
+	"context"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/Nwflower/reims-go/internal/host"
+)
+
 var startHeadlessProbe = newHelpProbe("start", "--headless")
+var wirelessSetProbe = newHelpProbe("set", "--wireless")
 
 // ReimsCTLSupportsStartHeadless reports whether `reims-ctl start --help`
 // advertises `--headless`. Unlike legacy option probes, a failed probe returns
@@ -12,4 +23,32 @@ func ReimsCTLSupportsStartHeadless(binaryPath string, env []string) bool {
 
 func (c *Client) SupportsStartHeadless() bool {
 	return ReimsCTLSupportsStartHeadless(c.Binary, c.Env)
+}
+
+// SupportsNativeWiFi checks the selected runtime, including rollback builds
+// which can ship alongside a newer QEMU in the same archive.
+func (c *Client) SupportsNativeWiFi(ctx context.Context) bool {
+	if runtime.GOOS != "windows" || c.qemuPath == "" {
+		return false
+	}
+	ok, err := wirelessSetProbe.check(c.Binary, c.Env)
+	if err != nil || !ok {
+		return false
+	}
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probe, c.qemuPath, "-device", "reims-wlan,help")
+	host.HideConsole(cmd)
+	cmd.Env = c.Env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "radio=") && strings.Contains(line, "native-wifi") {
+			return true
+		}
+	}
+	return false
 }

@@ -2,6 +2,10 @@
 
 首个验证组合选 Windows x64、Intel macOS 26.7.2（25G332）和 `runtime-1ca308b` 主运行时。复用已有 `reims-wlan`、Windows Native Wi-Fi 后端和 `ReimsWlan` 客体驱动，先用现有 NAT 验证从宿主关联状态到客户机无线发包的完整链路。Reims-Go 的桥接和 Stambha ARM64 分别验收。
 
+Windows 上的 Intel 虚拟机可以在「配置 → 网络与连接」中启用「虚拟 Wi-Fi（预览）」。先关闭虚拟机并应用 NAT 模式，再使用支持 Native Wi-Fi 的主运行时开启。冷启动后在兼容的 macOS 构建中打开「系统设置 → Wi-Fi」查看扫描结果；Windows 11 可能提示为 QEMU 允许定位访问。该预览可能随上游首次启动流程更新 OpenCore 镜像，客体加入网络也可能改变宿主关联。自定义 OpenCore 请先单独备份。
+
+如果目标是在 Mac 上控制 iPhone，Apple 的「iPhone 镜像」要求 Apple 芯片或 T2 芯片，并同时使用 Wi-Fi 和蓝牙。Windows 的现有虚拟无线后端只提供 Wi-Fi，上游也记录了 Intel 虚拟机可以打开镜像应用但无法连接的报告。扫描、桥接和 AirPlay 接收不能作为 iPhone 镜像通过的证据。 [Apple iPhone 镜像要求](https://support.apple.com/120421) · [reims-vgpu 已知问题](https://github.com/qmdq/reims-vgpu/blob/8ab97b7d59a5bafa46c6f98739cb3ed37c189f0a/docs/known-issues.md#apples-iphone-mirroring-doesnt-work-in-a-vm)
+
 ## 源码与运行时基线
 
 | 层 | 基线与归属 |
@@ -40,6 +44,7 @@ CoreWLAN 的 `CWWiFiClient` 和 `CWInterface` 用于应用查询和操作系统�
 | 已安装运行时 | `c3f4008` 主组件、其 Wire 2 组件以及 `stambha-arm64-preview.3` 的设备帮助均找不到 `reims-wlan`。 |
 | 预发布候选包 | 核对发布的 SHA-256 后，在独立数据目录解包。`1ca308b` 主组件的 `-device reims-wlan,help` 显示 `radio=native-wifi` 支持，`reims-ctl create/set --help` 均列出 `--wireless`。该包的 `compat/wire2` 组件依然缺少此设备。 |
 | QEMU 冷态冒烟 | 在主组件上以暂停的 Q35/TCG、无磁盘和空测试 radio 启动，QMP `query-pci` 同时返回有线卡和 `1234:5248` 无线卡；两张卡挂在同一个 NAT hub，`running=false` 符合客体驱动未启动的预期。QEMU 正常退出。该测试覆盖设备实例化，不覆盖真实无线关联或数据收发。 |
+| 预览配置冒烟 | 在隔离配置与空磁盘上运行 `1ca308b` 的 `set --wireless true` 和 `command`，验证选项保存且生成 `radio=native-wifi` 与同一 NAT hub；保存 `--wireless false` 后，启动命令恢复单有线网卡。原虚拟机未参与启动。 |
 | 驱动构建号解析 | 单独运行 `crates/reims-ctl/src/wlan_builds.rs` 的 2 项现有 Rust 测试，全部通过。 |
 | 仓库检查 | `node scripts/debug/check.mjs` 通过。完整 lint 受 Go 1.27.5 下载中断和前端依赖未安装阻塞。QEMU 子模块 Git 下载中断，通过固定提交的单个 C 源文件完成检查；本轮未从源码构建 QEMU 或运行 qtest。 |
 | 客体与性能 | 在本机待验证。现有 Intel VM 的最近一次退出为非正常关机，尚未建立已知兼容、可丢弃的客体测试基线。未测 CoreWLAN 枚举、真实 DHCP、IPv4/IPv6/DNS、LAN 或互联网流量、mDNS/组播、宿主切网恢复、24 小时稳定性及性能。 |

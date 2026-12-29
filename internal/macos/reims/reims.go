@@ -225,6 +225,7 @@ type SetOpts struct {
 	Audio           *bool    `json:"audio,omitempty"`
 	AudioBackend    string   `json:"audio_backend,omitempty"`
 	Network         *bool    `json:"network,omitempty"`
+	Wireless        *bool    `json:"wireless,omitempty"`
 	SSHPort         *int     `json:"ssh_port,omitempty"`
 	StopTimeout     *int     `json:"stop_timeout,omitempty"`
 	ExtraArgs       *string  `json:"extra_args,omitempty"`

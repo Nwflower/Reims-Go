@@ -359,6 +359,9 @@ func BuildSetArgs(o SetOpts) ([]string, error) {
 	if o.Network != nil {
 		args = append(args, "--network", strconv.FormatBool(*o.Network))
 	}
+	if o.Wireless != nil {
+		args = append(args, "--wireless", strconv.FormatBool(*o.Wireless))
+	}
 	if o.SSHPort != nil {
 		args = append(args, "--ssh-port", strconv.Itoa(*o.SSHPort))
 	}

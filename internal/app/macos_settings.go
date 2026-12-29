@@ -263,6 +263,8 @@ type VMNetworkSettings struct {
 	Notes           []string         `json:"notes"`
 	Mode            string           `json:"mode"`
 	Running         bool             `json:"running"`
+	WiFiEnabled     bool             `json:"wifi_enabled"`
+	WiFiAvailable   bool             `json:"wifi_available"`
 }
 
 type NetworkAdapter packetbridge.Adapter
@@ -303,6 +305,10 @@ func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err e
 		return result, err
 	}
 	result.Mode = d.NetworkMode
+	if vm, err := reims.ReadVMToml(d.Directory); err == nil {
+		result.WiFiEnabled = vm.WirelessEnabled()
+	}
+	result.WiFiAvailable = d.NetworkMode == "nat" && d.Graphics == "reims-vgpu" && c.SupportsNativeWiFi(ctx)
 	result.UplinkGUID = record.UplinkGUID
 	result.RecoveryPending = record.Pending || record.Corrupt
 	result.Ready = d.NetworkMode != "custom" && !result.RecoveryPending
@@ -448,6 +454,11 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 	if d.NetworkMode == "custom" {
 		return VMNetworkSettings{}, networkmsg.Error("custom_topology", nil)
 	}
+	if mode != "nat" && mode != d.NetworkMode {
+		if vm, err := reims.ReadVMToml(d.Directory); err == nil && vm.WirelessEnabled() {
+			return VMNetworkSettings{}, networkmsg.Error("wifi_disable_first", nil)
+		}
+	}
 	var selected packetbridge.Adapter
 	if mode == "bridge" {
 		adapters, err := packetbridge.ListAdapters(ctx)
@@ -490,7 +501,7 @@ func (a *App) recoverPacketNetwork(ctx context.Context, c networkControlClient, 
 			prevMode = "bridge"
 		}
 	}
-	return networkRollback(ctx, func(recoveryCtx context.Context) error {
+	return packetbridge.RollbackWithTimeout(ctx, func(recoveryCtx context.Context) error {
 		if err := c.Set(recoveryCtx, reims.SetOpts{Name: d.Name, Network: &record.PreviousNetwork, ExtraArgs: &record.PreviousExtra}, io.Discard, io.Discard); err != nil {
 			return err
 		}
@@ -564,8 +575,8 @@ func (a *App) switchPacketUplink(ctx context.Context, c networkControlClient, d 
 		return err
 	}
 	linkTouched := false
-	restored, err := runNetworkTransaction(networkTransaction{
-		prepareHost: func() error {
+	restored, err := packetbridge.RunTransaction(packetbridge.Transaction{
+		PrepareHost: func() error {
 			bridge, err := a.ensurePacketBridge(d, selected, mac, sockPath, port)
 			if err != nil {
 				return err
@@ -581,7 +592,7 @@ func (a *App) switchPacketUplink(ctx context.Context, c networkControlClient, d 
 			}
 			return nil
 		},
-		commitConfig: func() error {
+		CommitConfig: func() error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -593,8 +604,8 @@ func (a *App) switchPacketUplink(ctx context.Context, c networkControlClient, d 
 				UplinkGUID: selected.GUID,
 			})
 		},
-		rollbackConfig: func() error { return nil },
-		rollbackHost: networkRollback(ctx, func(recoveryCtx context.Context) error {
+		RollbackConfig: func() error { return nil },
+		RollbackHost: packetbridge.RollbackWithTimeout(ctx, func(recoveryCtx context.Context) error {
 			restoreErr := a.preparePacketNetwork(recoveryCtx, c, d, previous, true)
 			if linkTouched {
 				_ = q.Close()
@@ -647,7 +658,7 @@ func (a *App) applyPacketNetwork(ctx context.Context, c networkControlClient, d 
 		}
 		return reims.SaveNetworkRecord(d.Directory, previous)
 	}
-	rollbackConfig := networkRollback(ctx, func(recoveryCtx context.Context) error {
+	rollbackConfig := packetbridge.RollbackWithTimeout(ctx, func(recoveryCtx context.Context) error {
 		return c.Set(recoveryCtx, reims.SetOpts{Name: d.Name, Network: &d.Network, ExtraArgs: &d.ExtraArgs}, io.Discard, io.Discard)
 	})
 	extra, err := reims.BuildNetworkExtra(d.ExtraArgs, "off")
@@ -659,12 +670,12 @@ func (a *App) applyPacketNetwork(ctx context.Context, c networkControlClient, d 
 	if mode == "bridge" {
 		verifyMode = "off"
 	}
-	restored, err := runNetworkTransaction(networkTransaction{
-		prepareHost: func() error {
+	restored, err := packetbridge.RunTransaction(packetbridge.Transaction{
+		PrepareHost: func() error {
 			a.stopPacketBridge(d.Name)
 			return nil
 		},
-		commitConfig: func() error {
+		CommitConfig: func() error {
 			if d.Network != network || extra != d.ExtraArgs {
 				if err := c.Set(ctx, reims.SetOpts{Name: d.Name, Network: &network, ExtraArgs: &extra}, io.Discard, io.Discard); err != nil {
 					return networkmsg.Error("config_save", err)
@@ -688,8 +699,8 @@ func (a *App) applyPacketNetwork(ctx context.Context, c networkControlClient, d 
 			}
 			return reims.RemoveNetworkRecord(d.Directory)
 		},
-		rollbackConfig: rollbackConfig,
-		rollbackHost:   func() error { return nil },
+		RollbackConfig: rollbackConfig,
+		RollbackHost:   func() error { return nil },
 	})
 	if err != nil {
 		if restored {

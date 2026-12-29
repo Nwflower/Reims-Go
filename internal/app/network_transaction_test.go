@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 )
@@ -19,60 +20,60 @@ func TestRunNetworkTransactionBranches(t *testing.T) {
 
 	tests := []struct {
 		name         string
-		tx           networkTransaction
+		tx           packetbridge.Transaction
 		wantRestored bool
 		wantErrCode  string
 		wantErrSub   string
 	}{
 		{
 			name: "happy path",
-			tx: networkTransaction{
-				prepareHost:    func() error { return nil },
-				commitConfig:   func() error { return nil },
-				rollbackConfig: func() error { t.Fatal("unexpected rollbackConfig"); return nil },
-				rollbackHost:   func() error { t.Fatal("unexpected rollbackHost"); return nil },
+			tx: packetbridge.Transaction{
+				PrepareHost:    func() error { return nil },
+				CommitConfig:   func() error { return nil },
+				RollbackConfig: func() error { t.Fatal("unexpected RollbackConfig"); return nil },
+				RollbackHost:   func() error { t.Fatal("unexpected RollbackHost"); return nil },
 			},
 		},
 		{
 			name: "prepare fails rollback host succeeds",
-			tx: networkTransaction{
-				prepareHost:    func() error { return errPrep },
-				commitConfig:   func() error { t.Fatal("unexpected commitConfig"); return nil },
-				rollbackConfig: func() error { t.Fatal("unexpected rollbackConfig"); return nil },
-				rollbackHost:   func() error { return nil },
+			tx: packetbridge.Transaction{
+				PrepareHost:    func() error { return errPrep },
+				CommitConfig:   func() error { t.Fatal("unexpected CommitConfig"); return nil },
+				RollbackConfig: func() error { t.Fatal("unexpected RollbackConfig"); return nil },
+				RollbackHost:   func() error { return nil },
 			},
 			wantRestored: true,
 			wantErrCode:  "E_NETWORK_SWITCH_UNCHANGED",
 		},
 		{
 			name: "prepare fails rollback host fails",
-			tx: networkTransaction{
-				prepareHost:    func() error { return errPrep },
-				commitConfig:   func() error { return nil },
-				rollbackConfig: func() error { return nil },
-				rollbackHost:   func() error { return errRbHost },
+			tx: packetbridge.Transaction{
+				PrepareHost:    func() error { return errPrep },
+				CommitConfig:   func() error { return nil },
+				RollbackConfig: func() error { return nil },
+				RollbackHost:   func() error { return errRbHost },
 			},
 			wantRestored: false,
 			wantErrCode:  "E_NETWORK_HOST_ROLLBACK",
 		},
 		{
 			name: "commit fails both rollbacks succeed",
-			tx: networkTransaction{
-				prepareHost:    func() error { return nil },
-				commitConfig:   func() error { return errCommit },
-				rollbackConfig: func() error { return nil },
-				rollbackHost:   func() error { return nil },
+			tx: packetbridge.Transaction{
+				PrepareHost:    func() error { return nil },
+				CommitConfig:   func() error { return errCommit },
+				RollbackConfig: func() error { return nil },
+				RollbackHost:   func() error { return nil },
 			},
 			wantRestored: true,
 			wantErrCode:  "E_NETWORK_SWITCH_ROLLED_BACK",
 		},
 		{
 			name: "commit fails rollback fails",
-			tx: networkTransaction{
-				prepareHost:    func() error { return nil },
-				commitConfig:   func() error { return errCommit },
-				rollbackConfig: func() error { return errRbCfg },
-				rollbackHost:   func() error { return errRbHost },
+			tx: packetbridge.Transaction{
+				PrepareHost:    func() error { return nil },
+				CommitConfig:   func() error { return errCommit },
+				RollbackConfig: func() error { return errRbCfg },
+				RollbackHost:   func() error { return errRbHost },
 			},
 			wantRestored: false,
 			wantErrSub:   "rollback config failed",
@@ -81,7 +82,7 @@ func TestRunNetworkTransactionBranches(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			restored, err := runNetworkTransaction(tc.tx)
+			restored, err := packetbridge.RunTransaction(tc.tx)
 			if restored != tc.wantRestored {
 				t.Fatalf("restored = %v, want %v (err=%v)", restored, tc.wantRestored, err)
 			}

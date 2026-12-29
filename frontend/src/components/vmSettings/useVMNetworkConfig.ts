@@ -96,14 +96,14 @@ export function useVMNetworkConfig({ name, locale, running, disabled, editor, de
     onBusy?.(value)
   }
 
-  async function apply() {
-    if (!controls.canApply || applying.current) return
+  async function saveNetwork(change: () => Promise<VMNetworkSettings>) {
+    if (applying.current) return
     const seq = ++request.current
     applying.current = true
     changeBusy(true)
     setError(null)
     try {
-      const next = await api.ApplyVMNetwork(name, mode, quick && mode !== 'bridge' ? '' : uplink)
+      const next = await change()
       if (seq !== request.current) return
       update(next, false)
       onSaved()
@@ -124,8 +124,21 @@ export function useVMNetworkConfig({ name, locale, running, disabled, editor, de
     }
   }
 
+  function apply() {
+    if (controls.canApply) return saveNetwork(() => api.ApplyVMNetwork(name, mode, quick && mode !== 'bridge' ? '' : uplink))
+  }
+
+  function setWiFi(enabled: boolean) {
+    if (!state || disabled || running || state.running || controls.changed || state.recovery_pending) return
+    if (enabled && !state.wifi_available) return
+    return saveNetwork(async () => {
+      await api.ApplyVMSettings({ name, wireless: enabled })
+      return api.GetVMNetworkSettings(name)
+    })
+  }
+
   return {
     ...controls, state, mode, uplink, busy, error, custom, plan, planning, planError,
-    changeMode, changeUplink, changeBusy, refreshPlan, apply, cancel,
+    changeMode, changeUplink, changeBusy, refreshPlan, apply, cancel, setWiFi,
   }
 }

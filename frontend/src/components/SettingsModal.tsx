@@ -72,6 +72,7 @@ const FIELD_CAT: Record<Field, Cat> = {
   disk_controller: 'storage',
   disk_cache: 'storage',
   network: 'storage',
+  wireless: 'storage',
   ssh_port: 'storage',
   capture: 'input',
   audio: 'input',

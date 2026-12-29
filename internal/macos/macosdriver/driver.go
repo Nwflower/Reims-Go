@@ -492,6 +492,15 @@ func needsAutoResolutionSync(cur reims.VMDetail, configured, resolution string) 
 // ApplyVMOptions saves the settings batch while the caller holds the VM operation lock.
 func ApplyVMOptions(ctx context.Context, c *reims.Client, cur reims.VMDetail, opts reims.SetOpts, stdout, stderr io.Writer, applyGuestLang func(reims.VMDetail) error) (err error) {
 	live := cur.State == "running" || cur.State == "paused"
+	if opts.Wireless != nil {
+		if cur.State != "stopped" {
+			return i18n.NewCodedError(c.Locale, "E_NETWORK_STOP_FIRST", "network.err.stop_first", nil, nil)
+		}
+		if *opts.Wireless && (cur.NetworkMode != "nat" || cmp.Or(opts.Graphics, cur.Graphics) != "reims-vgpu" ||
+			opts.Network != nil || opts.ExtraArgs != nil || !c.SupportsNativeWiFi(ctx)) {
+			return i18n.NewCodedError(c.Locale, "E_NETWORK_WIFI_UNAVAILABLE", "network.err.wifi_unavailable", nil, nil)
+		}
+	}
 	prevDisplay := vmstart.ReadVMDisplay(cur.Directory)
 	cur.AutoResolution = prevDisplay.AutoResolution
 	cur.LockAspectRatio = prevDisplay.LockAspectRatio

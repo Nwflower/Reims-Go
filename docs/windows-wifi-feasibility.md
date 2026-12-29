@@ -26,7 +26,7 @@ Windows 上的 Intel 虚拟机可以在「配置 → 网络与连接」中启用
 - **权限与宿主控制。** 让 QEMU 持有 Native Wi-Fi 会话，管理器从运行时获取结构化状态，避免 UI 高频读取受限数据或为两个进程分别触发授权。拒绝访问时分别报告授权不足、无网卡、射频关闭和未关联，未知频段或信号值保持未知。当前上游允许客体在部分条件下让 Windows 加入或离开网络。首版产品建议先实现跟随宿主模式，客体操作只影响本虚拟接口。诊断不记录凭据，分享日志时脱敏 SSID/BSSID。 [Microsoft Wi-Fi 访问与定位权限](https://learn.microsoft.com/windows/win32/nativewifi/wi-fi-access-location-changes) · [射频状态](https://learn.microsoft.com/windows/win32/api/wlanapi/ns-wlanapi-wlan_radio_state)
 - **PCI 设备。** `reims-wlan`（`1234:5248`）已经有 BAR0、设备状态、版本、门铃和 MSI-X，使用 guest RAM 中的四条 DMA ring 承载控制请求、异步事件、TX 与 RX。以太网帧经 QEMU netdev 收发，Rust 后端只处理无线控制。设备现为不可迁移，`reims-ctl` 会拒绝相关挂起操作。客户端需要按实际设备启用状态约束挂起与含内存快照。
 - **NAT。** Intel 路径由 `reims-ctl` 生成 QEMU 参数。无线开启时，`virtio-net-pci` 和 `reims-wlan` 通过 QEMU hub 共享一个 `-netdev user`。客体驱动确认无线链路后，有线链路才降下；失去无线时启用有线回退，普通断开有约 5 秒延迟。上游复用原有 DHCP 身份及端口转发。NAT 出站实际由 Windows 路由选择；能看到 Wi-Fi SSID 不保证流量走该网卡。首轮在隔离测试网络确认 Wi-Fi 是实际出口，LAN 入站需要单独核对转发规则，LAN mDNS 和原生组播按桥接或独立代理验收。 [QEMU 网络后端](https://www.qemu.org/docs/master/system/devices/net.html)
-- **Npcap 桥接。** [Reims-Go 网络参数](../internal/macos/reims/network.go) 关闭内置网络后写入 `stream`（AF_UNIX）和独立 `virtio-net-pci`。 [packetbridge](../internal/packetbridge/bridge.go) 持有 Npcap 收发、按配置客体 MAC 过滤与分发，兼容无线 AP 的 [MAC 转换](../internal/packetbridge/frame.go) 处理 ARP、DHCP 和 NDP。保持现有 Ethernet 帧路径，桥接阶段需要让两张虚拟卡共享一个 stream，处理活动卡 MAC、macOS 每网络私有地址、DHCP 回包与地址学习；直接叠加 `--wireless` 会触发内置网络门禁或丢掉无线卡源 MAC 的帧。Npcap managed mode 提供 Ethernet 帧，当前方案依赖正常关联，monitor mode 会改变宿主无线工作状态。 [Npcap 开发指南](https://npcap.com/guide/npcap-devguide.html)
+- **Npcap 桥接。** [Reims-Go 网络参数](../internal/macos/reims/network.go) 关闭内置网络后写入 `stream`（AF_UNIX）和一张客体网卡。关闭虚拟 Wi-Fi 时使用 `virtio-net-pci`，开启后由配套启动器换成 `reims-wlan`。[packetbridge](../internal/packetbridge/bridge.go) 在该客体的专用连接上学习私有 MAC，并复用现有 [MAC 转换](../internal/packetbridge/frame.go) 处理 ARP、DHCP 和 NDP。Npcap managed mode 提供 Ethernet 帧，数据收发依赖 Windows WLAN 的正常关联。 [Npcap 开发指南](https://npcap.com/guide/npcap-devguide.html)
 
 ## macOS 客体兼容性
 
@@ -40,7 +40,7 @@ CoreWLAN 的 `CWWiFiClient` 和 `CWInterface` 用于应用查询和操作系统�
 
 上游实测与支持矩阵见 [reims-vgpu 固定版本的无线文档](https://github.com/qmdq/reims-vgpu/blob/8ab97b7d59a5bafa46c6f98739cb3ed37c189f0a/docs/wireless.md)。
 
-## 本轮实测
+## 初始验证
 
 | 检查 | 结果 |
 | --- | --- |
@@ -53,11 +53,22 @@ CoreWLAN 的 `CWWiFiClient` 和 `CWInterface` 用于应用查询和操作系统�
 | 仓库检查 | `node scripts/debug/check.mjs` 通过。完整 lint 受 Go 1.27.5 下载中断和前端依赖未安装阻塞。QEMU 子模块 Git 下载中断，通过固定提交的单个 C 源文件完成检查；本轮未从源码构建 QEMU 或运行 qtest。 |
 | 客体与性能 | 在本机待验证。现有 Intel VM 的最近一次退出为非正常关机，尚未建立已知兼容、可丢弃的客体测试基线。未测 CoreWLAN 枚举、真实 DHCP、IPv4/IPv6/DNS、LAN 或互联网流量、mDNS/组播、宿主切网恢复、24 小时稳定性及性能。 |
 
+## 桥接阶段验证
+
+| 检查 | 结果 |
+| --- | --- |
+| 宿主真实扫描 | Windows 的 `WlanScan` 返回成功，ACM 通知报告扫描完成，`WlanGetNetworkBssList` 返回 17 条接入点记录。探测只统计数量，未记录 SSID、BSSID 或网卡标识。 |
+| 无线控制协议 | 将新编译的 Native Wi-Fi 后端绑定到配置所选的 Windows 无线网卡，用测试程序发送客体无线请求。开机命令报告已关联，扫描命令返回 16 条接入点记录，关闭后收到链路断开，再次开启回到同一接入点。测试未启动 macOS。 |
+| 启动计划 | 在独立配置里运行新构建的 `reims-ctl`。开启虚拟 Wi-Fi 后只生成接入桥接 stream 的 `reims-wlan`，关闭后恢复同一 stream 上的 `virtio-net-pci`。 |
+| 桥接与无线单元测试 | Reims-Go 的桥接、启动、配置及架构相关测试通过，覆盖客体私有 MAC 切换和 ARP 双向转换。Windows 上通过 `reims-ctl` 的 87 项 QEMU 测试及独立工作区中无线和 AWDL 库的 148 项测试。 |
+| 设备实例化 | 在已有 Alpha QEMU 上以无磁盘的暂停虚拟机验证 PCI 设备及 stream netdev。该实验使用 TCP loopback 和空 radio，AF_UNIX 对端认证由 Reims-Go 的独立测试覆盖。 |
+| 现有 macOS 26.7.3 | 驱动源码的 Intel 构建表包含 25G342。新运行时中的扫描、开关、跟随 Windows 热点及真实桥接流量待客体实测。 |
+
 ## 分阶段落地
 
 1. **Intel NAT 验证与最小接入。** 用独立数据目录、已知兼容构建的测试 VM 和磁盘副本或 overlay 冷启动。用 `reims-ctl set <VM> --wireless` 验证当前配套驱动与真实流量，跟随宿主场景由测试人员切换 AP。随后在 Reims-Go 共享宿主/驱动能力中探测实际选中 QEMU 的设备与 radio、控制程序参数、客体构建、OpenCore 交付以及网络模式。最小 UI 提供按 VM 默认关闭的开关，显示权限、驱动诊断和试验范围。能力不足时保持原网络路径并说明原因。仅运行时跟随宿主规则需要补足时，才扩展 Native Wi-Fi 控制层。
 2. **状态与网卡选择。** 运行时使用稳定的 WLAN GUID 选择适配器，提供连接状态、SSID、可用时的 BSSID、实测信号和信道/频段，并报告权限与数据出口。NAT 的无线出口需独立验证；多出口时通过有效路由诊断或后续明确绑定实现。扫描由显式操作触发或通过已有控制面限频，适配器消失时显式报告。
-3. **Npcap 桥接。** 在同一数据出口上完成双设备链路切换和 MAC 所属校验，再验证 DHCP 续租、IPv6 NDP、双向 LAN TCP/UDP、IPv4/IPv6 组播和 mDNS。测试禁止二级 MAC 或启用客户端隔离的 AP。避免无通知地切换到 NAT。
+3. **Npcap 桥接。** 以同一 stream 验证虚拟 Wi-Fi 开关、私有 MAC 和宿主热点切换，再验证 DHCP 续租、IPv6 NDP、双向 LAN TCP/UDP、IPv4/IPv6 组播和 mDNS。测试禁止二级 MAC 或启用客户端隔离的 AP。
 4. **Stambha ARM64。** 从 macOS 26.6.2 开始单独验证内层 PCI、DMA/MSI-X 与版本匹配的 arm64e kext。先完成识别、关联状态和 NAT 收发，再评估桥接。USB 蓝牙直通、HCI、BLE、AWDL、AirDrop 和 iPhone 镜像另行验收。
 
 ## 验收和回滚

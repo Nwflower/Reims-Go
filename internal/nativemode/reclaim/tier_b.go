@@ -20,6 +20,7 @@ import (
 const defaultGracefulCloseTimeout = 6 * time.Second
 
 var (
+	ErrClosePending = errors.New("graceful close still pending; retry recovery")
 	// ErrUnauthorizedRelaunch indicates a journal app path is missing from the
 	// independent trusted relaunch manifest or fails hash/reparse verification.
 	ErrUnauthorizedRelaunch = errors.New("relaunch image is not in the trusted authorized manifest")
@@ -97,6 +98,24 @@ func HashFileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// CloseProcessGracefully gives the full grace period after WM_CLOSE or SIGTERM.
+func CloseProcessGracefully(ctx context.Context, pid uint32, createTime100ns int64, grace time.Duration, posted func() error) (bool, error) {
+	if alive, err := journal.ProcessAliveCheck(pid, createTime100ns); err != nil {
+		return false, err
+	} else if !alive {
+		return true, nil
+	}
+	if sent, err := sendGracefulClose(pid, createTime100ns); err != nil || !sent {
+		return false, err
+	}
+	if posted != nil {
+		if err := posted(); err != nil {
+			return false, err
+		}
+	}
+	return waitProcessExit(ctx, pid, createTime100ns, grace)
+}
+
 func waitProcessExit(ctx context.Context, pid uint32, createTime100ns int64, grace time.Duration) (bool, error) {
 	if grace <= 0 {
 		grace = defaultGracefulCloseTimeout
@@ -105,7 +124,9 @@ func waitProcessExit(ctx context.Context, pid uint32, createTime100ns int64, gra
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if !journal.ProcessAliveWithCreateTime(pid, createTime100ns) {
+		if alive, err := journal.ProcessAliveCheck(pid, createTime100ns); err != nil {
+			return false, err
+		} else if !alive {
 			return true, nil
 		}
 		if time.Now().After(deadline) {
@@ -113,13 +134,17 @@ func waitProcessExit(ctx context.Context, pid uint32, createTime100ns int64, gra
 		}
 		select {
 		case <-ctx.Done():
-			return !journal.ProcessAliveWithCreateTime(pid, createTime100ns), ctx.Err()
+			return false, ctx.Err()
 		case <-ticker.C:
 		}
 	}
 }
 
 func validateAuthorizedImagePath(imagePath, expectedSHA256 string) (string, error) {
+	return validateExecutable(imagePath, expectedSHA256, false)
+}
+
+func validateExecutable(imagePath, expectedSHA256 string, wails bool) (string, error) {
 	cleaned := filepath.Clean(strings.TrimSpace(imagePath))
 	if cleaned == "" || !filepath.IsAbs(cleaned) {
 		return "", fmt.Errorf("authorized image path must be absolute: %q", imagePath)
@@ -131,8 +156,13 @@ func validateAuthorizedImagePath(imagePath, expectedSHA256 string) (string, erro
 	if err != nil || lst.IsDir() || !lst.Mode().IsRegular() || lst.Mode()&os.ModeSymlink != 0 {
 		return "", fmt.Errorf("authorized image must be a regular non-symlink file: %s", cleaned)
 	}
-	if err := checkNoReparsePoint(cleaned); err != nil {
-		return "", err
+	for p := cleaned; ; p = filepath.Dir(p) {
+		if err := checkNoReparsePoint(p); err != nil {
+			return "", err
+		}
+		if filepath.Dir(p) == p {
+			break
+		}
 	}
 	resolved, err := filepath.EvalSymlinks(cleaned)
 	if err != nil {
@@ -141,7 +171,7 @@ func validateAuthorizedImagePath(imagePath, expectedSHA256 string) (string, erro
 	if journal.NormalizePath(resolved) != journal.NormalizePath(cleaned) {
 		return "", fmt.Errorf("authorized image path contains symlink/reparse indirection: %s -> %s", cleaned, resolved)
 	}
-	if IsDenylistedImage(resolved) {
+	if IsDenylistedImage(resolved) && !(wails && imageBaseName(resolved) == "reims-go.exe") {
 		return "", fmt.Errorf("refused to launch denylisted image: %s", resolved)
 	}
 	if !IsValidSHA256Hex(strings.TrimSpace(expectedSHA256)) {
@@ -163,11 +193,12 @@ func validateAuthorizedImagePath(imagePath, expectedSHA256 string) (string, erro
 type TierBOps struct {
 	InspectProcess func(pid uint32) (LiveProcessInfo, error)
 	ValidateImage  func(imagePath, expectedSHA256 string) (string, error)
-	CloseGraceful  func(ctx context.Context, pid uint32, createTime100ns int64, grace time.Duration) (closed bool, err error)
-	IsAlive        func(pid uint32, createTime100ns int64) bool
-	FindSince      func(imagePath string, minCreateTime100ns int64, tsSessionID uint32, userSID string) ([]journal.ProcessIdentity, error)
-	LaunchImage    func(imagePath, expectedSHA256 string) (pid uint32, err error)
-	Now100ns       func() int64
+	// CloseGraceful calls posted after dispatch and before waiting for exit.
+	CloseGraceful func(ctx context.Context, pid uint32, createTime100ns int64, grace time.Duration, posted func() error) (closed bool, err error)
+	IsAlive       func(pid uint32, createTime100ns int64) (bool, error)
+	FindSince     func(imagePath string, minCreateTime100ns int64, tsSessionID uint32, userSID string) ([]journal.ProcessIdentity, error)
+	LaunchImage   func(imagePath, expectedSHA256 string) (pid uint32, err error)
+	Now100ns      func() int64
 }
 
 // DefaultTierBOps wires the real host OS implementations.
@@ -176,7 +207,7 @@ func DefaultTierBOps() TierBOps {
 		InspectProcess: InspectLiveProcess,
 		ValidateImage:  validateAuthorizedImagePath,
 		CloseGraceful:  CloseProcessGracefully,
-		IsAlive:        journal.ProcessAliveWithCreateTime,
+		IsAlive:        journal.ProcessAliveCheck,
 		FindSince:      journal.FindProcessesSince,
 		LaunchImage:    LaunchAuthorizedImage,
 		Now100ns:       journal.NowFileTime100ns,
@@ -307,6 +338,23 @@ func (e *TierBExecutor) CloseApps(
 		if err := ctx.Err(); err != nil {
 			return skipped, err
 		}
+		app := &j.Reclaim.Apps[i]
+		alive, err := ops.IsAlive(app.PID, app.CreateTime100ns)
+		if err != nil {
+			return skipped, fmt.Errorf("verify before close pid %d: %w", app.PID, err)
+		}
+		if !alive {
+			// Exited independently while the intent was being persisted.
+			if err := j.TransitionAppPhase(i, journal.WALRestored); err != nil {
+				return skipped, err
+			}
+			if store != nil {
+				if err := store.Save(j); err != nil {
+					return skipped, err
+				}
+			}
+			continue
+		}
 		if err := j.TransitionAppPhase(i, journal.WALMutating); err != nil {
 			return skipped, err
 		}
@@ -315,12 +363,18 @@ func (e *TierBExecutor) CloseApps(
 				return skipped, err
 			}
 		}
-		app := &j.Reclaim.Apps[i]
-		closed, err := ops.CloseGraceful(ctx, app.PID, app.CreateTime100ns, grace)
+		closed, err := ops.CloseGraceful(ctx, app.PID, app.CreateTime100ns, grace, func() error {
+			app.CloseRequestedAtUnixNano = time.Now().UnixNano()
+			if store != nil {
+				return store.Save(j)
+			}
+			return nil
+		})
 		nextPhase := journal.WALCommitted
 		if err != nil {
-			app.Error = err.Error()
-			nextPhase = journal.WALSkippedUnsaved
+			// WM_CLOSE may already be queued. Preserve mutating for a later
+			// positive identity check rather than assuming a dialog or exit.
+			return skipped, fmt.Errorf("close pid %d: %w", app.PID, err)
 		} else if !closed {
 			app.Error = "graceful close timed out (possible unsaved dialog)"
 			nextPhase = journal.WALSkippedUnsaved
@@ -361,6 +415,16 @@ func (e *TierBExecutor) RecoverApps(
 		return store.Save(j)
 	}
 
+	ts := j.TSSessionID
+	if j.CrossedBoot() {
+		ts = journal.CurrentTSSessionID()
+	}
+	claimed := make(map[uint32]bool)
+	for _, app := range j.Reclaim.Apps {
+		if app.Phase == journal.WALRestored && app.RestoredPID != 0 {
+			claimed[app.RestoredPID] = true
+		}
+	}
 	var firstErr error
 	recordErr := func(err error) {
 		if err != nil && firstErr == nil {
@@ -383,7 +447,24 @@ func (e *TierBExecutor) RecoverApps(
 			}
 			continue
 		case journal.WALMutating:
-			if ops.IsAlive(app.PID, app.CreateTime100ns) {
+			alive, err := ops.IsAlive(app.PID, app.CreateTime100ns)
+			if err != nil {
+				recordErr(fmt.Errorf("verify pid %d: %w", app.PID, err))
+				continue
+			}
+			if alive {
+				// A crash between posting WM_CLOSE and saving the timestamp
+				// leaves delivery unknown. Grant one full grace period on retry.
+				if app.CloseRequestedAtUnixNano == 0 {
+					app.CloseRequestedAtUnixNano = time.Now().UnixNano()
+					if err := save(); err != nil {
+						return fmt.Errorf("persist close grace for %s: %w", app.ImagePath, err)
+					}
+				}
+				if time.Since(time.Unix(0, app.CloseRequestedAtUnixNano)) < e.grace() {
+					recordErr(fmt.Errorf("%w: pid %d", ErrClosePending, app.PID))
+					continue
+				}
 				if err := j.TransitionAppPhase(i, journal.WALRestored); err != nil {
 					recordErr(err)
 					continue
@@ -421,7 +502,7 @@ func (e *TierBExecutor) RecoverApps(
 
 		// Fail closed on dedup scan error: never relaunch if we cannot check
 		// whether another recovery owner already relaunched this image.
-		matches, err := ops.FindSince(app.ImagePath, j.RecoveryStartedAt, j.TSSessionID, j.UserSID)
+		matches, err := ops.FindSince(app.ImagePath, j.RecoveryStartedAt, ts, j.UserSID)
 		if err != nil {
 			app.Error = fmt.Sprintf("dedup scan failed: %v", err)
 			recordErr(fmt.Errorf("dedup scan for %s: %w", app.ImagePath, err))
@@ -430,8 +511,16 @@ func (e *TierBExecutor) RecoverApps(
 			}
 			continue
 		}
-		if len(matches) > 0 {
-			app.RestoredPID = matches[0].PID
+		app.RestoredPID = 0
+		for _, match := range matches {
+			if match.PID != 0 && !claimed[match.PID] {
+				app.RestoredPID = match.PID
+				break
+			}
+		}
+		if app.RestoredPID != 0 {
+			claimed[app.RestoredPID] = true
+			app.Error = ""
 			if err := j.TransitionAppPhase(i, journal.WALRestored); err != nil {
 				recordErr(err)
 				continue
@@ -473,7 +562,11 @@ func (e *TierBExecutor) RecoverApps(
 				recordErr(tErr)
 			}
 			recordErr(err)
+		} else if pid == 0 || claimed[pid] {
+			recordErr(fmt.Errorf("unverified or already restored pid %d for %s", pid, app.ImagePath))
 		} else {
+			claimed[pid] = true
+			app.Error = ""
 			app.RestoredPID = pid
 			if tErr := j.TransitionAppPhase(i, journal.WALRestored); tErr != nil {
 				recordErr(tErr)

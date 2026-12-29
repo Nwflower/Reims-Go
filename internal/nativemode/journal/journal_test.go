@@ -57,6 +57,54 @@ func TestWALPhaseTransitionsAndImmutableRecoveryTimestamp(t *testing.T) {
 	}
 }
 
+func TestUnknownBootKeepsTerminalSessionBinding(t *testing.T) {
+	for _, boots := range [][2]int64{{0, 0}, {0, 42}, {42, 0}, {42, 42}} {
+		j := SessionJournal{TSSessionID: 7, BootGeneration: boots[0]}
+		if j.matchesTerminalSession(8, boots[1], true) || !j.matchesTerminalSession(7, boots[1], true) {
+			t.Errorf("unexpected TS binding for boots %v", boots)
+		}
+	}
+}
+
+func TestRecoveryOwnerAfterRebootStillChecksProcesses(t *testing.T) {
+	j := NewSessionJournal("reboot")
+	if j.BootGeneration <= 0 {
+		t.Skip("boot generation unavailable")
+	}
+	j.TSSessionID++
+	if runtime.GOOS == "windows" {
+		if !errors.Is(VerifyRecoveryOwner(&j, true), ErrJournalOwnerMismatch) {
+			t.Fatal("same boot accepted different TS")
+		}
+		j.BootGeneration = 0
+		if !errors.Is(VerifyRecoveryOwner(&j, true), ErrJournalOwnerMismatch) {
+			t.Fatal("unknown boot accepted different TS")
+		}
+	}
+	j.BootGeneration = BootGeneration() - 1
+	if runtime.GOOS == "windows" && !errors.Is(j.VerifyOwner(), ErrJournalOwnerMismatch) {
+		t.Fatal("live owner relaxed")
+	}
+	if err := j.VerifyRecoveryPreconditions(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SetCurrentAgentIdentity(); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(j.VerifyRecoveryPreconditions(), ErrAgentStillAlive) {
+		t.Fatal("live agent bypassed")
+	}
+	j.VM.VMMPID, j.VM.CreateTime100ns = j.Agent.PID, j.Agent.CreateTime100ns
+	j.Agent = ProcessIdentity{}
+	if !errors.Is(j.VerifyRecoveryPreconditions(), ErrVMMStillAlive) {
+		t.Fatal("live VMM bypassed")
+	}
+	j.UserSID += "different"
+	if !errors.Is(VerifyRecoveryOwner(&j, true), ErrJournalOwnerMismatch) {
+		t.Fatal("SID mismatch accepted")
+	}
+}
+
 func TestStoreDualLocksAndPreflightAdmission(t *testing.T) {
 	store := NewStore(t.TempDir())
 	if err := store.CheckPreflightClean(); err != nil {
@@ -172,10 +220,10 @@ func TestOSIdentityAndProcessDeduplication(t *testing.T) {
 	if !ok || ct <= 0 {
 		t.Fatalf("ProcessCreateTime100ns(%d) = (%d, %v)", pid, ct, ok)
 	}
-	if !ProcessAliveWithCreateTime(pid, ct) {
+	if alive, err := ProcessAliveCheck(pid, ct); err != nil || !alive {
 		t.Fatal("expected current process alive with exact create time")
 	}
-	if ProcessAliveWithCreateTime(pid, ct+1) {
+	if alive, err := ProcessAliveCheck(pid, ct+1); err != nil || alive {
 		t.Fatal("mismatched create time must report false")
 	}
 

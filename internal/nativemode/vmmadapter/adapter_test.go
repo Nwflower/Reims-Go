@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/budget"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/overlay"
+	"github.com/Nwflower/reims-go/internal/nativemode/reclaim"
 	"github.com/Nwflower/reims-go/internal/nativemode/supervisor"
 )
 
@@ -575,6 +577,26 @@ func TestE2EUnconfirmedOSExitAndPreSpawnAndSingleWaitFaultInjection(t *testing.T
 	_ = noHotkeyAdapter.AbortUnready(context.Background())
 }
 
+func TestFingerprintMismatchNeverRunsHelpOrLauncher(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vmm.exe")
+	if err := os.WriteFile(path, []byte("substituted"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, digest := range []string{strings.Repeat("a", 64), strings.Repeat("g", 64), " "} {
+		for _, caps := range []*BinaryCapabilities{nil, {SHA256: digest}} {
+			launcher := &scriptedLauncher{}
+			a := New(Config{VMMPath: path, Launcher: launcher, BinaryCaps: caps, NativeOpts: NativeLaunchOptions{ExpectedBinarySHA256: digest}})
+			probes := 0
+			a.probe = func(context.Context, string) ([]byte, error) { probes++; return nil, nil }
+			_, err := a.LaunchAndWaitReady(t.Context())
+			a.Close()
+			if !errors.Is(err, ErrArtifactFingerprintMismatch) || probes != 0 || launcher.attempts != 0 {
+				t.Fatalf("digest=%q supplied=%v err=%v probes=%d launches=%d", digest, caps, err, probes, launcher.attempts)
+			}
+		}
+	}
+}
+
 func TestE2EColdRebootExitCode10AndReliableExitDeliveryWhenSinkFull(t *testing.T) {
 	corpus := loadTestCorpus(t)
 	// Intentionally tiny buffer (cap=1) actually pre-filled with a stale event so
@@ -586,7 +608,7 @@ func TestE2EColdRebootExitCode10AndReliableExitDeliveryWhenSinkFull(t *testing.T
 	launcher := &scriptedLauncher{
 		onLaunch: func(attempt int, _ string, _ []string) (vmmdriver.Process, error) {
 			alive.Store(true)
-			p := newScriptedVMMProc(t, 7000+attempt, []string{"display.first_frame", "display.window_state", "input.hotkey"}, "")
+			p := newScriptedVMMProc(t, 7000+attempt, []string{"vm.load_state", "display.first_frame", "display.window_state", "input.hotkey"}, "")
 			go func() {
 				p.emitLine(corpus["ready_v1"])
 				time.Sleep(10 * time.Millisecond)
@@ -606,12 +628,21 @@ func TestE2EColdRebootExitCode10AndReliableExitDeliveryWhenSinkFull(t *testing.T
 		},
 	}
 
+	path := filepath.Join(t.TempDir(), "vmm.exe")
+	if err := os.WriteFile(path, []byte("verified"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := reclaim.HashFileSHA256(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	adapter := New(Config{
 		VMConfig:             testVMConfig(),
 		VMDir:                t.TempDir(),
 		Launcher:             launcher,
-		BinaryCaps:           &BinaryCapabilities{NativeFullscreen: true, ExitHotkey: true},
-		NativeOpts:           NativeLaunchOptions{NativeFullscreen: true, ExitHotkey: "Ctrl+Shift+F12"},
+		VMMPath:              path,
+		BinaryCaps:           &BinaryCapabilities{NativeFullscreen: true, ExitHotkey: true, LoadState: true},
+		NativeOpts:           NativeLaunchOptions{NativeFullscreen: true, ExitHotkey: "Ctrl+Shift+F12", ExpectedBinarySHA256: digest, LoadStatePath: "snapshot.bin"},
 		PromptSink:           events,
 		ProbeHostWindow:      func(uint32) (uint64, bool, bool) { return 197124, true, true },
 		VerifyOSProcessAlive: func(uint32, int64) (bool, error) { return alive.Load(), nil },
@@ -633,6 +664,10 @@ func TestE2EColdRebootExitCode10AndReliableExitDeliveryWhenSinkFull(t *testing.T
 	}
 	if sup.State() != journal.StateCompleted {
 		t.Fatalf("final state = %q, want completed", sup.State())
+	}
+
+	if !slices.Contains(launcher.allArgs[0], "--load-state") || slices.Contains(launcher.allArgs[1], "--load-state") || slices.Contains(launcher.allArgs[1], "snapshot.bin") {
+		t.Fatalf("expected one resume then cold reboot: %v", launcher.allArgs)
 	}
 
 	// Verify control_disconnected is also reliably delivered when PromptSink is full (P1-8).

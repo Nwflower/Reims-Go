@@ -125,14 +125,17 @@ func TestTierBLiveInspectionAuthorizedManifestAndFailClosedRecovery(t *testing.T
 				}
 				return imagePath, nil
 			},
-			CloseGraceful: func(_ context.Context, pid uint32, _ int64, _ time.Duration) (bool, error) {
+			CloseGraceful: func(_ context.Context, pid uint32, _ int64, _ time.Duration, posted func() error) (bool, error) {
+				if err := posted(); err != nil {
+					return false, err
+				}
 				if pid == 2001 {
 					alive[pid] = false
 					return true, nil
 				}
 				return false, nil
 			},
-			IsAlive: func(pid uint32, _ int64) bool { return alive[pid] },
+			IsAlive: func(pid uint32, _ int64) (bool, error) { return alive[pid], nil },
 			FindSince: func(img string, minCT int64, _ uint32, _ string) ([]journal.ProcessIdentity, error) {
 				if scanErr != nil {
 					return nil, scanErr
@@ -178,6 +181,14 @@ func TestTierBLiveInspectionAuthorizedManifestAndFailClosedRecovery(t *testing.T
 	}
 	if len(launched) != 0 || j.Reclaim.Apps[0].Phase != journal.WALRestorePending {
 		t.Fatalf("dedup scan error caused launch=%v or phase=%s", launched, j.Reclaim.Apps[0].Phase)
+	}
+	saved, ok, err := store.Load()
+	if err != nil || !ok || saved.Reclaim.Apps[0].Phase != journal.WALRestorePending {
+		t.Fatalf("missing durable restore_pending: %v", err)
+	}
+	scanErr = os.ErrPermission
+	if err := exec.RecoverApps(store, saved, "startup"); !errors.Is(err, os.ErrPermission) || len(launched) != 0 || saved.Reclaim.Apps[0].Phase != journal.WALRestorePending {
+		t.Fatalf("unreadable process allowed relaunch: %v", err)
 	}
 	scanErr = nil
 

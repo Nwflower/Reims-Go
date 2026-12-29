@@ -3,11 +3,9 @@
 package reclaim
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"syscall"
-	"time"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 )
@@ -18,6 +16,10 @@ type RMSession struct{}
 // ProbeRMEligible returns ErrRMBlocked on non-Windows hosts.
 func ProbeRMEligible([]TargetApp, uint32, map[uint32]bool) ([]RMCandidateInfo, []SkippedTarget, error) {
 	return nil, nil, ErrRMBlocked
+}
+
+func launchWails(string, string) (uint32, error) {
+	return 0, fmt.Errorf("verified Wails .exe launch requires Windows")
 }
 
 // PrepareShutdownSession returns ErrRMBlocked on non-Windows hosts.
@@ -74,15 +76,11 @@ func InspectLiveProcess(pid uint32) (LiveProcessInfo, error) {
 
 func checkNoReparsePoint(string) error { return nil }
 
-// CloseProcessGracefully sends SIGTERM and waits up to grace on Unix hosts.
-func CloseProcessGracefully(ctx context.Context, pid uint32, createTime100ns int64, grace time.Duration) (bool, error) {
-	if !journal.ProcessAliveWithCreateTime(pid, createTime100ns) {
-		return true, nil
-	}
+func sendGracefulClose(pid uint32, _ int64) (bool, error) {
 	if err := syscall.Kill(int(pid), syscall.SIGTERM); err != nil {
 		return false, err
 	}
-	return waitProcessExit(ctx, pid, createTime100ns, grace)
+	return true, nil
 }
 
 // LaunchAuthorizedImage starts a validated, digest-checked executable path with no arguments.

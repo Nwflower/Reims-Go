@@ -178,21 +178,33 @@ func TestSupervisorPreFrameEscapeForceGenBindingAndSingleShotACPI(t *testing.T) 
 	ovl := &fakeOverlay{}
 	evCh := make(chan PromptEvent, 16)
 
-	// 1. PreFrameEscape: ACPI not_sent -> retry ACPI SentAck timeout -> PreFrameEscape shows ForceStop button!
-	evCh <- PromptEvent{Kind: "action", SessionGen: 1, Action: overlay.ActionShutdown}
-	evCh <- PromptEvent{Kind: "action", SessionGen: 1, Action: overlay.ActionShutdown}
-	// Esc returns ONLY to WaitFirstFrame (second WaitFirstFrame succeeds!).
-	evCh <- PromptEvent{Kind: "action", SessionGen: 1, Action: overlay.ActionCancel}
-	// 2. ActiveGuest: hotkey -> ExitPrompt (already ACPI-claimed -> ForceConfirm card).
-	evCh <- PromptEvent{Kind: "hotkey", SessionGen: 1, Hotkey: "Ctrl+Shift+F", Channel: overlay.ChannelKeyboardHook}
-	// ContinueWait MUST NOT re-send ACPI (calls WaitGracefulExit instead).
-	evCh <- PromptEvent{Kind: "action", SessionGen: 1, Action: overlay.ActionContinueWait}
-	// Stale SessionGen ForceStop MUST be ignored!
-	evCh <- PromptEvent{Kind: "action", SessionGen: 999, Action: overlay.ActionForceStop}
-	// Missing SessionGen ForceStop MUST be ignored!
-	evCh <- PromptEvent{Kind: "action", SessionGen: 0, Action: overlay.ActionForceStop}
-	// Exact matching SessionGen ForceStop succeeds!
-	evCh <- PromptEvent{Kind: "action", SessionGen: 1, Action: overlay.ActionForceStop}
+	// Submit each input on its own card. Future confirmations must never be
+	// queued while the preceding ACPI operation is still in flight.
+	sink := cardSink(func(card overlay.CardState) error {
+		_ = ovl.UpdateSync(card)
+		send := func(action overlay.Action, gen uint64) {
+			evCh <- PromptEvent{Kind: "action", SessionGen: gen, Action: action}
+		}
+		switch card.Mode {
+		case overlay.ModePreFrameEscape:
+			if rt.acpiCalls < 2 {
+				send(overlay.ActionShutdown, 1)
+			} else {
+				send(overlay.ActionCancel, 1)
+			}
+		case overlay.ModeHidden:
+			evCh <- PromptEvent{Kind: "hotkey", SessionGen: 1, Hotkey: "Ctrl+F12", Channel: overlay.ChannelKeyboardHook}
+		case overlay.ModeForceConfirm:
+			if rt.waitGraceCalls == 0 {
+				send(overlay.ActionContinueWait, 1)
+			} else {
+				send(overlay.ActionForceStop, 999)
+				send(overlay.ActionForceStop, 0)
+				send(overlay.ActionForceStop, 1)
+			}
+		}
+		return nil
+	})
 
 	sup := New(Config{
 		VMName:           "ubuntu-dev",
@@ -201,7 +213,7 @@ func TestSupervisorPreFrameEscapeForceGenBindingAndSingleShotACPI(t *testing.T) 
 		Store:            store,
 		Runtime:          rt,
 		Host:             host,
-		Overlay:          ovl,
+		Overlay:          sink,
 		Events:           evCh,
 	})
 	if err := sup.Run(context.Background()); err != nil {

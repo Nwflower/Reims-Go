@@ -25,6 +25,7 @@ var forbiddenCgroupTokens = []string{
 	"bluez",
 	"bluetooth",
 	"dbus",
+	"d-bus",
 	"systemd-logind",
 	"logind",
 	"reims-native",
@@ -123,14 +124,14 @@ func ResolveVerifiedCgroupDir(cgroupRoot string, selfScopes []string, targetScop
 	joined := filepath.Join(realRoot, filepath.FromSlash(relScope))
 	lst, err := os.Lstat(joined)
 	if err != nil {
-		return "", fmt.Errorf("%w: stat cgroup dir %s: %v", ErrUnsafeCgroupScope, joined, err)
+		return "", fmt.Errorf("%w: stat cgroup dir %s: %w", ErrUnsafeCgroupScope, joined, err)
 	}
 	if lst.Mode()&os.ModeSymlink != 0 || !lst.IsDir() {
 		return "", fmt.Errorf("%w: cgroup target %s must be a real non-symlink directory", ErrUnsafeCgroupScope, joined)
 	}
 	realTarget, err := filepath.EvalSymlinks(joined)
 	if err != nil {
-		return "", fmt.Errorf("%w: resolve cgroup dir %s: %v", ErrUnsafeCgroupScope, joined, err)
+		return "", fmt.Errorf("%w: resolve cgroup dir %s: %w", ErrUnsafeCgroupScope, joined, err)
 	}
 	// Reject any symlink indirection along ancestor segments too (e.g. a symlink
 	// inside cgroupRoot pointing to a supervision scope or session.slice).
@@ -170,7 +171,7 @@ func FreezeCgroupDir(cgroupDir string, timeout time.Duration) (wasFrozen bool, e
 	deadline := time.Now().Add(timeout)
 	for {
 		ev, err := os.ReadFile(eventsPath)
-		if err == nil && hasFrozenOne(string(ev)) {
+		if frozen, parseErr := ParseCgroupFrozen(string(ev)); err == nil && parseErr == nil && frozen {
 			return false, nil
 		}
 		if time.Now().After(deadline) {
@@ -193,11 +194,22 @@ func ThawCgroupDir(cgroupDir string, wasFrozen bool) error {
 	return nil
 }
 
-func hasFrozenOne(events string) bool {
+// ParseCgroupFrozen requires exactly one well-formed frozen value. Missing
+// data must never be interpreted as evidence that the recovery chain is live.
+func ParseCgroupFrozen(events string) (bool, error) {
+	found, frozen := false, false
 	for _, line := range strings.Split(events, "\n") {
-		if strings.TrimSpace(line) == "frozen 1" {
-			return true
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "frozen" {
+			continue
 		}
+		if found || len(fields) != 2 || (fields[1] != "0" && fields[1] != "1") {
+			return false, errors.New("invalid frozen field in cgroup.events")
+		}
+		found, frozen = true, fields[1] == "1"
 	}
-	return false
+	if !found {
+		return false, errors.New("missing frozen field in cgroup.events")
+	}
+	return frozen, nil
 }

@@ -134,12 +134,6 @@ func ProcessAliveCheck(pid uint32, expectedCreateTime100ns int64) (bool, error) 
 	return ct == expectedCreateTime100ns, nil
 }
 
-// ProcessAliveWithCreateTime checks process liveness and creation time match.
-func ProcessAliveWithCreateTime(pid uint32, expectedCreateTime100ns int64) bool {
-	alive, err := ProcessAliveCheck(pid, expectedCreateTime100ns)
-	return err == nil && alive
-}
-
 // FindProcessesSince scans /proc for processes matching targetImagePath and
 // userSID created on or after minCreateTime100ns. Fails closed on /proc read errors.
 func FindProcessesSince(targetImagePath string, minCreateTime100ns int64, _ uint32, userSID string) ([]ProcessIdentity, error) {

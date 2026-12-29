@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/nativemode/budget"
 	"github.com/Nwflower/reims-go/internal/nativemode/firstframe"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
@@ -137,6 +136,9 @@ type Supervisor struct {
 	activeSessionGen   uint64
 	acpiClaimedGen     uint64
 	controlLost        bool
+	pendingAction      *PromptEvent
+	overlayDegraded    bool
+	overlayErr         error
 	suspendOpt         overlay.SuspendOption
 	hotkeyDedup        *overlay.HotkeyDeduplicator
 	history            []journal.SessionState
@@ -177,6 +179,13 @@ func (s *Supervisor) setState(next journal.SessionState, persist bool) error {
 	return nil
 }
 
+// OverlayError reports display failures independently of host recovery.
+func (s *Supervisor) OverlayError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.overlayErr
+}
+
 func (s *Supervisor) showOverlaySync(card overlay.CardState) error {
 	if s.cfg.Overlay == nil {
 		return nil
@@ -184,7 +193,16 @@ func (s *Supervisor) showOverlaySync(card overlay.CardState) error {
 	if card.SessionGen == 0 {
 		card.SessionGen = s.activeSessionGen
 	}
-	return s.cfg.Overlay.UpdateSync(card)
+	if err := s.cfg.Overlay.UpdateSync(card); err != nil {
+		s.mu.Lock()
+		s.overlayErr = errors.Join(s.overlayErr, fmt.Errorf("overlay %v in %s: %w", card.Mode, s.state, err))
+		s.mu.Unlock()
+		if s.vmmLaunched && !s.vmmConfirmedExited && !s.vmmParked {
+			s.overlayDegraded = true
+		}
+		return err
+	}
+	return nil
 }
 
 // Run executes the complete native-mode session from Preflight to Completed
@@ -271,7 +289,9 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	if err := s.setState(journal.StateReclaimHost, true); err != nil {
 		return s.finishRestore(ctx, err)
 	}
-	_ = s.showOverlaySync(overlay.NewProgressCard("正在释放宿主资源", "安全关闭已选桌面应用…", 35))
+	if err := s.showOverlaySync(overlay.NewProgressCard("正在释放宿主资源", "安全关闭已选桌面应用…", 35)); err != nil {
+		return s.finishRestore(ctx, err)
+	}
 	if err := s.cfg.Host.ReclaimHost(ctx, &s.journal); err != nil {
 		if errors.Is(err, ErrBrokerLost) {
 			s.journal.BrokerLost = true
@@ -285,6 +305,12 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	// 4. Launch/cold-reboot loop (supports guest ExitCodeReboot == 10).
 	for {
 		action, err := s.runRuntimeCycle(ctx)
+		if s.overlayDegraded {
+			// Returning would close the caller's kill-on-close RuntimeJob.
+			// Even cancellation must wait for positive exit confirmation.
+			s.superviseWithoutOverlay(ctx)
+			return s.finishRestore(context.WithoutCancel(ctx), nil)
+		}
 		if err != nil {
 			return s.finishRestore(ctx, err)
 		}
@@ -322,7 +348,9 @@ func (s *Supervisor) runRuntimeCycle(ctx context.Context) (string, error) {
 	if err := s.setState(journal.StateLaunchRuntime, true); err != nil {
 		return "", err
 	}
-	_ = s.showOverlaySync(overlay.NewProgressCard("正在启动虚拟机", "重新核验内存预算并启动运行时…", 60))
+	if err := s.showOverlaySync(overlay.NewProgressCard("正在启动虚拟机", "重新核验内存预算并启动运行时…", 60)); err != nil {
+		return "", err
+	}
 
 	postReclaim := s.cfg.Host.SampleBudget(ctx)
 	if postReclaim.Status == budget.StatusInsufficient {
@@ -337,6 +365,7 @@ func (s *Supervisor) runRuntimeCycle(ctx context.Context) (string, error) {
 	s.vmmConfirmedExited = false
 	s.vmmParked = false
 	s.controlLost = false
+	s.pendingAction = nil
 	s.acpiClaimedGen = 0
 
 	info, err := s.cfg.Runtime.LaunchAndWaitReady(ctx)
@@ -389,12 +418,16 @@ func (s *Supervisor) runRuntimeCycle(ctx context.Context) (string, error) {
 		if err := s.setState(journal.StateWaitFirstFrame, true); err != nil {
 			return "", err
 		}
-		_ = s.showOverlaySync(overlay.NewProgressCard("等待客体首帧呈现", "保持软件遮罩直至真实首帧确认…", 85))
+		if err := s.showOverlaySync(overlay.NewProgressCard("等待客体首帧呈现", "保持软件遮罩直至真实首帧确认…", 85)); err != nil {
+			return "", err
+		}
 
 		_, err := s.cfg.Runtime.WaitFirstFrame(ctx, s.activeSessionGen)
 		if err == nil {
 			s.firstFramePassed = true
-			_ = s.showOverlaySync(overlay.CardState{Mode: overlay.ModeHidden})
+			if err := s.showOverlaySync(overlay.CardState{Mode: overlay.ModeHidden}); err != nil {
+				return "", err
+			}
 			break
 		}
 		if errors.Is(err, firstframe.ErrDisconnected) {
@@ -415,7 +448,17 @@ func (s *Supervisor) runRuntimeCycle(ctx context.Context) (string, error) {
 
 func (s *Supervisor) handleSharedEvent(ctx context.Context, ev PromptEvent) (handled bool, res string, err error) {
 	switch ev.Kind {
+	case "control_disconnected":
+		if ev.SessionGen == 0 || ev.SessionGen != s.activeSessionGen || s.controlLost {
+			return true, "", nil
+		}
+		s.controlLost = true
+		// Wake the current menu loop so it immediately redraws with force confirmation.
+		return false, "", nil
 	case "broker_lost":
+		if s.journal.BrokerLost {
+			return true, "", nil
+		}
 		s.journal.BrokerLost = true
 		if saveErr := s.cfg.Store.Save(&s.journal); saveErr != nil {
 			return true, "", saveErr
@@ -450,16 +493,18 @@ func (s *Supervisor) pollNonSharedEvent(ctx context.Context) (ev PromptEvent, te
 	}
 }
 
-func (s *Supervisor) dispatchShutdownOrForce(ctx context.Context, ev PromptEvent, allowForce bool) (string, error) {
-	switch ev.Action {
-	case overlay.ActionShutdown:
-		return s.runShuttingDown(ctx)
-	case overlay.ActionForceStop:
-		if allowForce && ev.SessionGen > 0 && ev.SessionGen == s.activeSessionGen {
-			return s.runForceStopping(ctx, ev.SessionGen)
+// menuEvent returns a disconnect to the caller for immediate redraw. Ignore
+// stale actions without re-persisting the current state on every keystroke.
+func (s *Supervisor) menuEvent(ctx context.Context, card overlay.CardState) (PromptEvent, string, error) {
+	if err := s.showOverlaySync(card); err != nil {
+		return PromptEvent{}, "", err
+	}
+	for {
+		ev, res, err := s.pollNonSharedEvent(ctx)
+		if err != nil || res != "" || ev.Kind == "control_disconnected" || (ev.Kind == "action" && (ev.SessionGen == 0 || ev.SessionGen == s.activeSessionGen)) {
+			return ev, res, err
 		}
 	}
-	return "", nil
 }
 
 func (s *Supervisor) runPreFrameEscape(ctx context.Context, reason string) (string, error) {
@@ -468,12 +513,11 @@ func (s *Supervisor) runPreFrameEscape(ctx context.Context, reason string) (stri
 			return "", err
 		}
 		allowForce := s.controlLost || s.acpiClaimedGen == s.activeSessionGen
-		_ = s.showOverlaySync(overlay.NewPreFrameEscapeCard(s.cfg.VMName, reason, allowForce))
-		ev, res, err := s.pollNonSharedEvent(ctx)
+		ev, res, err := s.menuEvent(ctx, overlay.NewPreFrameEscapeCard(s.cfg.VMName, reason, allowForce))
 		if err != nil || res != "" {
 			return res, err
 		}
-		if ev.Kind != "action" || (ev.SessionGen != 0 && ev.SessionGen != s.activeSessionGen) {
+		if ev.Kind != "action" {
 			continue
 		}
 		if ev.Action == overlay.ActionContinueWait || ev.Action == overlay.ActionCancel {
@@ -497,10 +541,7 @@ func (s *Supervisor) runActiveGuest(ctx context.Context) (string, error) {
 		openPrompt := false
 		switch ev.Kind {
 		case "control_disconnected":
-			if ev.SessionGen == 0 || ev.SessionGen == s.activeSessionGen {
-				s.controlLost = true
-				openPrompt = true
-			}
+			openPrompt = true
 		case "hotkey":
 			openPrompt = s.hotkeyDedup.Accept(s.activeSessionGen, ev.SessionGen, ev.Hotkey, ev.Channel)
 		}
@@ -522,16 +563,15 @@ func (s *Supervisor) runExitPrompt(ctx context.Context) (string, error) {
 			return "", err
 		}
 		allowForce := s.acpiClaimedGen == s.activeSessionGen || s.controlLost
+		card := overlay.NewExitPromptCard(s.cfg.VMName, s.suspendOpt)
 		if allowForce {
-			_ = s.showOverlaySync(overlay.NewForceConfirmCard(s.cfg.VMName, "优雅关机未完成或控制面已断开，可继续等待或确认强停"))
-		} else {
-			_ = s.showOverlaySync(overlay.NewExitPromptCard(s.cfg.VMName, s.suspendOpt))
+			card = overlay.NewForceConfirmCard(s.cfg.VMName, "优雅关机未完成或控制面已断开，可继续等待或确认强停")
 		}
-		ev, res, err := s.pollNonSharedEvent(ctx)
+		ev, res, err := s.menuEvent(ctx, card)
 		if err != nil || res != "" {
 			return res, err
 		}
-		if ev.Kind != "action" || (ev.SessionGen != 0 && ev.SessionGen != s.activeSessionGen) {
+		if ev.Kind != "action" {
 			continue
 		}
 		switch ev.Action {
@@ -539,12 +579,14 @@ func (s *Supervisor) runExitPrompt(ctx context.Context) (string, error) {
 			if !s.firstFramePassed {
 				return "", ErrInvalidTransition
 			}
-			_ = s.showOverlaySync(overlay.CardState{Mode: overlay.ModeHidden})
+			if err := s.showOverlaySync(overlay.CardState{Mode: overlay.ModeHidden}); err != nil {
+				return "", err
+			}
 			_ = s.cfg.Runtime.FocusGuest(ctx, s.activeSessionGen)
 			return "resume", nil
 		case overlay.ActionContinueWait:
 			if s.acpiClaimedGen == s.activeSessionGen {
-				if res, err := s.runWaitGracefulOnly(ctx); err != nil || res != "" {
+				if res, err := s.runShuttingDown(ctx); err != nil || res != "" {
 					return res, err
 				}
 			}
@@ -567,7 +609,9 @@ func (s *Supervisor) handleSuspendAction(ctx context.Context, isPark bool) (stri
 	if err := s.setState(journal.StateSuspending, true); err != nil {
 		return "", err
 	}
-	_ = s.showOverlaySync(overlay.NewProgressCard("正在挂起虚拟机", "保存状态并确认落盘…", 50))
+	if err := s.showOverlaySync(overlay.NewProgressCard("正在挂起虚拟机", "保存状态并确认落盘…", 50)); err != nil {
+		return "", err
+	}
 	if err := s.cfg.Runtime.Suspend(ctx, s.activeSessionGen, isPark); err != nil {
 		if errors.Is(err, ErrSuspendIndeterminate) {
 			stopped, vErr := s.cfg.Runtime.VerifyStopped(ctx, s.activeSessionGen)
@@ -586,76 +630,6 @@ func (s *Supervisor) handleSuspendAction(ctx context.Context, isPark bool) (stri
 		return "parked", nil
 	}
 	return s.finishWaitVMMExit(ctx, 0)
-}
-
-func (s *Supervisor) runShuttingDown(ctx context.Context) (string, error) {
-	if err := s.setState(journal.StateShuttingDown, true); err != nil {
-		return "", err
-	}
-	_ = s.showOverlaySync(overlay.NewProgressCard("正在优雅关闭客体", "等待客体完成 ACPI 关机…", 50))
-	if s.acpiClaimedGen == s.activeSessionGen {
-		return s.runWaitGracefulOnly(ctx)
-	}
-	outcome, err := s.cfg.Runtime.RequestGracefulShutdown(ctx, s.activeSessionGen)
-	if outcome != GracefulNotSent {
-		s.acpiClaimedGen = s.activeSessionGen
-	}
-	if err == nil {
-		return s.finishWaitVMMExit(ctx, 0)
-	}
-	if errors.Is(err, driver.ErrGracefulShutdownTimeout) {
-		return "", nil
-	}
-	return "", nil
-}
-
-// runWaitGracefulOnly waits for an already-sent ACPI shutdown to finish without
-// ever calling RequestGracefulShutdown a second time (P1-1).
-func (s *Supervisor) runWaitGracefulOnly(ctx context.Context) (string, error) {
-	if err := s.setState(journal.StateShuttingDown, true); err != nil {
-		return "", err
-	}
-	ev, err := s.cfg.Runtime.WaitGracefulExit(ctx, s.activeSessionGen)
-	if err == nil {
-		return s.finishWaitVMMExit(ctx, ev.ExitCode)
-	}
-	if errors.Is(err, driver.ErrGracefulShutdownTimeout) {
-		return "", nil
-	}
-	return "", nil
-}
-
-func (s *Supervisor) runForceStopping(ctx context.Context, expectedSessionGen uint64) (string, error) {
-	if expectedSessionGen == 0 || expectedSessionGen != s.activeSessionGen {
-		return "", driver.ErrSessionGenerationMismatch
-	}
-	if err := s.setState(journal.StateForceStopping, true); err != nil {
-		return "", err
-	}
-	_ = s.showOverlaySync(overlay.NewProgressCard("正在强制停止虚拟机", "校验会话代次并等待进程退出…", 70))
-	if err := s.cfg.Runtime.ForceStop(ctx, expectedSessionGen); err != nil {
-		return "", err
-	}
-	return s.finishWaitVMMExit(ctx, 1)
-}
-
-func (s *Supervisor) finishWaitVMMExit(ctx context.Context, knownCode int) (string, error) {
-	if err := s.setState(journal.StateWaitVMMExit, true); err != nil {
-		return "", err
-	}
-	ev, err := s.cfg.Runtime.WaitExit(ctx, s.activeSessionGen)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrVMMExitUnconfirmed, err)
-	}
-	s.vmmConfirmedExited = true
-	code := ev.ExitCode
-	if code == 0 && knownCode != 0 {
-		code = knownCode
-	}
-	if code == ExitCodeReboot {
-		return "reboot", nil
-	}
-	return "done", nil
 }
 
 func (s *Supervisor) handleUnexpectedEventStop(ctx context.Context) error {
@@ -731,6 +705,11 @@ func (s *Supervisor) finishRestore(ctx context.Context, runErr error) error {
 }
 
 func (s *Supervisor) nextEvent(ctx context.Context) (PromptEvent, bool) {
+	if s.pendingAction != nil {
+		ev := *s.pendingAction
+		s.pendingAction = nil
+		return ev, true
+	}
 	if s.cfg.Events == nil {
 		return PromptEvent{}, false
 	}

@@ -133,14 +133,15 @@ type VMRecord struct {
 // AppReclaimEntry tracks one user-authorized desktop application across close
 // and idempotent relaunch.
 type AppReclaimEntry struct {
-	PID             uint32   `json:"pid"`
-	CreateTime100ns int64    `json:"create_time_100ns"`
-	ImagePath       string   `json:"image_path"`
-	ImageSHA256     string   `json:"image_sha256,omitempty"`
-	Restartable     bool     `json:"restartable"`
-	Phase           WALPhase `json:"phase"`
-	RestoredPID     uint32   `json:"restored_pid,omitempty"`
-	Error           string   `json:"error,omitempty"`
+	PID                      uint32   `json:"pid"`
+	CreateTime100ns          int64    `json:"create_time_100ns"`
+	ImagePath                string   `json:"image_path"`
+	ImageSHA256              string   `json:"image_sha256,omitempty"`
+	Restartable              bool     `json:"restartable"`
+	Phase                    WALPhase `json:"phase"`
+	CloseRequestedAtUnixNano int64    `json:"close_requested_at_unix_nano,omitempty"`
+	RestoredPID              uint32   `json:"restored_pid,omitempty"`
+	Error                    string   `json:"error,omitempty"`
 }
 
 // ReclaimSection records the active reclaim tier and per-application WAL items.
@@ -165,6 +166,23 @@ type HostMutations struct {
 	OneShotPhase     WALPhase         `json:"one_shot_phase"`
 }
 
+// FrozenScope records the original state before a cgroup.freeze write.
+type FrozenScope struct {
+	Path      string `json:"path"`
+	Dev       uint64 `json:"dev"`
+	Inode     uint64 `json:"inode"`
+	WasFrozen bool   `json:"was_frozen"`
+}
+
+// LinuxRecovery is written ahead of VT and freezer operations. Entries are
+// removed only after rollback, so a new watchdog can resume in reverse order.
+type LinuxRecovery struct {
+	OriginalVT int           `json:"original_vt,omitempty"`
+	TargetVT   int           `json:"target_vt,omitempty"`
+	Protected  []string      `json:"protected,omitempty"`
+	Scopes     []FrozenScope `json:"scopes,omitempty"`
+}
+
 // SessionJournal is the persisted crash-recovery WAL for one native mode session.
 type SessionJournal struct {
 	Schema            int             `json:"schema"`
@@ -182,6 +200,7 @@ type SessionJournal struct {
 	RMBroker          ProcessIdentity `json:"rm_broker"`
 	VM                VMRecord        `json:"vm"`
 	Reclaim           ReclaimSection  `json:"reclaim"`
+	Linux             *LinuxRecovery  `json:"linux,omitempty"`
 	HostMutations     HostMutations   `json:"host_mutations"`
 }
 
@@ -294,6 +313,9 @@ func (j *SessionJournal) HasPendingItems() bool {
 	if j == nil {
 		return false
 	}
+	if j.Linux != nil && (j.Linux.OriginalVT != 0 || len(j.Linux.Scopes) != 0) {
+		return true
+	}
 	for _, app := range j.Reclaim.Apps {
 		switch app.Phase {
 		case WALRestored, WALSkippedUnsaved, WALFailed:
@@ -331,6 +353,12 @@ func (j *SessionJournal) NeedsRecovery() bool {
 // Windows) the current non-zero Terminal Services session ID. Fails closed on
 // empty SID or zero TS session ID on either side.
 func (j *SessionJournal) VerifyOwner() error {
+	return VerifyRecoveryOwner(j, false)
+}
+
+// VerifyRecoveryOwner allows a changed terminal session only for startup
+// recovery after a proven reboot. Live takeover and admission use VerifyOwner.
+func VerifyRecoveryOwner(j *SessionJournal, allowCrossBoot bool) error {
 	if j == nil {
 		return errors.New("session journal is nil")
 	}
@@ -340,11 +368,24 @@ func (j *SessionJournal) VerifyOwner() error {
 	}
 	if runtime.GOOS == "windows" {
 		curTS := CurrentTSSessionID()
-		if j.TSSessionID == 0 || curTS == 0 || j.TSSessionID != curTS {
+		if !j.matchesTerminalSession(curTS, BootGeneration(), allowCrossBoot) {
 			return fmt.Errorf("%w: journal TS session %d != current %d", ErrJournalOwnerMismatch, j.TSSessionID, curTS)
 		}
 	}
 	return nil
+}
+
+// CrossedBoot requires two known boot generations. A missing value proves nothing.
+func (j *SessionJournal) CrossedBoot() bool {
+	return j.crossedBoot(BootGeneration())
+}
+
+func (j *SessionJournal) crossedBoot(current int64) bool {
+	return j.BootGeneration > 0 && current > 0 && j.BootGeneration != current
+}
+
+func (j *SessionJournal) matchesTerminalSession(ts uint32, boot int64, allowCrossBoot bool) bool {
+	return j.TSSessionID != 0 && ts != 0 && (j.TSSessionID == ts || (allowCrossBoot && j.crossedBoot(boot)))
 }
 
 // VerifyRecoveryPreconditions enforces native-mode-windows-v1.md §4.4 before
@@ -354,7 +395,7 @@ func (j *SessionJournal) VerifyRecoveryPreconditions() error {
 	if j == nil {
 		return nil
 	}
-	if err := j.VerifyOwner(); err != nil {
+	if err := VerifyRecoveryOwner(j, true); err != nil {
 		return err
 	}
 	if j.Agent.PID > 0 {

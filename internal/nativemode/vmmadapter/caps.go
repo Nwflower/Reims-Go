@@ -90,13 +90,22 @@ func ParseBootHelpCapabilities(helpText string) BinaryCapabilities {
 // `<exePath> boot --help` with a bounded timeout. Non-zero exit codes are NEVER
 // trusted or cached (P1-5).
 func ProbeBinaryCapabilities(ctx context.Context, exePath string) (BinaryCapabilities, error) {
+	return probeBinary(ctx, exePath, "", nil, readBootHelp)
+}
+
+type helpProbe func(context.Context, string) ([]byte, error)
+
+func probeBinary(ctx context.Context, exePath, expected string, supplied *BinaryCapabilities, probe helpProbe) (BinaryCapabilities, error) {
+	if expected != "" && !reclaim.IsValidSHA256Hex(expected) {
+		return BinaryCapabilities{}, ErrArtifactFingerprintMismatch
+	}
 	exePath = strings.TrimSpace(exePath)
 	if exePath == "" {
 		return BinaryCapabilities{}, fmt.Errorf("empty reims-vmm executable path")
 	}
 	absPath, err := filepath.Abs(exePath)
 	if err != nil {
-		absPath = exePath
+		return BinaryCapabilities{}, err
 	}
 	info, err := os.Stat(absPath)
 	if err != nil {
@@ -106,6 +115,14 @@ func ProbeBinaryCapabilities(ctx context.Context, exePath string) (BinaryCapabil
 	if err != nil {
 		return BinaryCapabilities{}, fmt.Errorf("hash reims-vmm (%s): %w", absPath, err)
 	}
+	if expected != "" && !strings.EqualFold(digest, expected) {
+		return BinaryCapabilities{}, fmt.Errorf("%w: %s", ErrArtifactFingerprintMismatch, absPath)
+	}
+	if supplied != nil {
+		caps := *supplied
+		caps.SHA256 = digest
+		return caps, nil
+	}
 	key := capCacheKey{path: absPath, size: info.Size(), modNano: info.ModTime().UnixNano(), sha256: digest}
 	capCacheMu.Lock()
 	if cached, ok := capCache[key]; ok {
@@ -114,14 +131,7 @@ func ProbeBinaryCapabilities(ctx context.Context, exePath string) (BinaryCapabil
 	}
 	capCacheMu.Unlock()
 
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-
-	cmd := executil.CommandHidden(probeCtx, absPath, "boot", "--help")
-	out, runErr := cmd.CombinedOutput()
+	out, runErr := probe(ctx, absPath)
 	if runErr != nil {
 		return BinaryCapabilities{}, fmt.Errorf("probe reims-vmm boot --help (%s): %w", absPath, runErr)
 	}
@@ -131,6 +141,15 @@ func ProbeBinaryCapabilities(ctx context.Context, exePath string) (BinaryCapabil
 	capCache[key] = caps
 	capCacheMu.Unlock()
 	return caps, nil
+}
+
+func readBootHelp(ctx context.Context, path string) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return executil.CommandHidden(probeCtx, path, "boot", "--help").CombinedOutput()
 }
 
 // BuildNativeBootArgs builds the reims-vmm boot argument list while gating new

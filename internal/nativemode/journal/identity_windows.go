@@ -15,10 +15,7 @@ import (
 )
 
 var (
-	kernel32DLL                  = windows.NewLazySystemDLL("kernel32.dll")
 	ntdllJournal                 = windows.NewLazySystemDLL("ntdll.dll")
-	procGetTickCount64           = kernel32DLL.NewProc("GetTickCount64")
-	procProcessIdToSessionId     = kernel32DLL.NewProc("ProcessIdToSessionId")
 	procNtQuerySystemInformation = ntdllJournal.NewProc("NtQuerySystemInformation")
 )
 
@@ -63,8 +60,7 @@ func ProcessTSSessionID(pid uint32) uint32 {
 		return 0
 	}
 	var sid uint32
-	r, _, _ := procProcessIdToSessionId.Call(uintptr(pid), uintptr(unsafe.Pointer(&sid)))
-	if r == 0 {
+	if windows.ProcessIdToSessionId(pid, &sid) != nil {
 		return 0
 	}
 	return sid
@@ -122,14 +118,13 @@ func CurrentLogonLUID() string {
 	return fmt.Sprintf("0x%016x", luid)
 }
 
-// BootGeneration returns the approximate Unix boot timestamp in seconds derived
-// from GetTickCount64 so cross-reboot stale journals are distinguishable.
+// BootGeneration uses only the kernel boot timestamp. A wall-clock estimate
+// could incorrectly relax the TS session check during the same boot.
 func BootGeneration() int64 {
-	const (
-		systemTimeOfDayInformation = 3
-		fileTimeUnixEpochDiff100ns = 116444736000000000
-		ticksPerSecond             = 10000000
-	)
+	const systemTimeOfDayInformation = 3
+	if procNtQuerySystemInformation.Find() != nil {
+		return 0
+	}
 	var info systemTimeOfDayInfo
 	var retLen uint32
 	status, _, _ := procNtQuerySystemInformation.Call(
@@ -138,11 +133,15 @@ func BootGeneration() int64 {
 		unsafe.Sizeof(info),
 		uintptr(unsafe.Pointer(&retLen)),
 	)
-	if status == 0 && info.BootTime > fileTimeUnixEpochDiff100ns {
-		return (info.BootTime - fileTimeUnixEpochDiff100ns) / ticksPerSecond
+	return kernelBootGeneration(status, info.BootTime)
+}
+
+func kernelBootGeneration(status uintptr, bootTime int64) int64 {
+	const fileTimeUnixEpochDiff100ns = 116444736000000000
+	if status != 0 || bootTime <= fileTimeUnixEpochDiff100ns {
+		return 0
 	}
-	r, _, _ := procGetTickCount64.Call()
-	return (time.Now().UnixMilli() - int64(uint64(r)) + 500) / 1000
+	return (bootTime - fileTimeUnixEpochDiff100ns) / 10000000
 }
 
 // NormalizedImagePath returns a cleaned, lowercase full executable path for pid
@@ -224,18 +223,17 @@ func ProcessAliveCheck(pid uint32, expectedCreateTime100ns int64) (bool, error) 
 	return ct == expectedCreateTime100ns, nil
 }
 
-// ProcessAliveWithCreateTime verifies that pid is still running AND has the
-// exact expected creation timestamp (defeating PID reuse).
-func ProcessAliveWithCreateTime(pid uint32, expectedCreateTime100ns int64) bool {
-	alive, err := ProcessAliveCheck(pid, expectedCreateTime100ns)
-	return err == nil && alive
-}
-
 // FindProcessesSince enumerates running processes matching targetImagePath
 // (normalized full path), same Terminal Services session ID, same user SID,
 // and GetProcessTimes creation time >= minCreateTime100ns. Used during
 // restore_pending recovery to prevent duplicate relaunches across owners.
 func FindProcessesSince(targetImagePath string, minCreateTime100ns int64, tsSessionID uint32, userSID string) ([]ProcessIdentity, error) {
+	return findProcessesSince(targetImagePath, minCreateTime100ns, tsSessionID, userSID, windows.OpenProcess)
+}
+
+type openProcessFunc func(uint32, bool, uint32) (windows.Handle, error)
+
+func findProcessesSince(targetImagePath string, minCreateTime100ns int64, tsSessionID uint32, userSID string, open openProcessFunc) ([]ProcessIdentity, error) {
 	wantPath := NormalizePath(targetImagePath)
 	if wantPath == "" || wantPath == "." {
 		return nil, fmt.Errorf("empty target image path for deduplication")
@@ -255,10 +253,18 @@ func FindProcessesSince(targetImagePath string, minCreateTime100ns int64, tsSess
 		return nil, fmt.Errorf("Process32First: %w", err)
 	}
 	var matches []ProcessIdentity
+	wantName := filepath.Base(wantPath)
 	for {
 		pid := entry.ProcessID
-		if pid > 0 && (tsSessionID == 0 || ProcessTSSessionID(pid) == tsSessionID) {
-			if id, ok := matchProcessCandidate(pid, wantPath, minCreateTime100ns, userSID); ok {
+		// Avoid querying unrelated protected processes. An unreadable
+		// candidate with a matching or unknown name is not a negative match.
+		name := windows.UTF16ToString(entry.ExeFile[:])
+		if pid > 0 && (name == "" || strings.EqualFold(name, wantName)) {
+			id, err := matchProcessCandidate(pid, wantPath, minCreateTime100ns, tsSessionID, userSID, open)
+			if err != nil {
+				return nil, fmt.Errorf("inspect dedup candidate %d: %w", pid, err)
+			}
+			if id.PID != 0 {
 				matches = append(matches, id)
 			}
 		}
@@ -272,32 +278,53 @@ func FindProcessesSince(targetImagePath string, minCreateTime100ns int64, tsSess
 	return matches, nil
 }
 
-func matchProcessCandidate(pid uint32, wantPath string, minCreateTime100ns int64, userSID string) (ProcessIdentity, bool) {
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+func matchProcessCandidate(pid uint32, wantPath string, minCreateTime100ns int64, tsSessionID uint32, userSID string, open openProcessFunc) (ProcessIdentity, error) {
+	h, err := open(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
-		return ProcessIdentity{}, false
+		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND) {
+			return ProcessIdentity{}, nil // exited since the snapshot
+		}
+		return ProcessIdentity{}, err
 	}
 	defer windows.CloseHandle(h)
+	if tsSessionID != 0 {
+		var session uint32
+		if err := windows.ProcessIdToSessionId(pid, &session); err != nil {
+			return ProcessIdentity{}, err
+		}
+		if session != tsSessionID {
+			return ProcessIdentity{}, nil
+		}
+	}
 	ct, ok := handleCreateTime100ns(h)
-	if !ok || (minCreateTime100ns > 0 && ct < minCreateTime100ns) {
-		return ProcessIdentity{}, false
+	if !ok || ct <= 0 {
+		return ProcessIdentity{}, errors.New("unable to determine process creation time")
+	}
+	if ct < minCreateTime100ns {
+		return ProcessIdentity{}, nil
 	}
 	imgPath, err := queryHandleImagePath(h)
-	if err != nil || imgPath != wantPath {
-		return ProcessIdentity{}, false
+	if err != nil {
+		return ProcessIdentity{}, err
+	}
+	if imgPath != wantPath {
+		return ProcessIdentity{}, nil
 	}
 	if userSID != "" {
 		var tok windows.Token
 		if err := windows.OpenProcessToken(h, windows.TOKEN_QUERY, &tok); err != nil {
-			return ProcessIdentity{}, false
+			return ProcessIdentity{}, err
 		}
 		tu, err := tok.GetTokenUser()
 		_ = tok.Close()
-		if err != nil || tu.User.Sid.String() != userSID {
-			return ProcessIdentity{}, false
+		if err != nil {
+			return ProcessIdentity{}, err
+		}
+		if tu.User.Sid.String() != userSID {
+			return ProcessIdentity{}, nil
 		}
 	}
-	return ProcessIdentity{PID: pid, CreateTime100ns: ct}, true
+	return ProcessIdentity{PID: pid, CreateTime100ns: ct}, nil
 }
 
 // SameUserPipeSDDL constructs a Windows SDDL granting access exclusively to

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -102,7 +103,8 @@ type activeSession struct {
 // FirstFrameGate, and fail-closed OS exit confirmation.
 type Adapter struct {
 	*supervisor.RuntimeAdapterBase
-	cfg Config
+	cfg   Config
+	probe helpProbe
 
 	// opMu serializes launch replacement against shutdown/force-stop (P1-3).
 	opMu sync.Mutex
@@ -136,6 +138,7 @@ func New(cfg Config) *Adapter {
 	return &Adapter{
 		RuntimeAdapterBase: base,
 		cfg:                cfg,
+		probe:              readBootHelp,
 		closedCh:           make(chan struct{}),
 	}
 }
@@ -175,19 +178,31 @@ func (a *Adapter) Close() {
 }
 
 func (a *Adapter) resolveCaps(ctx context.Context) (BinaryCapabilities, error) {
+	opts := a.cfg.NativeOpts
+	if opts.ExpectedBinarySHA256 != "" {
+		// Pin the exact path used for both probe and spawn, including when
+		// a caller supplies cached capabilities or a custom launcher.
+		if strings.TrimSpace(a.cfg.VMMPath) == "" {
+			return BinaryCapabilities{}, ErrArtifactFingerprintMismatch
+		}
+		path, err := filepath.Abs(strings.TrimSpace(a.cfg.VMMPath))
+		if err != nil {
+			return BinaryCapabilities{}, err
+		}
+		a.cfg.VMMPath = path
+		return probeBinary(ctx, path, opts.ExpectedBinarySHA256, a.cfg.BinaryCaps, a.probe)
+	}
 	if a.cfg.BinaryCaps != nil {
 		return *a.cfg.BinaryCaps, nil
+	}
+	if opts.LoadStatePath != "" {
+		return BinaryCapabilities{}, ErrArtifactFingerprintMismatch
 	}
 	if a.cfg.Launcher != nil && a.cfg.VMMPath == "" {
 		return BinaryCapabilities{}, nil
 	}
-	caps, err := ProbeBinaryCapabilities(ctx, a.cfg.VMMPath)
+	caps, err := probeBinary(ctx, a.cfg.VMMPath, "", nil, a.probe)
 	if err != nil {
-		// If resuming --load-state or verifying an explicit SHA-256, probe failure
-		// MUST fail closed immediately (P1-5).
-		if a.cfg.NativeOpts.LoadStatePath != "" || a.cfg.NativeOpts.ExpectedBinarySHA256 != "" {
-			return BinaryCapabilities{}, err
-		}
 		// Older binaries without `boot --help` degrade cleanly to empty caps.
 		return BinaryCapabilities{}, nil
 	}
@@ -327,6 +342,8 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 	}
 	go a.forwardControlEvents(gen, sess, rawEvents, forwardStop)
 
+	// A successful resume consumes the snapshot. ExitCodeReboot must cold boot.
+	a.cfg.NativeOpts.LoadStatePath = ""
 	launchInfo.SuspendOption = buildSuspendOption()
 	return launchInfo, nil
 }

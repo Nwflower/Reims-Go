@@ -3,11 +3,9 @@
 package reclaim
 
 import (
-	"context"
 	"fmt"
 	"sync"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
@@ -361,16 +359,9 @@ var (
 	})
 )
 
-// CloseProcessGracefully sends standard WM_CLOSE to visible top-level windows
-// owned by (pid, createTime100ns) and waits up to grace for clean exit. Never
-// force-kills or suspends the target process.
-func CloseProcessGracefully(ctx context.Context, pid uint32, createTime100ns int64, grace time.Duration) (bool, error) {
-	if !journal.ProcessAliveWithCreateTime(pid, createTime100ns) {
-		return true, nil
-	}
-	if grace <= 0 {
-		grace = defaultGracefulCloseTimeout
-	}
+// Send WM_CLOSE to all visible windows, rechecking process identity before
+// each dispatch. A partial dispatch error leaves the WAL delivery unknown.
+func sendGracefulClose(pid uint32, createTime100ns int64) (bool, error) {
 	enumCloseMu.Lock()
 	enumClosePID = pid
 	enumCloseWindows = nil
@@ -383,12 +374,16 @@ func CloseProcessGracefully(ctx context.Context, pid uint32, createTime100ns int
 		return false, nil
 	}
 	for _, hwnd := range hwnds {
-		if !journal.ProcessAliveWithCreateTime(pid, createTime100ns) {
+		if alive, err := journal.ProcessAliveCheck(pid, createTime100ns); err != nil {
+			return false, err
+		} else if !alive {
 			return true, nil
 		}
-		_, _, _ = procPostMessageWRec.Call(hwnd, wmClose, 0, 0)
+		if ok, _, err := procPostMessageWRec.Call(hwnd, wmClose, 0, 0); ok == 0 {
+			return false, fmt.Errorf("post WM_CLOSE: %w", err)
+		}
 	}
-	return waitProcessExit(ctx, pid, createTime100ns, grace)
+	return true, nil
 }
 
 // LaunchAuthorizedImage starts a user-authorized, digest-verified executable
@@ -398,6 +393,45 @@ func LaunchAuthorizedImage(imagePath, expectedSHA256 string) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
+	return createImage(cleaned, nil)
+}
+
+func launchWails(path, digest string) (uint32, error) {
+	ptr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	// Deny substitution or modification of the image across hashing and CreateProcess.
+	h, err := windows.CreateFile(ptr, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer windows.CloseHandle(h)
+	cleaned, err := validateExecutable(path, digest, true)
+	if err != nil {
+		return 0, err
+	}
+	return createImage(cleaned, func(pid uint32) error {
+		live, err := InspectLiveProcess(pid)
+		if err != nil {
+			return err
+		}
+		if live.PID != pid || live.CreateTime100ns <= 0 || live.UserSID == "" || live.UserSID != journal.CurrentUserSID() ||
+			live.TSSessionID == 0 || live.TSSessionID != journal.CurrentTSSessionID() || live.ImagePath != journal.NormalizePath(cleaned) {
+			return fmt.Errorf("%w: Wails process identity mismatch", ErrUnauthorizedRelaunch)
+		}
+		alive, err := journal.ProcessAliveCheck(pid, live.CreateTime100ns)
+		if err != nil {
+			return err
+		}
+		if !alive {
+			return fmt.Errorf("Wails pid %d already exited", pid)
+		}
+		return nil
+	})
+}
+
+func createImage(cleaned string, verify func(uint32) error) (uint32, error) {
 	exePtr, err := syscall.UTF16PtrFromString(cleaned)
 	if err != nil {
 		return 0, err
@@ -410,6 +444,11 @@ func LaunchAuthorizedImage(imagePath, expectedSHA256 string) (uint32, error) {
 		return 0, fmt.Errorf("CreateProcess(%s): %w", cleaned, err)
 	}
 	_ = windows.CloseHandle(pi.Thread)
-	_ = windows.CloseHandle(pi.Process)
+	defer windows.CloseHandle(pi.Process)
+	if verify != nil {
+		if err := verify(pi.ProcessId); err != nil {
+			return 0, err
+		}
+	}
 	return pi.ProcessId, nil
 }

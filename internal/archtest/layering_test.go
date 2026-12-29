@@ -22,7 +22,7 @@ func packageTier(dir string) int {
 	switch {
 	case isSubtree(dir, "pkg"):
 		return 0
-	case dir == "." || isSubtree(dir, "internal/app") || isSubtree(dir, "internal/cli"):
+	case dir == "." || isSubtree(dir, "internal/app") || isSubtree(dir, "internal/cli") || isSubtree(dir, "cmd/reims-native-agent"):
 		return 4
 	case isSubtree(dir, "internal/service"):
 		return 3
@@ -50,7 +50,10 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/filelock") ||
 		isSubtree(dir, "internal/host") ||
 		isSubtree(dir, "internal/i18n") ||
+		isSubtree(dir, "internal/nativemode/budget") ||
 		isSubtree(dir, "internal/nativemode/firstframe") ||
+		isSubtree(dir, "internal/nativemode/journal") ||
+		isSubtree(dir, "internal/nativemode/reclaim") ||
 		isSubtree(dir, "internal/netproxy") ||
 		isSubtree(dir, "internal/networkmsg") ||
 		isSubtree(dir, "internal/packetbridge") ||

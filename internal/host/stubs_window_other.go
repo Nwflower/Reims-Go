@@ -21,6 +21,9 @@ func ConfirmVMClose(context.Context, uintptr, string, i18n.Locale, string, bool)
 	return VMCloseCancel, errors.ErrUnsupported
 }
 
+// ProbePagingFiles returns no Windows paging files on non-Windows hosts.
+func ProbePagingFiles() ([]PagingFile, error) { return nil, nil }
+
 func probeDisplays() []DisplayInfo { return nil }
 
 func MoveProcessWindowToDisplay(pid uint32, displayName string, borderless bool) (bool, error) {

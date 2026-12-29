@@ -83,6 +83,13 @@ func pagingFileVolume(ntPath string) string {
 	return ""
 }
 
+// ProbePagingFiles lists active Windows paging files with their maximum sizes
+// and free volume space so native-mode budget sampling can reuse the exact same
+// expansion headroom calculation without double-counting Report.CommitAvailGB.
+func ProbePagingFiles() ([]PagingFile, error) {
+	return probePagingFiles()
+}
+
 // probePagingFiles lists the paging files in use with their maximum size and
 // their volume's free space. An empty list (paging file disabled) is valid.
 func probePagingFiles() ([]PagingFile, error) {

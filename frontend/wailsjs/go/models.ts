@@ -3094,6 +3094,9 @@ export namespace plugin {
 	    settings?: SettingsSchema;
 	    install_dir?: string;
 	    entry_hash?: string;
+	    sandbox?: string;
+	    raw_launch_args?: string[];
+	    raw_args_hash?: string;
 	    entry_path?: string;
 	    log_path?: string;
 	    // Go type: time
@@ -3134,6 +3137,9 @@ export namespace plugin {
 	        this.settings = this.convertValues(source["settings"], SettingsSchema);
 	        this.install_dir = source["install_dir"];
 	        this.entry_hash = source["entry_hash"];
+	        this.sandbox = source["sandbox"];
+	        this.raw_launch_args = source["raw_launch_args"];
+	        this.raw_args_hash = source["raw_args_hash"];
 	        this.entry_path = source["entry_path"];
 	        this.log_path = source["log_path"];
 	        this.updated_at = this.convertValues(source["updated_at"], null);

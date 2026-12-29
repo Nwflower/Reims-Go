@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -237,6 +238,7 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string) Activator 
 		sup := NewSidecarSupervisor(SidecarOptions{
 			PluginID:      pid,
 			ExePath:       exePath,
+			Sandbox:       man.Sandbox,
 			DataDir:       m.layout.DataDir(pid),
 			AppDataRoot:   appDataRoot,
 			Broker:        m.broker,
@@ -279,10 +281,12 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string) Activator 
 		for _, hk := range man.Contributes.Hooks {
 			h := hk
 			m.registry.Hooks().Subscribe(sc, HookRegistration{
-				PluginID: pid,
-				Event:    h.Event,
-				Priority: h.Priority,
-				Blocking: h.Blocking,
+				PluginID:        pid,
+				Event:           h.Event,
+				Priority:        h.Priority,
+				Blocking:        h.Blocking,
+				BlockingAllowed: h.Event == EventVMBeforeStart && slices.Contains(man.Permissions, "vm:intent"),
+				OnFailure:       h.OnFailure,
 				Handler: func(hctx context.Context, payload any) (any, error) {
 					switch h.Event {
 					case EventVMBeforeStart:

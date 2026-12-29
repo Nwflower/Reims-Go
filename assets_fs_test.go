@@ -33,9 +33,9 @@ func TestCompressedAssetsFSServesWailsAssetHandler(t *testing.T) {
 	fontBytes := []byte("wOF2-binary-font")
 
 	rawFS := fstest.MapFS{
-		"frontend/dist/index.html.gz":       {Data: gzipBytes(t, indexHTML)},
-		"frontend/dist/assets/index.js.gz":  {Data: gzipBytes(t, appJS)},
-		"frontend/dist/assets/inter.woff2":  {Data: fontBytes},
+		"frontend/dist/index.html.gz":      {Data: gzipBytes(t, indexHTML)},
+		"frontend/dist/assets/index.js.gz": {Data: gzipBytes(t, appJS)},
+		"frontend/dist/assets/inter.woff2": {Data: fontBytes},
 	}
 
 	vfs := newCompressedAssetsFS(rawFS)

@@ -61,8 +61,8 @@ func Definition(ver string, cb builtin.HostCallbacks, desired bool) plugin.Plugi
 				ZhCN: "macOS 客体驱动、启动准备、安装引导与宿主兼容补偿",
 				EnUS: "macOS guest driver, start preparation, install guide and host workarounds",
 			},
-			Publisher:      "Reims-Go",
-			License:        "Apache-2.0",
+			Publisher: "Reims-Go",
+			License:   "Apache-2.0",
 			Icon: &plugin.PluginIcon{
 				Tone: "indigo",
 				SVG:  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`,

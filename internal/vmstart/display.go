@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Nwflower/reims-go/pkg/atomicfile"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 const vmDisplayConfigFile = ".reims-go-display.json"

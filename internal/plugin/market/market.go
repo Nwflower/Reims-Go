@@ -15,10 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/pkg/atomicfile"
 	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/netproxy"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 // MarketClient lazily fetches, caches, searches, and installs plugins from the

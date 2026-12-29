@@ -38,16 +38,16 @@ type Config struct {
 
 // uplinkHub 按物理出口共享单一 Npcap 捕获句柄与事件驱动收包协程，避免多台 VM 复制 N 份内核流量。
 type uplinkHub struct {
-	key      string
-	guid     string
-	wireless bool
-	hostMAC  net.HardwareAddr
-	capture  *capture
-	host     *hostLink
-	hostSend chan hostPacket
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	key        string
+	guid       string
+	wireless   bool
+	hostMAC    net.HardwareAddr
+	capture    *capture
+	host       *hostLink
+	hostSend   chan hostPacket
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
 	mu         sync.RWMutex
 	bridges    map[*Bridge]bool
 	bridgeSnap atomic.Pointer[[]*Bridge]

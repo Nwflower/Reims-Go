@@ -176,17 +176,17 @@ type VMRestartParams struct {
 // VMView is what host/vm.list and host/vm.get report about one VM. Fields
 // that need the user's per-VM consent are present only when it was granted.
 type VMView struct {
-	VM          string   `json:"vm"`
-	Name        string   `json:"name"`
-	DriverID    string   `json:"driver_id"`
-	State       string   `json:"state"`
-	Authorized  bool     `json:"authorized"`
-	Phase       string   `json:"phase"`
-	Owned       bool     `json:"owned"`
-	CPUs        int      `json:"cpus,omitempty"`
-	Memory      string   `json:"memory,omitempty"`
-	DiskSummary string   `json:"disk_summary,omitempty"`
-	SSHPort     int      `json:"ssh_port,omitempty"`
+	VM           string       `json:"vm"`
+	Name         string       `json:"name"`
+	DriverID     string       `json:"driver_id"`
+	State        string       `json:"state"`
+	Authorized   bool         `json:"authorized"`
+	Phase        string       `json:"phase"`
+	Owned        bool         `json:"owned"`
+	CPUs         int          `json:"cpus,omitempty"`
+	Memory       string       `json:"memory,omitempty"`
+	DiskSummary  string       `json:"disk_summary,omitempty"`
+	SSHPort      int          `json:"ssh_port,omitempty"`
 	Capabilities []string     `json:"capabilities,omitempty"`
 	SSHUsername  string       `json:"ssh_username,omitempty"`
 	Endpoints    []VMEndpoint `json:"endpoints,omitempty"`

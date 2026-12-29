@@ -5,6 +5,8 @@ import "strings"
 // Risk categories summarize what a plugin can do in words a user can weigh
 // before enabling it. IDs are stable; the GUI and CLI translate them.
 const (
+	RiskSandbox    = "appcontainer"
+	RiskRawArgs    = "raw-args"
 	RiskNative     = "native"     // ships a native executable with the user's full account rights
 	RiskBackground = "background" // keeps code running in the background
 	RiskNetwork    = "network"    // talks to the network
@@ -17,7 +19,7 @@ const (
 
 // riskOrder lists categories from most to least consequential.
 var riskOrder = []string{
-	RiskNative, RiskBackground, RiskNetwork, RiskFiles,
+	RiskNative, RiskSandbox, RiskRawArgs, RiskBackground, RiskNetwork, RiskFiles,
 	RiskVM, RiskClipboard, RiskInput, RiskUI,
 }
 
@@ -29,7 +31,11 @@ func ManifestRisks(m Manifest, tier Tier) []string {
 		return nil
 	}
 	set := map[string]bool{}
-	addTierRisks(set, tier)
+	if tier == TierL3 && m.Sandbox == SandboxAppContainer {
+		set[RiskSandbox], set[RiskBackground] = true, true
+	} else {
+		addTierRisks(set, tier)
+	}
 	for _, p := range m.Permissions {
 		addPermissionRisks(set, p)
 	}
@@ -91,7 +97,12 @@ func addPermissionRisks(set map[string]bool, perm string) {
 		set[RiskNetwork] = true
 		return
 	}
+	if strings.HasPrefix(p, "device:") {
+		set[RiskVM] = true
+	}
 	switch p {
+	case PermRawLaunchArgs:
+		set[RiskRawArgs] = true
 	case "runtime:source":
 		set[RiskNetwork] = true
 	case "fs:vm_dir", "fs:shared", "fs:pick":

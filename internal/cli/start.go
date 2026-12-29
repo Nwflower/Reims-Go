@@ -548,4 +548,3 @@ func canHandoffDataRoot(root string) bool {
 	cfg, err := config.Load("")
 	return err == nil && dataroot.SamePath(root, cfg.DataRoot)
 }
-

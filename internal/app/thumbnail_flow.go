@@ -19,12 +19,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/pkg/atomicfile"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/thumb"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 // VMThumbnail is one frame of a VM's screen as a data URL.

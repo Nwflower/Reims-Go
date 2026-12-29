@@ -264,6 +264,11 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 		ai.PluginID = pid
 		r.RegisterAutoInstaller(sc, ai)
 	}
+	if len(m.Contributes.PortForwards) > 0 {
+		r.hooks.Subscribe(sc, HookRegistration{Event: EventVMBeforeStart, Handler: func(context.Context, any) (any, error) {
+			return StartIntent{PortForwards: m.Contributes.PortForwards}, nil
+		}})
+	}
 	// Register L1 declarative rule hooks on the hook bus.
 	if len(m.Contributes.RuleHooks) > 0 {
 		rules := append([]RuleHook(nil), m.Contributes.RuleHooks...)

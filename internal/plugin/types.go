@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 const (
@@ -110,6 +111,7 @@ type Provenance struct {
 
 // Manifest is the declarative plugin.json descriptor (§6.2).
 type Manifest struct {
+	Sandbox        string               `json:"sandbox,omitempty"`
 	Schema         int                  `json:"schema"`
 	ID             string               `json:"id"`
 	Version        string               `json:"version"`
@@ -198,8 +200,11 @@ func ClassifyPermission(perm string) PermissionLevel {
 		return PermLow
 	case "vm:intent", "runtime:source", "ui:slot", "input:filter", "fs:pick":
 		return PermMedium
-	case "driver:vm", "runtime:provider", "process:spawn", "vm:control", "vm:screen",
+	case PermRawLaunchArgs, "driver:vm", "runtime:provider", "process:spawn", "vm:control", "vm:screen",
 		"qmp:write", "fs:vm_dir", "fs:shared", "host:clipboard", "ui:script":
+		return PermHigh
+	}
+	if kind, ok := strings.CutPrefix(p, "device:"); ok && pluginproto.ValidDeviceKind(kind) {
 		return PermHigh
 	}
 	if strings.HasPrefix(p, "net:") && len(p) > len("net:") {
@@ -248,6 +253,9 @@ func IsDeclaredSlot(slot string) bool {
 
 // PluginInfo is the read-only UI/CLI view of an installed or builtin plugin.
 type PluginInfo struct {
+	Sandbox             string           `json:"sandbox,omitempty"`
+	RawLaunchArgs       []string         `json:"raw_launch_args,omitempty"`
+	RawArgsHash         string           `json:"raw_args_hash,omitempty"`
 	ID                  string           `json:"id"`
 	Version             string           `json:"version"`
 	Name                LocalizedText    `json:"name"`

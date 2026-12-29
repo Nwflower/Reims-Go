@@ -45,6 +45,7 @@ type Handler func(ctx context.Context, params json.RawMessage) (any, error)
 
 // InitInfo contains initialization data received from the host during handshake.
 type InitInfo struct {
+	Sandbox   string `json:"sandbox,omitempty"`
 	PluginID  string `json:"pluginId"`
 	PluginAPI string `json:"pluginApi"`
 	UIAPI     string `json:"uiApi,omitempty"`

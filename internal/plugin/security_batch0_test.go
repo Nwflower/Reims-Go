@@ -29,10 +29,10 @@ func TestL4EntriesScannerAndRisksCoverViewsImageSourcesAndFSPick(t *testing.T) {
 	manifest := Manifest{
 		Schema:      ManifestSchemaVersion,
 		ID:          "vendor.l4check",
-		Version:       "1.0.0",
-		Name:          LocalizedText{EnUS: "L4 Check"},
-		Entry:         Entry{PanelDir: "panel"},
-		Permissions:   []string{"ui:slot", "fs:pick"},
+		Version:     "1.0.0",
+		Name:        LocalizedText{EnUS: "L4 Check"},
+		Entry:       Entry{PanelDir: "panel"},
+		Permissions: []string{"ui:slot", "fs:pick"},
 		Contributes: Contributes{
 			Views: []ViewContribution{
 				{ID: "v1", Location: "sidebar", Title: LocalizedText{EnUS: "V1"}, Entry: "missing-view.html"},

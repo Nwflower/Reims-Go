@@ -38,6 +38,7 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/android") ||
 		isSubtree(dir, "internal/nativemode/displayctl") ||
 		isSubtree(dir, "internal/nativemode/handoff") ||
+		isSubtree(dir, "internal/nativemode/qemuadapter") ||
 		isSubtree(dir, "internal/nativemode/supervisor") ||
 		isSubtree(dir, "internal/nativemode/vmmadapter") ||
 		isMacOSDir(dir):

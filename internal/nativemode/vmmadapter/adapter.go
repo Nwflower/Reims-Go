@@ -10,10 +10,8 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/linux/vmmdriver"
 	"github.com/Nwflower/reims-go/internal/nativemode/firstframe"
-	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/overlay"
 	"github.com/Nwflower/reims-go/internal/nativemode/prociso"
 	"github.com/Nwflower/reims-go/internal/nativemode/supervisor"
@@ -92,50 +90,18 @@ func (p *singleWaitProcess) Wait() (int, error) {
 	return p.code, p.err
 }
 
-type createTimeProvider interface {
-	CreateTime100ns() int64
-}
-
 type activeSession struct {
-	gen             uint64
-	proc            *singleWaitProcess
-	client          *vmmdriver.ControlClient
-	pid             uint32
-	createTime100ns int64
-	exitDone        chan struct{}
-	exitOnce        sync.Once
-	exitMu          sync.Mutex
-	exited          bool
-	exitStatus      vmmdriver.ExitStatus
-	stopForward     func()
-}
-
-func (s *activeSession) markExited(st vmmdriver.ExitStatus) {
-	s.exitOnce.Do(func() {
-		s.exitMu.Lock()
-		s.exited = true
-		s.exitStatus = st
-		s.exitMu.Unlock()
-		close(s.exitDone)
-	})
-}
-
-func (s *activeSession) isExited() bool {
-	s.exitMu.Lock()
-	defer s.exitMu.Unlock()
-	return s.exited
-}
-
-func (s *activeSession) status() (vmmdriver.ExitStatus, bool) {
-	s.exitMu.Lock()
-	defer s.exitMu.Unlock()
-	return s.exitStatus, s.exited
+	*supervisor.RuntimeSession
+	proc        *singleWaitProcess
+	client      *vmmdriver.ControlClient
+	stopForward func()
 }
 
 // Adapter implements supervisor.RuntimeAdapter backed by vmmdriver.ControlClient,
 // suspended-create RuntimeJob isolation, D3 capability-probed CLI construction,
 // FirstFrameGate, and fail-closed OS exit confirmation.
 type Adapter struct {
+	*supervisor.RuntimeAdapterBase
 	cfg Config
 
 	// opMu serializes launch replacement against shutdown/force-stop (P1-3).
@@ -155,27 +121,22 @@ var _ supervisor.RuntimeAdapter = (*Adapter)(nil)
 
 // New constructs a vmmadapter.Adapter ready to supervise reims-vmm sessions.
 func New(cfg Config) *Adapter {
-	if cfg.ReadyTimeout <= 0 {
-		cfg.ReadyTimeout = defaultReadyTimeout
-	}
-	if cfg.FirstFrameTimeout <= 0 {
-		cfg.FirstFrameTimeout = defaultFirstFrameTimeout
-	}
-	if cfg.ACPIShutdownTimeout <= 0 {
-		cfg.ACPIShutdownTimeout = defaultACPIShutdownTimeout
-	}
-	if cfg.ForceShutdownTimeout <= 0 {
-		cfg.ForceShutdownTimeout = defaultForceShutdownTimeout
-	}
+	base := supervisor.NewRuntimeAdapterBase(
+		cfg.ReadyTimeout, cfg.FirstFrameTimeout, cfg.ACPIShutdownTimeout, cfg.ForceShutdownTimeout,
+		defaultReadyTimeout, defaultFirstFrameTimeout, defaultACPIShutdownTimeout, defaultForceShutdownTimeout,
+		supervisor.OSProcessAliveFunc(cfg.VerifyOSProcessAlive),
+	)
+	cfg.ReadyTimeout = base.ReadyTimeout
+	cfg.FirstFrameTimeout = base.FirstFrameTimeout
+	cfg.ACPIShutdownTimeout = base.ACPIShutdownTimeout
+	cfg.ForceShutdownTimeout = base.ForceShutdownTimeout
 	if cfg.ProbeHostWindow == nil {
 		cfg.ProbeHostWindow = vmmdriver.DefaultHostWindowStateProbe
 	}
-	if cfg.VerifyOSProcessAlive == nil {
-		cfg.VerifyOSProcessAlive = journal.ProcessAliveCheck
-	}
 	return &Adapter{
-		cfg:      cfg,
-		closedCh: make(chan struct{}),
+		RuntimeAdapterBase: base,
+		cfg:                cfg,
+		closedCh:           make(chan struct{}),
 	}
 }
 
@@ -233,19 +194,8 @@ func (a *Adapter) resolveCaps(ctx context.Context) (BinaryCapabilities, error) {
 	return caps, nil
 }
 
-// emitPromptReliable delivers critical lifecycle events (vmm_exited,
-// control_disconnected) without dropping them if PromptSink is momentarily full
-// (P1-8), unblocking only when Adapter.Close() is called.
 func (a *Adapter) emitPromptReliable(ev supervisor.PromptEvent) {
-	if a.cfg.PromptSink == nil {
-		return
-	}
-	go func() {
-		select {
-		case a.cfg.PromptSink <- ev:
-		case <-a.closedCh:
-		}
-	}()
+	supervisor.EmitPromptReliable(a.cfg.PromptSink, a.closedCh, ev)
 }
 
 func (a *Adapter) emitPromptBestEffort(ev supervisor.PromptEvent) {
@@ -295,19 +245,7 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 	}
 	proc := &singleWaitProcess{Process: rawProc}
 
-	pid := uint32(0)
-	if rawPID := proc.PID(); rawPID > 0 {
-		pid = uint32(rawPID)
-	}
-	var ct int64
-	if prov, ok := rawProc.(createTimeProvider); ok {
-		ct = prov.CreateTime100ns()
-	}
-	if ct == 0 && pid > 0 {
-		if t, ok := journal.ProcessCreateTime100ns(pid); ok {
-			ct = t
-		}
-	}
+	pid, ct := supervisor.ResolveSpawnedIdentity(proc.PID(), rawProc)
 
 	a.mu.Lock()
 	if prev := a.current; prev != nil && prev.stopForward != nil {
@@ -315,17 +253,15 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 	}
 	gen := a.gen.Next()
 	sess := &activeSession{
-		gen:             gen,
-		proc:            proc,
-		pid:             pid,
-		createTime100ns: ct,
-		exitDone:        make(chan struct{}),
+		RuntimeSession: supervisor.NewRuntimeSession(gen, pid, ct),
+		proc:           proc,
 	}
 	a.current = sess
 	a.lastArgs = append([]string(nil), args...)
 	a.lastCaps = caps
 	a.lastHello = nil
 	a.mu.Unlock()
+	a.SetCurrentSession(sess.RuntimeSession)
 
 	launchInfo := supervisor.RuntimeLaunchInfo{
 		ProcessSpawned:  true,
@@ -338,7 +274,7 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 	defer cancelReady()
 
 	client, _, err := vmmdriver.StartControlClient(readyCtx, proc, func(st vmmdriver.ExitStatus) {
-		sess.markExited(st)
+		sess.MarkExited(st.Code, st.Err)
 		a.emitPromptReliable(supervisor.PromptEvent{
 			Kind:       "vmm_exited",
 			SessionGen: gen,
@@ -350,7 +286,8 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 		// even if monitorExit also awaited it (P1-1).
 		go func() {
 			code, wErr := proc.Wait()
-			sess.markExited(vmmdriver.ClassifyExitCode(code, wErr))
+			st := vmmdriver.ClassifyExitCode(code, wErr)
+			sess.MarkExited(st.Code, st.Err)
 		}()
 		return launchInfo, err
 	}
@@ -412,7 +349,7 @@ func (a *Adapter) forwardControlEvents(gen uint64, sess *activeSession, events <
 			return
 		case ev, ok := <-events:
 			if !ok {
-				if !sess.isExited() {
+				if !sess.IsExited() {
 					a.emitPromptReliable(supervisor.PromptEvent{
 						Kind:       "control_disconnected",
 						SessionGen: gen,
@@ -440,7 +377,7 @@ func (a *Adapter) sessionForGen(sessionGen uint64) (*activeSession, error) {
 	a.mu.Lock()
 	cur := a.current
 	a.mu.Unlock()
-	if cur == nil || cur.gen != sessionGen {
+	if cur == nil || cur.Gen != sessionGen {
 		return nil, driver.ErrSessionGenerationMismatch
 	}
 	return cur, nil
@@ -473,12 +410,12 @@ func (a *Adapter) WaitFirstFrame(ctx context.Context, sessionGen uint64) (firstf
 	return vmmdriver.WaitClientFirstFrame(
 		ctx,
 		sess.client,
-		sess.pid,
+		sess.PID,
 		a.cfg.NativeOpts.NativeFullscreen,
 		a.cfg.FirstFrameTimeout,
 		func() bool {
 			_, gErr := a.sessionForGen(sessionGen)
-			return gErr == nil && !sess.isExited()
+			return gErr == nil && !sess.IsExited()
 		},
 		vmmdriver.HostWindowStateProbe(a.cfg.ProbeHostWindow),
 	)
@@ -511,26 +448,6 @@ func (a *Adapter) RequestGracefulShutdown(ctx context.Context, sessionGen uint64
 	return mapGracefulOutcome(out), err
 }
 
-// WaitGracefulExit waits for an already-sent ACPI shutdown to terminate the
-// process without ever re-injecting a second ACPI request.
-func (a *Adapter) WaitGracefulExit(ctx context.Context, sessionGen uint64) (supervisor.RuntimeExitEvent, error) {
-	sess, err := a.sessionForGen(sessionGen)
-	if err != nil {
-		return supervisor.RuntimeExitEvent{}, err
-	}
-	timer := time.NewTimer(a.cfg.ACPIShutdownTimeout)
-	defer timer.Stop()
-	select {
-	case <-sess.exitDone:
-		st, _ := sess.status()
-		return supervisor.RuntimeExitEvent{SessionGen: sessionGen, ExitCode: st.Code, Err: st.Err}, nil
-	case <-ctx.Done():
-		return supervisor.RuntimeExitEvent{}, ctx.Err()
-	case <-timer.C:
-		return supervisor.RuntimeExitEvent{}, driver.ErrGracefulShutdownTimeout
-	}
-}
-
 // ForceStop forcibly stops the VMM ONLY when sessionGen strictly matches the
 // active session generation while serialized against session replacement (P1-3).
 func (a *Adapter) ForceStop(ctx context.Context, sessionGen uint64) error {
@@ -556,67 +473,4 @@ func (a *Adapter) Suspend(_ context.Context, sessionGen uint64, _ bool) error {
 		return err
 	}
 	return ErrSuspendUnsupported
-}
-
-// WaitExit waits for the VMM process to terminate AND verifies via OS process
-// identity check that the process is truly dead (fail-closed).
-func (a *Adapter) WaitExit(ctx context.Context, sessionGen uint64) (supervisor.RuntimeExitEvent, error) {
-	sess, err := a.sessionForGen(sessionGen)
-	if err != nil {
-		return supervisor.RuntimeExitEvent{}, err
-	}
-	select {
-	case <-sess.exitDone:
-	case <-ctx.Done():
-		return supervisor.RuntimeExitEvent{}, ctx.Err()
-	}
-	stopped, vErr := a.VerifyStopped(ctx, sessionGen)
-	if vErr != nil {
-		return supervisor.RuntimeExitEvent{}, fmt.Errorf("verify VMM OS exit: %w", vErr)
-	}
-	if !stopped {
-		return supervisor.RuntimeExitEvent{}, supervisor.ErrVMMExitUnconfirmed
-	}
-	st, _ := sess.status()
-	return supervisor.RuntimeExitEvent{SessionGen: sessionGen, ExitCode: st.Code, Err: st.Err}, nil
-}
-
-// VerifyStopped confirms BOTH that the supervised client exited AND that the
-// OS no longer reports (pid, createTime100ns) alive. Unknown PID (0) or any OS
-// query error fails closed (P1-2).
-func (a *Adapter) VerifyStopped(_ context.Context, sessionGen uint64) (bool, error) {
-	sess, err := a.sessionForGen(sessionGen)
-	if err != nil {
-		return false, err
-	}
-	if !sess.isExited() {
-		return false, nil
-	}
-	if sess.pid == 0 {
-		return false, fmt.Errorf("%w: VMM PID is unknown (0)", supervisor.ErrVMMExitUnconfirmed)
-	}
-	alive, err := a.cfg.VerifyOSProcessAlive(sess.pid, sess.createTime100ns)
-	if err != nil {
-		return false, err
-	}
-	return !alive, nil
-}
-
-// FocusGuest verifies session generation and process creation time before
-// focusing the VMM display window.
-func (a *Adapter) FocusGuest(_ context.Context, sessionGen uint64) error {
-	sess, err := a.sessionForGen(sessionGen)
-	if err != nil {
-		return err
-	}
-	if sess.pid == 0 || sess.createTime100ns == 0 {
-		return host.ErrDisplayWindowNotFound
-	}
-	if curCT, ok := host.ProcessCreateTime(sess.pid); !ok || curCT != sess.createTime100ns {
-		return fmt.Errorf("VMM pid %d identity mismatch", sess.pid)
-	}
-	if !host.FocusProcessTreeWindow([]uint32{sess.pid}) {
-		return host.ErrDisplayWindowNotFound
-	}
-	return nil
 }

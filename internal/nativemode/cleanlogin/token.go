@@ -92,11 +92,38 @@ func (s *OneShotStore) lock() (func(), error) {
 	}, nil
 }
 
+// NewTokenID generates a cryptographically random 256-bit hex token ID so
+// callers can persist WALIntentPending BEFORE creating the token file (P1-5).
+func NewTokenID() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate one-shot token: %w", err)
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
 // Issue creates and atomically persists a SID/Session/BootGen/TTL-bound
 // single-use clean-login token record (default TTL 10 minutes per v1.5 spec).
 func (s *OneShotStore) Issue(ttl time.Duration) (OneShotTokenRecord, error) {
+	tokID, err := NewTokenID()
+	if err != nil {
+		return OneShotTokenRecord{}, err
+	}
+	return s.IssueWithID(tokID, ttl)
+}
+
+// IssueWithID creates and atomically persists a token record with a caller-
+// generated 64-hex tokenID that has already been recorded in WALIntentPending.
+func (s *OneShotStore) IssueWithID(tokenID string, ttl time.Duration) (OneShotTokenRecord, error) {
 	if s == nil || strings.TrimSpace(s.DataRoot) == "" {
 		return OneShotTokenRecord{}, errors.New("empty data root")
+	}
+	tokID := strings.TrimSpace(tokenID)
+	if len(tokID) != 64 {
+		return OneShotTokenRecord{}, errors.New("one-shot token ID must be 64 hex characters")
+	}
+	if _, err := hex.DecodeString(tokID); err != nil {
+		return OneShotTokenRecord{}, fmt.Errorf("invalid one-shot token ID hex: %w", err)
 	}
 	unlock, err := s.lock()
 	if err != nil {
@@ -106,14 +133,10 @@ func (s *OneShotStore) Issue(ttl time.Duration) (OneShotTokenRecord, error) {
 	if ttl <= 0 {
 		ttl = defaultOneShotTTL
 	}
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return OneShotTokenRecord{}, fmt.Errorf("generate one-shot token: %w", err)
-	}
 	now := s.now()
 	rec := OneShotTokenRecord{
 		Schema:            oneShotTokenSchema,
-		TokenID:           hex.EncodeToString(raw[:]),
+		TokenID:           tokID,
 		UserSID:           journal.CurrentUserSID(),
 		TSSessionID:       journal.CurrentTSSessionID(),
 		BootGeneration:    journal.BootGeneration(),
@@ -167,15 +190,15 @@ func (s *OneShotStore) Consume(tokenID string) (OneShotTokenRecord, error) {
 	if err != nil {
 		return OneShotTokenRecord{}, fmt.Errorf("read one-shot token (%s): %w", p, err)
 	}
-	if err := os.Remove(p); err != nil {
-		return OneShotTokenRecord{}, fmt.Errorf("consume one-shot token (%s): %w", p, err)
-	}
 	var rec OneShotTokenRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return OneShotTokenRecord{}, fmt.Errorf("parse one-shot token record: %w", err)
 	}
 	if err := validateRecordIdentity(rec, tokenID); err != nil {
 		return OneShotTokenRecord{}, err
+	}
+	if err := os.Remove(p); err != nil {
+		return OneShotTokenRecord{}, fmt.Errorf("consume one-shot token (%s): %w", p, err)
 	}
 	curBoot := journal.BootGeneration()
 	if curBoot != 0 && rec.BootGeneration != curBoot {

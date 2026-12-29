@@ -175,3 +175,26 @@ func TestWindowManagerConcurrentMixedShowAndHidePaintsEveryVisibleState(t *testi
 		}
 	}
 }
+
+func TestParseHotkeyChordAndHostRegistration(t *testing.T) {
+	mods, vk, err := ParseHotkeyChord("Ctrl+Shift+F12")
+	if err != nil {
+		t.Fatalf("ParseHotkeyChord(Ctrl+Shift+F12): %v", err)
+	}
+	if mods != (modControl|modShift|modNoRepeat) || vk != 0x7B {
+		t.Fatalf("got mods=0x%x vk=0x%x, want 0x%x / 0x7b", mods, vk, modControl|modShift|modNoRepeat)
+	}
+	for _, bad := range []string{"", "F12", "Ctrl+Shift", "Ctrl+A+B", "Ctrl+UnknownKey"} {
+		if _, _, err := ParseHotkeyChord(bad); err == nil {
+			t.Fatalf("ParseHotkeyChord(%q) = nil, want error", bad)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		// Use an obscure F23 chord unlikely to collide with user shortcuts on the host.
+		hk, err := StartHostExitHotkey("Ctrl+Alt+Shift+F23", nil)
+		if err != nil {
+			t.Fatalf("StartHostExitHotkey(Ctrl+Alt+Shift+F23): %v", err)
+		}
+		hk.Close()
+	}
+}

@@ -24,11 +24,31 @@ func Dial(ctx context.Context, network, addr string) (*Conn, error) {
 	return dial(ctx, network, addr, time.Time{})
 }
 
+// DialVerified connects to a QMP server and runs verify(nc) BEFORE exchanging
+// any QMP greeting or capabilities, closing immediately on peer mismatch.
+func DialVerified(ctx context.Context, network, addr string, verify func(net.Conn) error) (*Conn, error) {
+	return dialWithVerify(ctx, network, addr, time.Time{}, verify)
+}
+
 func dial(ctx context.Context, network, addr string, deadline time.Time) (*Conn, error) {
+	return dialWithVerify(ctx, network, addr, deadline, nil)
+}
+
+type peerVerifyError struct{ error }
+
+func (e *peerVerifyError) Unwrap() error { return e.error }
+
+func dialWithVerify(ctx context.Context, network, addr string, deadline time.Time, verify func(net.Conn) error) (*Conn, error) {
 	d := net.Dialer{Timeout: 3 * time.Second}
 	nc, err := d.DialContext(ctx, network, addr)
 	if err != nil {
 		return nil, fmt.Errorf("connect QMP %s: %w", addr, err)
+	}
+	if verify != nil {
+		if err := verify(nc); err != nil {
+			_ = nc.Close()
+			return nil, &peerVerifyError{fmt.Errorf("verify QMP peer %s: %w", addr, err)}
+		}
 	}
 	c := &Conn{nc: nc, scanner: bufio.NewScanner(nc), deadline: deadline}
 	c.scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)

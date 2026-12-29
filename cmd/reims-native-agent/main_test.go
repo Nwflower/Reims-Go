@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,16 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/reclaim"
 	"github.com/Nwflower/reims-go/internal/nativemode/reimsos"
 )
+
+// TestMain isolates the entire cmd/reims-native-agent test suite from the live
+// user's HKCU RunOnce registry key by replacing defaultEnrollmentBackend with
+// an in-memory mock unless overridden by an individual test.
+func TestMain(m *testing.M) {
+	defaultEnrollmentBackend = func() cleanlogin.EnrollmentBackend {
+		return &mockCLIEnrollmentBackend{}
+	}
+	os.Exit(m.Run())
+}
 
 func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t *testing.T) {
 	dataRoot := t.TempDir()
@@ -362,6 +373,11 @@ func TestAgentSoftExitIPCTicketRoundTripAndCleanup(t *testing.T) {
 }
 
 func TestPhase2CleanLoginRevocationFSEAndReimsOSPreflightCLI(t *testing.T) {
+	mockBE := &mockCLIEnrollmentBackend{}
+	origBE := defaultEnrollmentBackend
+	defaultEnrollmentBackend = func() cleanlogin.EnrollmentBackend { return mockBE }
+	t.Cleanup(func() { defaultEnrollmentBackend = origBE })
+
 	// 1a. Real issued OneShotToken in WALCommitted -> recover transitions committed -> restore_pending -> restored!
 	root := t.TempDir()
 	tokStore := &cleanlogin.OneShotStore{DataRoot: root}
@@ -460,5 +476,121 @@ func TestPhase2CleanLoginRevocationFSEAndReimsOSPreflightCLI(t *testing.T) {
 	}
 	if !bytes.Contains(out.Bytes(), []byte(`"rw_upgrade_allowed": true`)) {
 		t.Fatalf("unexpected mount-guard output: %s", out.String())
+	}
+}
+
+type mockCLIEnrollmentBackend struct {
+	deleted []string
+}
+
+func (m *mockCLIEnrollmentBackend) RegisterOneShotStartup(string, string) error { return nil }
+func (m *mockCLIEnrollmentBackend) DeleteOneShotStartup(name string) error {
+	m.deleted = append(m.deleted, name)
+	return nil
+}
+func (m *mockCLIEnrollmentBackend) TriggerUserSignOut(context.Context) error { return nil }
+
+func TestPhase2BReclaimModeGuardConsumeOneShotAndQEMUArgsGuard(t *testing.T) {
+	// Inject mock backend so tests NEVER touch live HKCU RunOnce!
+	mockBE := &mockCLIEnrollmentBackend{}
+	origBE := defaultEnrollmentBackend
+	defaultEnrollmentBackend = func() cleanlogin.EnrollmentBackend { return mockBE }
+	t.Cleanup(func() { defaultEnrollmentBackend = origBE })
+
+	// 1. P0-1: tier-a without an independent RM Broker MUST fail closed!
+	root := t.TempDir()
+	j := journal.NewSessionJournal("nm-2b-reclaim")
+	h := &cliHostOps{
+		dataRoot:       root,
+		reclaimMode:    "tier-a",
+		reclaimTargets: []reclaim.TargetApp{{PID: 12345, ImagePath: `C:\fake.exe`}},
+	}
+	if err := h.ReclaimHost(context.Background(), &j); err == nil || !strings.Contains(err.Error(), "RM Broker") {
+		t.Fatalf("ReclaimHost(tier-a without broker) = %v, want RM Broker error", err)
+	}
+	// auto / tier-b without authorized manifest MUST also fail closed.
+	h.reclaimMode = "auto"
+	if err := h.ReclaimHost(context.Background(), &j); !errors.Is(err, reclaim.ErrUnauthorizedRelaunch) {
+		t.Fatalf("ReclaimHost(auto without manifest) = %v, want ErrUnauthorizedRelaunch", err)
+	}
+
+	// 2. consume-oneshot CLI roundtrip + WAL closure + replay rejection (zero live registry side effects!).
+	tokStore := &cleanlogin.OneShotStore{DataRoot: root}
+	rec, err := tokStore.Issue(10 * time.Minute)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	jStore := journal.NewStore(root)
+	jConsume := journal.NewSessionJournal("nm-2b-consume")
+	jConsume.State = journal.StateActiveGuest
+	jConsume.HostMutations.OneShotTokenID = rec.TokenID
+	jConsume.HostMutations.OneShotEntryName = "CustomCLIEntry"
+	jConsume.HostMutations.OneShotPhase = journal.WALCommitted
+	if err := jStore.Save(&jConsume); err != nil {
+		t.Fatalf("Save(consume): %v", err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"consume-oneshot", "--data-root", root, "--token", rec.TokenID, "--entry-name", "CustomCLIEntry"}, &out); err != nil {
+		t.Fatalf("consume-oneshot: %v", err)
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`"consumed": true`)) {
+		t.Fatalf("unexpected consume-oneshot output: %s", out.String())
+	}
+	loaded, exists, err := jStore.Load()
+	if err != nil || !exists || loaded.HostMutations.OneShotPhase != journal.WALRestored {
+		t.Fatalf("journal after consume-oneshot = (%q, exists=%v, %v), want restored", loaded.HostMutations.OneShotPhase, exists, err)
+	}
+	if len(mockBE.deleted) == 0 || mockBE.deleted[0] != "CustomCLIEntry" {
+		t.Fatalf("expected CustomCLIEntry delete, got %v", mockBE.deleted)
+	}
+	if err := run([]string{"consume-oneshot", "--data-root", root, "--token", rec.TokenID, "--entry-name", "CustomCLIEntry"}, &out); err == nil {
+		t.Fatal("replayed consume-oneshot must fail closed")
+	}
+
+	// 2b. P1-2: recover uses persisted custom OneShotEntryName!
+	rootRec := t.TempDir()
+	recTokStore := &cleanlogin.OneShotStore{DataRoot: rootRec}
+	recTok, err := recTokStore.Issue(10 * time.Minute)
+	if err != nil {
+		t.Fatalf("Issue(recover custom): %v", err)
+	}
+	recJStore := journal.NewStore(rootRec)
+	jCustomRec := journal.NewSessionJournal("nm-2b-custom-recover")
+	jCustomRec.State = journal.StateActiveGuest
+	jCustomRec.HostMutations.OneShotTokenID = recTok.TokenID
+	jCustomRec.HostMutations.OneShotEntryName = "RecoveredCustomRunOnce"
+	jCustomRec.HostMutations.OneShotPhase = journal.WALCommitted
+	if err := recJStore.Save(&jCustomRec); err != nil {
+		t.Fatalf("Save(custom recover): %v", err)
+	}
+	mockBE.deleted = nil
+	out.Reset()
+	if err := run([]string{"recover", "--data-root", rootRec}, &out); err != nil {
+		t.Fatalf("recover custom OneShotEntryName: %v", err)
+	}
+	if len(mockBE.deleted) != 1 || mockBE.deleted[0] != "RecoveredCustomRunOnce" {
+		t.Fatalf("recover deleted %v, want [RecoveredCustomRunOnce]", mockBE.deleted)
+	}
+
+	// 3. P0-2: cmdRun --runtime=qemu rejects missing/empty --qemu-args-json.
+	ct, _ := journal.ProcessCreateTime100ns(uint32(os.Getpid()))
+	if ct == 0 {
+		ct = 1
+	}
+	proofPath, _, err := handoff.WriteHandoffProof(root, uint32(os.Getpid()), ct, 30*time.Second)
+	if err != nil {
+		t.Fatalf("WriteHandoffProof: %v", err)
+	}
+	if err := run([]string{"run", "--runtime", "qemu", "--data-root", root, "--handoff-proof", proofPath, "--vmm-exe", "qemu-system-x86_64", "--qmp-addr", "127.0.0.1:4444"}, &out); err == nil || !strings.Contains(err.Error(), "--qemu-args-json") {
+		t.Fatalf("run --runtime=qemu without --qemu-args-json = %v", err)
+	}
+	emptyArgsFile := filepath.Join(root, "empty-qemu-args.json")
+	_ = os.WriteFile(emptyArgsFile, []byte(`[]`), 0o600)
+	proofPath2, _, err := handoff.WriteHandoffProof(root, uint32(os.Getpid()), ct, 30*time.Second)
+	if err != nil {
+		t.Fatalf("WriteHandoffProof 2: %v", err)
+	}
+	if err := run([]string{"run", "--runtime", "qemu", "--data-root", root, "--handoff-proof", proofPath2, "--vmm-exe", "qemu-system-x86_64", "--qmp-addr", "127.0.0.1:4444", "--qemu-args-json", emptyArgsFile}, &out); err == nil || !strings.Contains(err.Error(), "non-empty VM arguments") {
+		t.Fatalf("run --runtime=qemu with empty --qemu-args-json = %v", err)
 	}
 }

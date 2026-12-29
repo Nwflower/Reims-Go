@@ -18,6 +18,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/overlay"
 	"github.com/Nwflower/reims-go/internal/nativemode/prociso"
+	"github.com/Nwflower/reims-go/internal/nativemode/qemuadapter"
 	"github.com/Nwflower/reims-go/internal/nativemode/reclaim"
 	"github.com/Nwflower/reims-go/internal/nativemode/supervisor"
 	"github.com/Nwflower/reims-go/internal/nativemode/vmmadapter"
@@ -113,6 +114,8 @@ type cliHostOps struct {
 	guestRAMMiB        uint64
 	proof              handoff.HandoffProof
 	reclaimMode        string
+	reclaimTargets     []reclaim.TargetApp
+	reclaimSkipped     []reclaim.SkippedTarget
 	wailsExe           string
 	wailsSHA256        string
 	authImages         map[string]string
@@ -157,9 +160,6 @@ func (h *cliHostOps) CheckIndependentSurvival(context.Context) error {
 }
 
 func (h *cliHostOps) ArmWatchdogAndBroker(context.Context) error {
-	// Issue a long-lived single-use 256-bit soft-exit ticket and persist the
-	// same-user 0600 endpoint+ticket record so Watchdog can deliver a real
-	// authenticated soft_exit RPC on takeover (P0-3).
 	tickets := journal.NewTicketStore(24 * time.Hour)
 	softExitTicket, err := tickets.Issue()
 	if err != nil {
@@ -203,8 +203,6 @@ func (h *cliHostOps) ArmWatchdogAndBroker(context.Context) error {
 }
 
 func (h *cliHostOps) DetachWailsAndWaitExit(ctx context.Context) error {
-	// Notify the handing-off shell that our synchronous overlay is painted and
-	// ready BEFORE waiting for shell exit.
 	if ep := strings.TrimSpace(h.handoffAckPipe); ep != "" && strings.TrimSpace(h.handoffAckTicket) != "" {
 		ackCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		c, err := prociso.DialLocalIPCContext(ackCtx, ep, h.handoffAckTicket)
@@ -237,20 +235,69 @@ func (h *cliHostOps) DetachWailsAndWaitExit(ctx context.Context) error {
 	}
 }
 
-func (h *cliHostOps) ReclaimHost(context.Context, *journal.SessionJournal) error {
-	if h.reclaimMode == "none" {
+func (h *cliHostOps) ReclaimHost(ctx context.Context, j *journal.SessionJournal) error {
+	mode := strings.ToLower(strings.TrimSpace(h.reclaimMode))
+	if mode == "" || mode == "none" || len(h.reclaimTargets) == 0 {
 		return nil
 	}
-	return fmt.Errorf("unsupported reclaim mode %q (only \"none\" is enabled in CLI run)", h.reclaimMode)
+	store := journal.NewStore(h.dataRoot)
+	protected := map[uint32]bool{
+		uint32(os.Getpid()): true,
+	}
+	if h.proof.WailsPID > 0 {
+		protected[h.proof.WailsPID] = true
+	}
+
+	runTierB := func(targets []reclaim.TargetApp) error {
+		if len(h.authImages) == 0 {
+			return fmt.Errorf("%w: --authorized-manifest is required for Tier B reclaim", reclaim.ErrUnauthorizedRelaunch)
+		}
+		exec := &reclaim.TierBExecutor{AuthorizedImages: h.authImages}
+		skipped, err := exec.CloseApps(ctx, store, j, targets, protected)
+		h.reclaimSkipped = append(h.reclaimSkipped[:0], skipped...)
+		return err
+	}
+
+	switch mode {
+	case "tier-a":
+		// P0-1: In-process RM sessions die with the Agent and cannot survive
+		// crash recovery without an independent RM Broker holding the session
+		// and per-app WAL entries. Fail closed until an external RM Broker is attached.
+		return errors.New("reclaim mode tier-a requires an independent RM Broker process; use --reclaim-mode=tier-b or auto")
+	case "auto", "tier-b":
+		// P0-1 & P1-1: Without an independent RM Broker, auto routes cleanly to
+		// WAL-backed Tier B (5-state per-app WAL + live identity & SHA-256 checks).
+		return runTierB(h.reclaimTargets)
+	default:
+		return fmt.Errorf("unsupported --reclaim-mode %q (want none|auto|tier-a|tier-b)", h.reclaimMode)
+	}
 }
 
 func (h *cliHostOps) SampleBudget(context.Context) budget.Result {
 	return budget.Evaluate(budget.SampleHost(), h.guestRAMMiB, budget.DefaultPolicy(), time.Now())
 }
 
-func (h *cliHostOps) ApplyBestEffortTuning(_ context.Context, vmPID uint32, _ *journal.SessionJournal) error {
+func (h *cliHostOps) ApplyBestEffortTuning(_ context.Context, vmPID uint32, j *journal.SessionJournal) error {
 	if vmPID > 0 {
 		_ = budget.SetProcessMemoryPriorityNormal(vmPID)
+	}
+	vmRoot := filepath.Join(h.dataRoot, "vms")
+	if h.vmDir != "" {
+		if origHad, err := budget.ReadDirNotContentIndexed(vmRoot, h.vmDir); err == nil {
+			store := journal.NewStore(h.dataRoot)
+			idx := len(j.HostMutations.IndexAttrs)
+			j.HostMutations.IndexAttrs = append(j.HostMutations.IndexAttrs, journal.IndexAttrEntry{
+				Path:          h.vmDir,
+				HadNotIndexed: origHad,
+				Phase:         journal.WALIntentPending,
+			})
+			if store.Save(j) == nil && j.TransitionIndexAttrPhase(idx, journal.WALMutating) == nil && store.Save(j) == nil {
+				if _, aErr := budget.ApplyDirNotContentIndexed(vmRoot, h.vmDir); aErr == nil {
+					_ = j.TransitionIndexAttrPhase(idx, journal.WALCommitted)
+					_ = store.Save(j)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -274,21 +321,26 @@ func (h *cliHostOps) RelaunchWails(context.Context) error {
 
 func cmdRun(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	runtimeKind := fs.String("runtime", "reims-vmm", "runtime adapter (reims-vmm|qemu)")
 	dataRoot := fs.String("data-root", "", "Reims data root directory")
 	handoffProofPath := fs.String("handoff-proof", "", "path to single-use Wails handoff admission proof (required)")
 	handoffAckPipe := fs.String("handoff-ack-pipe", "", "optional shell handoff ACK IPC endpoint")
 	handoffAckTicket := fs.String("handoff-ack-ticket", "", "optional 256-bit handoff ACK ticket")
 	vmName := fs.String("vm-name", "", "VM name")
 	vmDir := fs.String("vm-dir", "", "VM working directory")
-	vmmExe := fs.String("vmm-exe", "", "path to reims-vmm executable")
+	vmmExe := fs.String("vmm-exe", "", "path to reims-vmm or QEMU executable")
 	vmmSHA256 := fs.String("vmm-sha256", "", "optional 64-hex SHA-256 of --vmm-exe (mandatory with --load-state)")
-	configPath := fs.String("config", "", "path to reims-vmm.json")
+	configPath := fs.String("config", "", "path to reims-vmm.json (for reims-vmm runtime)")
+	qmpNetwork := fs.String("qmp-network", "unix", "QMP transport network for qemu runtime (unix|tcp)")
+	qmpAddr := fs.String("qmp-addr", "", "QMP socket/address (for qemu runtime)")
+	qemuArgsJSON := fs.String("qemu-args-json", "", "path to JSON array of QEMU launch arguments (required for --runtime=qemu)")
 	nativeFS := fs.Bool("native-fullscreen", true, "request borderless native fullscreen")
 	exitHotkey := fs.String("exit-hotkey", "Ctrl+Shift+F12", "native exit menu hotkey")
 	prefaultMiB := fs.Int("prefault-limit-mib", 0, "optional prefault limit in MiB")
 	loadState := fs.String("load-state", "", "optional snapshot path to restore")
 	saveState := fs.String("save-state-on-exit", "", "optional snapshot path to save on exit")
-	reclaimMode := fs.String("reclaim-mode", "none", "host reclaim mode (none)")
+	reclaimMode := fs.String("reclaim-mode", "none", "host reclaim mode (none|auto|tier-a|tier-b)")
+	reclaimTargetsPath := fs.String("reclaim-targets", "", "optional JSON file listing user-selected reclaim TargetApps")
 	requireIndep := fs.Bool("require-independent", true, "fail preflight if agent is still inside an outer Windows Job")
 	wailsExe := fs.String("wails-exe", "", "optional trusted Wails executable to relaunch")
 	wailsSHA := fs.String("wails-sha256", "", "expected 64-hex SHA-256 of --wails-exe")
@@ -297,34 +349,15 @@ func cmdRun(args []string, out io.Writer) error {
 		return err
 	}
 	root := strings.TrimSpace(*dataRoot)
-	if root == "" || strings.TrimSpace(*vmmExe) == "" || strings.TrimSpace(*configPath) == "" {
-		return errors.New("--data-root, --vmm-exe, and --config are required")
+	if root == "" || strings.TrimSpace(*vmmExe) == "" {
+		return errors.New("--data-root and --vmm-exe are required")
 	}
 
-	// P0-3: Reject any unauthorized launch lacking a valid single-use Wails handoff proof!
 	proof, err := handoff.ConsumeHandoffProof(*handoffProofPath, root)
 	if err != nil {
 		return err
 	}
 
-	rawCfg, err := os.ReadFile(*configPath)
-	if err != nil {
-		return fmt.Errorf("read VM config %s: %w", *configPath, err)
-	}
-	var vmCfg vmmdriver.VMConfig
-	if err := json.Unmarshal(rawCfg, &vmCfg); err != nil {
-		return fmt.Errorf("parse VM config: %w", err)
-	}
-	if strings.TrimSpace(*vmName) != "" {
-		vmCfg.Name = *vmName
-	}
-	if vmCfg.Name == "" {
-		vmCfg.Name = "native-vm"
-	}
-	dir := strings.TrimSpace(*vmDir)
-	if dir == "" {
-		dir = filepath.Dir(*configPath)
-	}
 	var authImages map[string]string
 	if mp := strings.TrimSpace(*manifestPath); mp != "" {
 		m, err := reclaim.LoadAuthorizedManifest(mp)
@@ -332,6 +365,16 @@ func cmdRun(args []string, out io.Writer) error {
 			return err
 		}
 		authImages = m.Images
+	}
+	var targets []reclaim.TargetApp
+	if tp := strings.TrimSpace(*reclaimTargetsPath); tp != "" {
+		raw, err := os.ReadFile(tp)
+		if err != nil {
+			return fmt.Errorf("read reclaim targets: %w", err)
+		}
+		if err := json.Unmarshal(raw, &targets); err != nil {
+			return fmt.Errorf("parse reclaim targets: %w", err)
+		}
 	}
 
 	job, err := prociso.NewRuntimeJob()
@@ -344,7 +387,6 @@ func cmdRun(args []string, out io.Writer) error {
 	defer cancelRun()
 
 	events := make(chan supervisor.PromptEvent, 32)
-	// P1-3 & P1-6: Always require real overlay with synchronously captured immutable SessionGen!
 	wm, err := overlay.StartWindowManagerWithEvents(func(ev overlay.ActionEvent) {
 		select {
 		case events <- supervisor.PromptEvent{Kind: "action", SessionGen: ev.SessionGen, Action: ev.Action}:
@@ -356,33 +398,119 @@ func cmdRun(args []string, out io.Writer) error {
 	}
 	defer wm.Close()
 
-	adapter := vmmadapter.New(vmmadapter.Config{
-		VMConfig:   vmCfg,
-		VMDir:      dir,
-		VMMPath:    *vmmExe,
-		RuntimeJob: job,
-		NativeOpts: vmmadapter.NativeLaunchOptions{
-			NativeFullscreen:     *nativeFS,
-			ExitHotkey:           *exitHotkey,
-			PrefaultLimitMiB:     *prefaultMiB,
-			LoadStatePath:        *loadState,
-			SaveStateOnExitPath:  *saveState,
-			ExpectedBinarySHA256: *vmmSHA256,
-		},
-		PromptSink: events,
-	})
-	defer adapter.Close()
-
-	guestRAM := uint64(vmCfg.MemoryMiB)
-	if guestRAM == 0 {
-		guestRAM = 1024
+	// Register kernel-level Win32 RegisterHotKey host exit channel alongside engine IPC!
+	hostHKRegistered := false
+	if hk, hkErr := overlay.StartHostExitHotkey(*exitHotkey, func(ch overlay.HotkeyChannel) {
+		select {
+		case events <- supervisor.PromptEvent{
+			Kind:       "hotkey",
+			SessionGen: wm.CardSessionGen(),
+			Hotkey:     *exitHotkey,
+			Channel:    ch,
+		}:
+		default:
+		}
+	}); hkErr == nil {
+		hostHKRegistered = true
+		defer hk.Close()
 	}
+
+	var rtAdapter supervisor.RuntimeAdapter
+	var driverID string
+	var guestRAM uint64 = 1024
+	name := strings.TrimSpace(*vmName)
+	dir := strings.TrimSpace(*vmDir)
+
+	switch strings.ToLower(strings.TrimSpace(*runtimeKind)) {
+	case "qemu":
+		if strings.TrimSpace(*qmpAddr) == "" {
+			return errors.New("--qmp-addr is required for --runtime=qemu")
+		}
+		if strings.TrimSpace(*qemuArgsJSON) == "" {
+			return errors.New("--qemu-args-json is required for --runtime=qemu")
+		}
+		rawQEMUArgs, err := os.ReadFile(*qemuArgsJSON)
+		if err != nil {
+			return fmt.Errorf("read --qemu-args-json: %w", err)
+		}
+		var qemuArgs []string
+		if err := json.Unmarshal(rawQEMUArgs, &qemuArgs); err != nil {
+			return fmt.Errorf("parse --qemu-args-json: %w", err)
+		}
+		if len(qemuArgs) == 0 {
+			return qemuadapter.ErrEmptyQEMUArgs
+		}
+		if name == "" {
+			name = "qemu-native-vm"
+		}
+		driverID = "reims.driver.qemu"
+		qa := qemuadapter.New(qemuadapter.Config{
+			QEMUPath:             *vmmExe,
+			ExpectedBinarySHA256: *vmmSHA256,
+			Args:                 qemuArgs,
+			VMDir:                dir,
+			QMPNetwork:           *qmpNetwork,
+			QMPAddress:           *qmpAddr,
+			RequireFullscreen:    *nativeFS,
+			HasHostHotkeyChannel: hostHKRegistered,
+			RuntimeJob:           job,
+			PromptSink:           events,
+		})
+		defer qa.Close()
+		rtAdapter = qa
+	default:
+		if strings.TrimSpace(*configPath) == "" {
+			return errors.New("--config is required for --runtime=reims-vmm")
+		}
+		rawCfg, err := os.ReadFile(*configPath)
+		if err != nil {
+			return fmt.Errorf("read VM config %s: %w", *configPath, err)
+		}
+		var vmCfg vmmdriver.VMConfig
+		if err := json.Unmarshal(rawCfg, &vmCfg); err != nil {
+			return fmt.Errorf("parse VM config: %w", err)
+		}
+		if name != "" {
+			vmCfg.Name = name
+		}
+		if vmCfg.Name == "" {
+			vmCfg.Name = "native-vm"
+		}
+		name = vmCfg.Name
+		if dir == "" {
+			dir = filepath.Dir(*configPath)
+		}
+		if vmCfg.MemoryMiB > 0 {
+			guestRAM = uint64(vmCfg.MemoryMiB)
+		}
+		driverID = vmmdriver.DriverID
+		va := vmmadapter.New(vmmadapter.Config{
+			VMConfig:             vmCfg,
+			VMDir:                dir,
+			VMMPath:              *vmmExe,
+			RuntimeJob:           job,
+			HasHostHotkeyChannel: hostHKRegistered,
+			NativeOpts: vmmadapter.NativeLaunchOptions{
+				NativeFullscreen:     *nativeFS,
+				ExitHotkey:           *exitHotkey,
+				PrefaultLimitMiB:     *prefaultMiB,
+				LoadStatePath:        *loadState,
+				SaveStateOnExitPath:  *saveState,
+				ExpectedBinarySHA256: *vmmSHA256,
+			},
+			PromptSink: events,
+		})
+		defer va.Close()
+		rtAdapter = va
+	}
+
 	hostOps := &cliHostOps{
 		dataRoot:           root,
 		vmDir:              dir,
 		guestRAMMiB:        guestRAM,
 		proof:              proof,
 		reclaimMode:        *reclaimMode,
+		reclaimTargets:     targets,
 		wailsExe:           *wailsExe,
 		wailsSHA256:        *wailsSHA,
 		authImages:         authImages,
@@ -394,23 +522,23 @@ func cmdRun(args []string, out io.Writer) error {
 	defer hostOps.closeIPC()
 
 	sup := supervisor.New(supervisor.Config{
-		VMName:           vmCfg.Name,
-		DriverID:         vmmdriver.DriverID,
+		VMName:           name,
+		DriverID:         driverID,
 		ShellWasExplorer: prociso.HasExplorerShell(),
 		Store:            journal.NewStore(root),
-		Runtime:          adapter,
+		Runtime:          rtAdapter,
 		Host:             hostOps,
 		Overlay:          wm,
 		Events:           events,
 	})
 	runErr := sup.Run(runCtx)
 	_ = writeJSON(out, map[string]any{
-		"vm_name":     vmCfg.Name,
-		"final_state": sup.State(),
-		"history":     sup.History(),
-		"probed_caps": adapter.LastProbedCaps(),
-		"hello_caps":  adapter.LastHelloCapabilities(),
-		"ok":          runErr == nil,
+		"vm_name":            name,
+		"runtime":            *runtimeKind,
+		"host_hotkey_active": hostHKRegistered,
+		"final_state":        sup.State(),
+		"history":            sup.History(),
+		"ok":                 runErr == nil,
 	})
 	return runErr
 }

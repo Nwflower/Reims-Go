@@ -15,10 +15,22 @@ import (
 )
 
 var (
-	kernel32DLL              = windows.NewLazySystemDLL("kernel32.dll")
-	procGetTickCount64       = kernel32DLL.NewProc("GetTickCount64")
-	procProcessIdToSessionId = kernel32DLL.NewProc("ProcessIdToSessionId")
+	kernel32DLL                  = windows.NewLazySystemDLL("kernel32.dll")
+	ntdllJournal                 = windows.NewLazySystemDLL("ntdll.dll")
+	procGetTickCount64           = kernel32DLL.NewProc("GetTickCount64")
+	procProcessIdToSessionId     = kernel32DLL.NewProc("ProcessIdToSessionId")
+	procNtQuerySystemInformation = ntdllJournal.NewProc("NtQuerySystemInformation")
 )
+
+type systemTimeOfDayInfo struct {
+	BootTime      int64
+	CurrentTime   int64
+	TimeZoneBias  int64
+	TimeZoneID    uint32
+	Reserved      uint32
+	BootTimeBias  uint64
+	SleepTimeBias uint64
+}
 
 type tokenStatistics struct {
 	TokenID            windows.LUID
@@ -113,9 +125,24 @@ func CurrentLogonLUID() string {
 // BootGeneration returns the approximate Unix boot timestamp in seconds derived
 // from GetTickCount64 so cross-reboot stale journals are distinguishable.
 func BootGeneration() int64 {
+	const (
+		systemTimeOfDayInformation = 3
+		fileTimeUnixEpochDiff100ns = 116444736000000000
+		ticksPerSecond             = 10000000
+	)
+	var info systemTimeOfDayInfo
+	var retLen uint32
+	status, _, _ := procNtQuerySystemInformation.Call(
+		uintptr(systemTimeOfDayInformation),
+		uintptr(unsafe.Pointer(&info)),
+		unsafe.Sizeof(info),
+		uintptr(unsafe.Pointer(&retLen)),
+	)
+	if status == 0 && info.BootTime > fileTimeUnixEpochDiff100ns {
+		return (info.BootTime - fileTimeUnixEpochDiff100ns) / ticksPerSecond
+	}
 	r, _, _ := procGetTickCount64.Call()
-	uptimeSec := int64(uint64(r) / 1000)
-	return time.Now().Unix() - uptimeSec
+	return (time.Now().UnixMilli() - int64(uint64(r)) + 500) / 1000
 }
 
 // NormalizedImagePath returns a cleaned, lowercase full executable path for pid

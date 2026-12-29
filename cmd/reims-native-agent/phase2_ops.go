@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/cleanlogin"
+	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/reimsos"
 )
 
@@ -19,6 +20,33 @@ func cmdFSEProbe(args []string, out io.Writer) error {
 		return err
 	}
 	return writeJSON(out, cleanlogin.ProbeWin11FSE())
+}
+
+func cmdConsumeOneShot(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("consume-oneshot", flag.ContinueOnError)
+	dataRoot := fs.String("data-root", "", "Reims data root directory")
+	tokenID := fs.String("token", "", "one-shot token ID to atomically consume")
+	entryName := fs.String("entry-name", cleanlogin.DefaultEntryName, "HKCU RunOnce entry name to delete immediately")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*dataRoot) == "" || strings.TrimSpace(*tokenID) == "" {
+		return errors.New("--data-root and --token are required for consume-oneshot")
+	}
+	orch := &cleanlogin.EnrollmentOrchestrator{
+		Store:      journal.NewStore(*dataRoot),
+		TokenStore: &cleanlogin.OneShotStore{DataRoot: *dataRoot},
+		Backend:    defaultEnrollmentBackend(),
+	}
+	rec, err := orch.ConsumeOnRelogon(*entryName, *tokenID)
+	if err != nil {
+		return err
+	}
+	return writeJSON(out, map[string]any{
+		"consumed":        true,
+		"token_id":        rec.TokenID,
+		"boot_generation": rec.BootGeneration,
+	})
 }
 
 // reimsOSPreflightSnapshot is the explicit read-only host snapshot JSON

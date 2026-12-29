@@ -161,6 +161,7 @@ type HostMutations struct {
 	ShellWasExplorer bool             `json:"shell_was_explorer"`
 	IndexAttrs       []IndexAttrEntry `json:"index_attrs,omitempty"`
 	OneShotTokenID   string           `json:"one_shot_token_id"`
+	OneShotEntryName string           `json:"one_shot_entry_name,omitempty"`
 	OneShotPhase     WALPhase         `json:"one_shot_phase"`
 }
 

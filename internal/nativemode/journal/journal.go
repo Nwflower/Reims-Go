@@ -185,7 +185,8 @@ type SessionJournal struct {
 }
 
 // NewSessionJournal constructs a schema v2 journal populated with current OS
-// session identity fields.
+// session identity fields. Long-lived Agent supervisors MUST call
+// SetCurrentAgentIdentity before persisting StateJournalLocked.
 func NewSessionJournal(sessionID string) SessionJournal {
 	if strings.TrimSpace(sessionID) == "" {
 		sessionID = GenerateSessionID()
@@ -203,6 +204,25 @@ func NewSessionJournal(sessionID string) SessionJournal {
 			OneShotPhase: WALRestored,
 		},
 	}
+}
+
+// SetCurrentAgentIdentity stamps the current OS process PID and kernel creation
+// timestamp into j.Agent so Watchdog and independent recovery can reliably
+// verify liveness or terminate a hung Agent without PID reuse.
+func (j *SessionJournal) SetCurrentAgentIdentity() error {
+	if j == nil {
+		return errors.New("session journal is nil")
+	}
+	pid := uint32(os.Getpid())
+	ct, ok := ProcessCreateTime100ns(pid)
+	if !ok || ct <= 0 {
+		return fmt.Errorf("failed to query current agent process create time for pid=%d", pid)
+	}
+	j.Agent = ProcessIdentity{
+		PID:             pid,
+		CreateTime100ns: ct,
+	}
+	return nil
 }
 
 // GenerateSessionID returns a unique native-mode session identifier.
@@ -306,12 +326,12 @@ func (j *SessionJournal) NeedsRecovery() bool {
 	return j.State != StateCompleted && j.State != StateFailed
 }
 
-// VerifyRecoveryPreconditions enforces native-mode-windows-v1.md §4.4 before
-// an independent recovery owner mutates host state: fail-closed user/session
-// ownership verification, Agent confirmed dead, and VMM confirmed dead.
-func (j *SessionJournal) VerifyRecoveryPreconditions() error {
+// VerifyOwner verifies that j belongs to the current OS user SID and (on
+// Windows) the current non-zero Terminal Services session ID. Fails closed on
+// empty SID or zero TS session ID on either side.
+func (j *SessionJournal) VerifyOwner() error {
 	if j == nil {
-		return nil
+		return errors.New("session journal is nil")
 	}
 	curSID := CurrentUserSID()
 	if strings.TrimSpace(j.UserSID) == "" || strings.TrimSpace(curSID) == "" || j.UserSID != curSID {
@@ -322,6 +342,19 @@ func (j *SessionJournal) VerifyRecoveryPreconditions() error {
 		if j.TSSessionID == 0 || curTS == 0 || j.TSSessionID != curTS {
 			return fmt.Errorf("%w: journal TS session %d != current %d", ErrJournalOwnerMismatch, j.TSSessionID, curTS)
 		}
+	}
+	return nil
+}
+
+// VerifyRecoveryPreconditions enforces native-mode-windows-v1.md §4.4 before
+// an independent recovery owner mutates host state: fail-closed user/session
+// ownership verification, Agent confirmed dead, and VMM confirmed dead.
+func (j *SessionJournal) VerifyRecoveryPreconditions() error {
+	if j == nil {
+		return nil
+	}
+	if err := j.VerifyOwner(); err != nil {
+		return err
 	}
 	if j.Agent.PID > 0 {
 		if j.Agent.CreateTime100ns <= 0 {

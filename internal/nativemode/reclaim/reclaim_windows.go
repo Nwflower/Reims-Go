@@ -15,23 +15,23 @@ import (
 )
 
 const (
-	cchRMMaxAppName        = 255
-	cchRMMaxSvcName        = 63
-	cchRMSessionKey        = 32
-	rmShutdownOnlyReg      = 0x00000010
-	winErrMoreData  uint32 = 234
-	wmClose         uintptr = 0x0010
-	fileAttrReparse        = 0x00000400
+	cchRMMaxAppName           = 255
+	cchRMMaxSvcName           = 63
+	cchRMSessionKey           = 32
+	rmShutdownOnlyReg         = 0x00000010
+	winErrMoreData    uint32  = 234
+	wmClose           uintptr = 0x0010
+	fileAttrReparse           = 0x00000400
 )
 
 var (
-	rstrtmgrDLL               = syscall.NewLazyDLL("rstrtmgr.dll")
-	procRmStartSession        = rstrtmgrDLL.NewProc("RmStartSession")
-	procRmRegisterResources   = rstrtmgrDLL.NewProc("RmRegisterResources")
-	procRmGetList             = rstrtmgrDLL.NewProc("RmGetList")
-	procRmShutdown            = rstrtmgrDLL.NewProc("RmShutdown")
-	procRmRestart             = rstrtmgrDLL.NewProc("RmRestart")
-	procRmEndSession          = rstrtmgrDLL.NewProc("RmEndSession")
+	rstrtmgrDLL             = syscall.NewLazyDLL("rstrtmgr.dll")
+	procRmStartSession      = rstrtmgrDLL.NewProc("RmStartSession")
+	procRmRegisterResources = rstrtmgrDLL.NewProc("RmRegisterResources")
+	procRmGetList           = rstrtmgrDLL.NewProc("RmGetList")
+	procRmShutdown          = rstrtmgrDLL.NewProc("RmShutdown")
+	procRmRestart           = rstrtmgrDLL.NewProc("RmRestart")
+	procRmEndSession        = rstrtmgrDLL.NewProc("RmEndSession")
 
 	user32ReclaimDLL          = syscall.NewLazyDLL("user32.dll")
 	procEnumWindowsReclaim    = user32ReclaimDLL.NewProc("EnumWindows")

@@ -11,10 +11,10 @@ import (
 )
 
 const (
-	processMemoryPriorityClass      = 0
-	memoryPriorityNormal     uint32 = 5
-	fileAttrNotContentIndexed       = 0x00002000
-	fileAttrReparsePoint            = 0x00000400
+	processMemoryPriorityClass        = 0
+	memoryPriorityNormal       uint32 = 5
+	fileAttrNotContentIndexed         = 0x00002000
+	fileAttrReparsePoint              = 0x00000400
 )
 
 var procSetProcessInformation = kernel32MemDLL.NewProc("SetProcessInformation")

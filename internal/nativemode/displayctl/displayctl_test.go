@@ -21,15 +21,17 @@ type stubDriver struct {
 	showCalls  int
 }
 
-func (s *stubDriver) ID() string                                          { return s.id }
-func (s *stubDriver) DisplayName() plugin.LocalizedText                   { return plugin.LocalizedText{EnUS: s.id} }
-func (s *stubDriver) RuntimeKind() string                                 { return "reims-vmm" }
-func (s *stubDriver) RuntimeAPIRange() string                             { return "^1.0.0" }
-func (s *stubDriver) Capabilities() []string                              { return s.caps }
-func (s *stubDriver) CreateSchema() *plugin.SettingsSchema                { return nil }
-func (s *stubDriver) SettingsSchema() *plugin.SettingsSchema              { return nil }
-func (s *stubDriver) List(context.Context) ([]driver.VMInfo, error)       { return nil, nil }
-func (s *stubDriver) Show(context.Context, string) (driver.VMInfo, error) { return driver.VMInfo{}, nil }
+func (s *stubDriver) ID() string                                    { return s.id }
+func (s *stubDriver) DisplayName() plugin.LocalizedText             { return plugin.LocalizedText{EnUS: s.id} }
+func (s *stubDriver) RuntimeKind() string                           { return "reims-vmm" }
+func (s *stubDriver) RuntimeAPIRange() string                       { return "^1.0.0" }
+func (s *stubDriver) Capabilities() []string                        { return s.caps }
+func (s *stubDriver) CreateSchema() *plugin.SettingsSchema          { return nil }
+func (s *stubDriver) SettingsSchema() *plugin.SettingsSchema        { return nil }
+func (s *stubDriver) List(context.Context) ([]driver.VMInfo, error) { return nil, nil }
+func (s *stubDriver) Show(context.Context, string) (driver.VMInfo, error) {
+	return driver.VMInfo{}, nil
+}
 func (s *stubDriver) ValidateCreate(context.Context, driver.CreateRequest) []driver.ValidationIssue {
 	return nil
 }

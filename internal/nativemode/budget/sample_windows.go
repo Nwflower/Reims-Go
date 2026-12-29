@@ -13,10 +13,10 @@ import (
 const mibBytes = 1024 * 1024
 
 var (
-	psapiDLL                   = syscall.NewLazyDLL("psapi.dll")
-	procGetPerformanceInfo     = psapiDLL.NewProc("GetPerformanceInfo")
-	kernel32MemDLL             = syscall.NewLazyDLL("kernel32.dll")
-	procGlobalMemoryStatusEx   = kernel32MemDLL.NewProc("GlobalMemoryStatusEx")
+	psapiDLL                 = syscall.NewLazyDLL("psapi.dll")
+	procGetPerformanceInfo   = psapiDLL.NewProc("GetPerformanceInfo")
+	kernel32MemDLL           = syscall.NewLazyDLL("kernel32.dll")
+	procGlobalMemoryStatusEx = kernel32MemDLL.NewProc("GlobalMemoryStatusEx")
 )
 
 type performanceInformation struct {

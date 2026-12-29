@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/budget"
@@ -197,5 +198,69 @@ func TestProbeBudgetOverflowAndCgroupFreezeBinding(t *testing.T) {
 	out.Reset()
 	if err := run([]string{"cgroup-check", "--self-scope", self, "--target-scope", "/" + scopeRel, "--cgroup-root", cgRoot, "--freeze"}, &out); err != nil {
 		t.Fatalf("verified cgroup-check --freeze: %v", err)
+	}
+}
+
+func TestWatchdogTakeoverCLIEnforcesCanonicalWALAndOneShot(t *testing.T) {
+	dataRoot := t.TempDir()
+	store := journal.NewStore(dataRoot)
+
+	// 1. Unrevoked OneShotTokenID MUST cause watchdog-takeover to fail (never report takeover_completed).
+	j := journal.NewSessionJournal("nm-wd-oneshot")
+	j.State = journal.StateActiveGuest
+	j.HostMutations.OneShotTokenID = "tok-still-active"
+	j.HostMutations.OneShotPhase = journal.WALCommitted
+	if err := store.Save(&j); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"watchdog-takeover", "--data-root", dataRoot}, &out); err == nil {
+		t.Fatal("watchdog-takeover must fail when OneShotTokenID cannot be revoked")
+	}
+
+	// 2. Mismatched SID journal MUST be rejected BEFORE takeover/termination!
+	jOther := journal.NewSessionJournal("nm-wd-other-sid")
+	jOther.State = journal.StateActiveGuest
+	jOther.UserSID = "S-1-5-21-0-0-0-99999"
+	if err := store.Save(&jOther); err != nil {
+		t.Fatalf("Save other sid: %v", err)
+	}
+	if err := run([]string{"watchdog-takeover", "--data-root", dataRoot}, &out); !errors.Is(err, journal.ErrJournalOwnerMismatch) {
+		t.Fatalf("watchdog-takeover(other SID) = %v, want ErrJournalOwnerMismatch", err)
+	}
+
+	// 2b. On Windows, missing/zero TS Session ID MUST also be rejected BEFORE any soft-exit/kill!
+	if runtime.GOOS == "windows" {
+		jZeroTS := journal.NewSessionJournal("nm-wd-zero-ts")
+		jZeroTS.State = journal.StateActiveGuest
+		jZeroTS.TSSessionID = 0
+		if err := store.Save(&jZeroTS); err != nil {
+			t.Fatalf("Save zero TS session: %v", err)
+		}
+		if err := run([]string{"watchdog-takeover", "--data-root", dataRoot}, &out); !errors.Is(err, journal.ErrJournalOwnerMismatch) {
+			t.Fatalf("watchdog-takeover(zero TSSessionID) = %v, want ErrJournalOwnerMismatch", err)
+		}
+	}
+
+	// 3. Clean VM dir index attr recovery via watchdog-takeover transitions WAL cleanly to completed.
+	vmDir := filepath.Join(dataRoot, "vms", "vm-wd")
+	if err := os.MkdirAll(vmDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	j.HostMutations.OneShotTokenID = ""
+	j.HostMutations.OneShotPhase = journal.WALRestored
+	j.HostMutations.IndexAttrs = []journal.IndexAttrEntry{
+		{Path: vmDir, HadNotIndexed: false, Phase: journal.WALCommitted},
+	}
+	if err := store.Save(&j); err != nil {
+		t.Fatalf("Save clean wd journal: %v", err)
+	}
+	out.Reset()
+	if err := run([]string{"watchdog-takeover", "--data-root", dataRoot}, &out); err != nil {
+		t.Fatalf("watchdog-takeover clean: %v", err)
+	}
+	reloaded, _, err := store.Load()
+	if err != nil || reloaded.State != journal.StateCompleted || reloaded.HostMutations.IndexAttrs[0].Phase != journal.WALRestored {
+		t.Fatalf("post watchdog-takeover journal = %+v, err=%v", reloaded, err)
 	}
 }

@@ -31,12 +31,12 @@ const (
 // VRAMSample captures an optional VK_EXT_memory_budget reading reported by the
 // rendering process for a specific GPU and heap class.
 type VRAMSample struct {
-	Available   bool      `json:"available"`
-	GPUName     string    `json:"gpu_name,omitempty"`
-	IsUMA       bool      `json:"is_uma"`
-	BudgetMiB   uint64    `json:"budget_mib"`
-	UsageMiB    uint64    `json:"usage_mib"`
-	SampledAt   time.Time `json:"sampled_at"`
+	Available bool      `json:"available"`
+	GPUName   string    `json:"gpu_name,omitempty"`
+	IsUMA     bool      `json:"is_uma"`
+	BudgetMiB uint64    `json:"budget_mib"`
+	UsageMiB  uint64    `json:"usage_mib"`
+	SampledAt time.Time `json:"sampled_at"`
 }
 
 // Sample holds raw host physical/commit headroom in MiB before applying

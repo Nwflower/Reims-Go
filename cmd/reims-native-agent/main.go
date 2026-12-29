@@ -28,7 +28,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: reims-native-agent <probe-budget|preflight|recover|rm-probe|cgroup-check|tune-apply|tune-restore>")
+		return errors.New("usage: reims-native-agent <probe-budget|preflight|recover|rm-probe|cgroup-check|tune-apply|tune-restore|watchdog-takeover|ipc-probe|overlay-check>")
 	}
 	switch args[0] {
 	case "probe-budget":
@@ -45,6 +45,12 @@ func run(args []string, out io.Writer) error {
 		return cmdTuneApply(args[1:], out)
 	case "tune-restore":
 		return cmdTuneRestore(args[1:], out)
+	case "watchdog-takeover":
+		return cmdWatchdogTakeover(args[1:], out)
+	case "ipc-probe":
+		return cmdIPCProbe(args[1:], out)
+	case "overlay-check":
+		return cmdOverlayCheck(args[1:], out)
 	default:
 		return fmt.Errorf("unknown subcommand %q", args[0])
 	}
@@ -147,6 +153,38 @@ func cmdRecover(args []string, out io.Writer) error {
 		return fmt.Errorf("persist recovery ownership: %w", err)
 	}
 
+	var authImages map[string]string
+	if mp := strings.TrimSpace(*manifestPath); mp != "" {
+		m, err := reclaim.LoadAuthorizedManifest(mp)
+		if err != nil {
+			return fmt.Errorf("load authorized manifest: %w", err)
+		}
+		authImages = m.Images
+	}
+	if err := recoverJournalItems(store, j, root, *owner, authImages); err != nil {
+		return err
+	}
+
+	if !j.HasPendingItems() {
+		j.State = journal.StateCompleted
+		if err := store.Save(j); err != nil {
+			return fmt.Errorf("persist completed journal: %w", err)
+		}
+	} else {
+		return errors.New("recovery left pending WAL items")
+	}
+	return writeJSON(out, map[string]any{
+		"recovered":           true,
+		"session_id":          j.SessionID,
+		"recovery_owner":      j.RecoveryOwner,
+		"recovery_started_at": j.RecoveryStartedAt,
+	})
+}
+
+// recoverJournalItems is the single canonical WAL recovery engine shared by
+// both `recover` and `watchdog-takeover` (P0-5: identical OneShot handling,
+// phase-validated index attribute restore, and SHA-256 authorized Tier B apps).
+func recoverJournalItems(store *journal.Store, j *journal.SessionJournal, dataRoot, owner string, authImages map[string]string) error {
 	var errs []error
 	// 1. Idempotently revoke any pending one-shot login token (including non-empty
 	// token IDs with empty phase).
@@ -167,7 +205,7 @@ func cmdRecover(args []string, out io.Writer) error {
 	// 2. Idempotently restore VM directory indexing attributes scoped under <dataRoot>/vms.
 	// Validate WAL phase and persist restore_pending BEFORE mutating directory attributes,
 	// iterating in reverse so any duplicate entries restore the earliest recorded value last.
-	vmRoot := filepath.Join(root, "vms")
+	vmRoot := filepath.Join(dataRoot, "vms")
 	for i := len(j.HostMutations.IndexAttrs) - 1; i >= 0; i-- {
 		attr := &j.HostMutations.IndexAttrs[i]
 		if attr.Phase == journal.WALRestored {
@@ -211,34 +249,11 @@ func cmdRecover(args []string, out io.Writer) error {
 
 	// 3. Idempotently restore Tier B closed desktop apps using only the
 	// independent trusted relaunch manifest.
-	var authImages map[string]string
-	if mp := strings.TrimSpace(*manifestPath); mp != "" {
-		m, err := reclaim.LoadAuthorizedManifest(mp)
-		if err != nil {
-			return fmt.Errorf("load authorized manifest: %w", err)
-		}
-		authImages = m.Images
-	}
 	exec := &reclaim.TierBExecutor{AuthorizedImages: authImages}
-	if err := exec.RecoverApps(store, j, *owner); err != nil {
+	if err := exec.RecoverApps(store, j, owner); err != nil {
 		errs = append(errs, err)
 	}
-
-	if len(errs) == 0 && !j.HasPendingItems() {
-		j.State = journal.StateCompleted
-		if err := store.Save(j); err != nil {
-			return fmt.Errorf("persist completed journal: %w", err)
-		}
-	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-	return writeJSON(out, map[string]any{
-		"recovered":           true,
-		"session_id":          j.SessionID,
-		"recovery_owner":      j.RecoveryOwner,
-		"recovery_started_at": j.RecoveryStartedAt,
-	})
+	return errors.Join(errs...)
 }
 
 func cmdRMProbe(args []string, out io.Writer) error {

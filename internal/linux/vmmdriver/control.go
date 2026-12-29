@@ -2,13 +2,13 @@ package vmmdriver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os/exec"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -155,10 +155,10 @@ type rpcRequest struct {
 }
 
 type rpcEnvelope struct {
-	ID       uint64          `json:"id,omitempty"`
-	Protocol int             `json:"protocol,omitempty"`
-	PID      int             `json:"pid,omitempty"`
-	Forwards []PortForward   `json:"forwards,omitempty"`
+	ID       uint64        `json:"id,omitempty"`
+	Protocol int           `json:"protocol,omitempty"`
+	PID      int           `json:"pid,omitempty"`
+	Forwards []PortForward `json:"forwards,omitempty"`
 	ControlEvent
 	OK     *bool           `json:"ok,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
@@ -300,12 +300,13 @@ func (c *ControlClient) readStdout() {
 	sc.Buffer(make([]byte, 0, 64*1024), maxControlLineBytes)
 	readySent := false
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
 			continue
 		}
+		// Unmarshal copies RawMessage fields before Scan reuses line.
 		var env rpcEnvelope
-		if err := json.Unmarshal([]byte(line), &env); err != nil {
+		if err := json.Unmarshal(line, &env); err != nil {
 			continue
 		}
 		if env.Event != "" && env.ID == 0 {
@@ -420,9 +421,11 @@ func (c *ControlClient) monitorExit() {
 	}
 	// Wait briefly for stderr draining to finish so onExit closes vmm.log cleanly
 	// BEFORE doneCh is closed (prevents Windows sharing violation on os.RemoveAll).
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
 	select {
 	case <-c.stderrDone:
-	case <-time.After(2 * time.Second):
+	case <-timer.C:
 	}
 	if c.onExit != nil {
 		c.onExit(st)

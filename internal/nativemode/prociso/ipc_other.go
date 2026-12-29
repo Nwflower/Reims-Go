@@ -9,11 +9,38 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 )
+
+const maxUnixIPCConns = 16
+
+type unixServerConn struct {
+	net.Conn
+	slots   chan struct{}
+	once    sync.Once
+	replied bool
+}
+
+func (c *unixServerConn) Close() error {
+	var err error
+	c.once.Do(func() { err = c.Conn.Close(); <-c.slots })
+	return err
+}
+
+// serveIPCConnection writes its first reply only after parsing auth (or
+// immediately before returning on error). Preserve persistent RPC sessions.
+func (c *unixServerConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if err == nil && !c.replied {
+		c.replied = true
+		err = c.SetReadDeadline(time.Time{})
+	}
+	return n, err
+}
 
 // LocalIPCServer listens on a mode-0600 owner-only AF_UNIX socket on Unix hosts.
 type LocalIPCServer struct {
@@ -27,6 +54,9 @@ type LocalIPCServer struct {
 
 // NewLocalIPCServer creates an owner-private Unix domain socket IPC server.
 func NewLocalIPCServer(endpointName string, tickets *journal.TicketStore, handler IPCHandler) (*LocalIPCServer, error) {
+	return newUnixIPCServer(endpointName, tickets, handler, 5*time.Second)
+}
+func newUnixIPCServer(endpointName string, tickets *journal.TicketStore, handler IPCHandler, authTimeout time.Duration) (*LocalIPCServer, error) {
 	sockPath := endpointName
 	if !filepath.IsAbs(sockPath) {
 		sockPath = filepath.Join(os.TempDir(), fmt.Sprintf("reims-nm-%d", os.Getuid()), endpointName+".sock")
@@ -73,14 +103,15 @@ func NewLocalIPCServer(endpointName string, tickets *journal.TicketStore, handle
 		tracker:  newConnTracker(),
 	}
 	srv.tracker.wg.Add(1)
-	go srv.acceptLoop()
+	go srv.acceptLoop(authTimeout)
 	return srv, nil
 }
 
 // Endpoint returns the Unix socket path.
 func (s *LocalIPCServer) Endpoint() string { return s.sockPath }
 
-func (s *LocalIPCServer) acceptLoop() {
+func (s *LocalIPCServer) acceptLoop(authTimeout time.Duration) {
+	slots := make(chan struct{}, maxUnixIPCConns)
 	defer s.tracker.wg.Done()
 	for {
 		conn, err := s.ln.Accept()
@@ -92,7 +123,18 @@ func (s *LocalIPCServer) acceptLoop() {
 			_ = conn.Close()
 			continue
 		}
-		if !s.tracker.serve(conn, peer, s.userSID, s.tickets, s.handler) {
+		select {
+		case slots <- struct{}{}:
+		default:
+			_ = conn.Close()
+			continue
+		}
+		client := &unixServerConn{Conn: conn, slots: slots}
+		if err := client.SetReadDeadline(time.Now().Add(authTimeout)); err != nil {
+			_ = client.Close()
+			continue
+		}
+		if !s.tracker.serve(client, peer, s.userSID, s.tickets, s.handler) {
 			return
 		}
 	}

@@ -38,15 +38,15 @@ var (
 func waitOverlapped(h windows.Handle, ov *windows.Overlapped, stopEv windows.Handle) (uint32, error) {
 	handles := []windows.Handle{ov.HEvent, stopEv}
 	ev, err := windows.WaitForMultipleObjects(handles, false, windows.INFINITE)
-	if err != nil {
-		return 0, err
-	}
-	if ev == windows.WAIT_OBJECT_0+1 {
+	if err != nil || ev == windows.WAIT_OBJECT_0+1 {
 		// Stop event signaled: cancel this exact overlapped op and wait for it
 		// to settle on the owning goroutine before closing h (zero handle race!).
 		_ = windows.CancelIoEx(h, ov)
 		var n uint32
 		_ = windows.GetOverlappedResult(h, ov, &n, true)
+		if err != nil {
+			return 0, err
+		}
 		return 0, windows.ERROR_OPERATION_ABORTED
 	}
 	var n uint32
@@ -275,9 +275,31 @@ func NewLocalIPCServer(endpointName string, tickets *journal.TicketStore, handle
 // Endpoint returns the Windows named pipe path.
 func (s *LocalIPCServer) Endpoint() string { return s.pipeName }
 
+// waitPipeRetry returns the next retry step, or -1 on shutdown.
+func (s *LocalIPCServer) waitPipeRetry(step int, released <-chan struct{}) int {
+	delays := [...]time.Duration{15, 30, 60, 120, 250, 500}
+	timer := time.NewTimer(delays[step] * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-s.stopCh:
+		return -1
+	case <-released:
+		return 0
+	case <-timer.C:
+		return min(step+1, len(delays)-1)
+	}
+}
+
 func (s *LocalIPCServer) acceptLoop(first windows.Handle) {
 	defer s.tracker.wg.Done()
-	releaseSlot := func() { <-s.slotCh }
+	released := make(chan struct{}, 1)
+	releaseSlot := func() {
+		<-s.slotCh
+		select {
+		case released <- struct{}{}:
+		default:
+		}
+	}
 	connectEv, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		_ = windows.CloseHandle(first)
@@ -287,6 +309,7 @@ func (s *LocalIPCServer) acceptLoop(first windows.Handle) {
 	defer windows.CloseHandle(connectEv)
 
 	h := first
+	step := 0
 	for {
 		if s.tracker.isClosed() {
 			_ = windows.CloseHandle(h)
@@ -308,20 +331,25 @@ func (s *LocalIPCServer) acceptLoop(first windows.Handle) {
 		if !connected || s.tracker.isClosed() {
 			_ = windows.CloseHandle(h)
 			releaseSlot()
-			return
-		}
-
-		conn, err := newPipeConn(h, true, releaseSlot)
-		if err != nil {
-			_ = windows.CloseHandle(h)
-			releaseSlot()
-			return
-		}
-		peer, err := pipeClientPeer(h)
-		if err != nil {
-			_ = conn.Close()
-		} else if !s.tracker.serve(conn, peer, s.userSID, s.tickets, s.handler) {
-			return
+			// Our own slot release must not bypass the connect backoff.
+			step = s.waitPipeRetry(step, nil)
+			if step < 0 {
+				return
+			}
+		} else {
+			step = 0
+			conn, err := newPipeConn(h, true, releaseSlot)
+			if err != nil {
+				_ = windows.CloseHandle(h)
+				releaseSlot()
+				return
+			}
+			peer, err := pipeClientPeer(h)
+			if err != nil {
+				_ = conn.Close()
+			} else if !s.tracker.serve(conn, peer, s.userSID, s.tickets, s.handler) {
+				return
+			}
 		}
 
 		// Wait cancelably for a free pipe instance slot so saturating
@@ -330,6 +358,10 @@ func (s *LocalIPCServer) acceptLoop(first windows.Handle) {
 		case s.slotCh <- struct{}{}:
 		case <-s.stopCh:
 			return
+		}
+		select {
+		case <-released:
+		default:
 		}
 		var next windows.Handle
 		for {
@@ -342,13 +374,10 @@ func (s *LocalIPCServer) acceptLoop(first windows.Handle) {
 			if cErr == nil {
 				break
 			}
-			timer := time.NewTimer(15 * time.Millisecond)
-			select {
-			case <-s.stopCh:
-				timer.Stop()
+			step = s.waitPipeRetry(step, released)
+			if step < 0 {
 				releaseSlot()
 				return
-			case <-timer.C:
 			}
 		}
 		h = next

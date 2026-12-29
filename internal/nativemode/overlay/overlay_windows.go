@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -148,6 +149,7 @@ type WindowManager struct {
 	paintedOK     bool
 	paintCount    atomic.Uint64
 	dw            swDWriteRenderer
+	brushes       map[uintptr]uintptr // GDI fallback, UI thread only
 	closed        bool
 	onActionEvent func(ActionEvent)
 	ready         chan error
@@ -293,15 +295,19 @@ func (wm *WindowManager) UpdateSync(state CardState) error {
 		wm.mu.Unlock()
 		return fmt.Errorf("overlay window manager is closed")
 	}
-	wm.pending = append(wm.pending, updateReq{state: state, ack: ack})
 	hwnd := wm.cardHWND
-	wm.mu.Unlock()
 	if hwnd == 0 {
+		wm.mu.Unlock()
 		return fmt.Errorf("overlay window handle is not ready")
 	}
+	// Publish the update only if PostMessage succeeds. The UI thread takes
+	// the same lock before draining pending requests.
 	if ok, _, err := procPostMessageWOvl.Call(hwnd, wmOverlayUpdate, 0, 0); ok == 0 {
+		wm.mu.Unlock()
 		return fmt.Errorf("PostMessageW(wmOverlayUpdate): %w", err)
 	}
+	wm.pending = append(wm.pending, updateReq{state: state, ack: ack})
+	wm.mu.Unlock()
 	select {
 	case err := <-ack:
 		return err
@@ -310,24 +316,54 @@ func (wm *WindowManager) UpdateSync(state CardState) error {
 	}
 }
 
-// Close destroys all overlay windows on their owning UI thread and waits for exit.
+// Close requests destruction on the owning thread. A stalled UI must not
+// block shutdown indefinitely, including concurrent calls to Close.
 func (wm *WindowManager) Close() {
+	deadline := time.Now().Add(2 * time.Second)
 	if wm == nil {
 		return
 	}
 	wm.mu.Lock()
-	if wm.closed {
-		wm.mu.Unlock()
-		<-wm.done
-		return
-	}
+	first, hwnd := !wm.closed, wm.cardHWND
 	wm.closed = true
-	hwnd := wm.cardHWND
 	wm.mu.Unlock()
-	if hwnd != 0 {
-		_, _, _ = procPostMessageWOvl.Call(hwnd, wmOverlayClose, 0, 0)
+	if first && hwnd != 0 {
+		postClose(wm.done, deadline, func() bool {
+			wm.mu.Lock()
+			defer wm.mu.Unlock()
+			if wm.cardHWND != hwnd {
+				return true
+			}
+			ok, _, _ := procPostMessageWOvl.Call(hwnd, wmOverlayClose, 0, 0)
+			return ok != 0
+		})
 	}
-	<-wm.done
+	timeout := time.NewTimer(max(0, time.Until(deadline)))
+	defer timeout.Stop()
+	select {
+	case <-wm.done:
+	case <-timeout.C:
+	}
+}
+
+func postClose(done <-chan struct{}, deadline time.Time, post func() bool) {
+	for attempt := 0; attempt < 6 && time.Now().Before(deadline); attempt++ {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		if post() || attempt == 5 {
+			return
+		}
+		timer := time.NewTimer(min(time.Millisecond<<attempt, max(0, time.Until(deadline))))
+		select {
+		case <-done:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
 }
 
 func (wm *WindowManager) uiLoop() {
@@ -388,6 +424,7 @@ func (wm *WindowManager) uiLoop() {
 	wm.ready <- nil
 
 	defer func() {
+		wm.releaseBrushes()
 		wm.dw.releaseAll()
 		ovlMapMu.Lock()
 		delete(ovlByHWND, hwnd)
@@ -402,6 +439,15 @@ func (wm *WindowManager) uiLoop() {
 		r, _, _ := procGetMessageWOvl.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
 		if int32(r) <= 0 {
 			break
+		}
+		// A full queue can reject every close post. Observe the request as
+		// soon as the UI thread drains even one queued message.
+		wm.mu.Lock()
+		closing := wm.closed && wm.cardHWND != 0
+		wm.mu.Unlock()
+		if closing {
+			_, _, _ = procDestroyWindowOvl.Call(hwnd)
+			continue
 		}
 		_, _, _ = procTranslateMsgOvl.Call(uintptr(unsafe.Pointer(&msg)))
 		_, _, _ = procDispatchMsgWOvl.Call(uintptr(unsafe.Pointer(&msg)))
@@ -490,6 +536,14 @@ func cardWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		_, _, _ = procDestroyWindowOvl.Call(hwnd)
 		return 0
 	case wmDestroy:
+		if wm != nil {
+			wm.mu.Lock()
+			wm.cardHWND = 0
+			wm.pending = nil
+			wm.closed = true
+			wm.mu.Unlock()
+			wm.releaseBrushes()
+		}
 		_, _, _ = procPostQuitMsgOvl.Call(0)
 		return 0
 	case wmKeyDown:
@@ -596,10 +650,30 @@ func (wm *WindowManager) hitTestButtonLocked(hwnd uintptr, x, y int32) Action {
 	return ActionNone
 }
 
+func (wm *WindowManager) brush(color uintptr) uintptr {
+	if br := wm.brushes[color]; br != 0 {
+		return br
+	}
+	br, _, _ := procCreateSolidBrushOvl.Call(color)
+	if br != 0 {
+		if wm.brushes == nil {
+			wm.brushes = make(map[uintptr]uintptr)
+		}
+		wm.brushes[color] = br
+	}
+	return br
+}
+
+func (wm *WindowManager) releaseBrushes() {
+	for _, br := range wm.brushes {
+		_, _, _ = procDeleteObjectOvl.Call(br)
+	}
+	wm.brushes = nil
+}
+
 func (wm *WindowManager) paintCardGDI(hdc uintptr, rc ovlRect, st CardState) {
 
-	bg, _, _ := procCreateSolidBrushOvl.Call(0x001C1814)
-	defer procDeleteObjectOvl.Call(bg)
+	bg := wm.brush(0x001C1814)
 	_, _, _ = procFillRectOvl.Call(hdc, uintptr(unsafe.Pointer(&rc)), bg)
 	_, _, _ = procSetBkModeOvl.Call(hdc, 1) // TRANSPARENT
 	_, _, _ = procSetTextColorOvl.Call(hdc, 0x00FFFFFF)
@@ -619,15 +693,13 @@ func (wm *WindowManager) paintCardGDI(hdc uintptr, rc ovlRect, st CardState) {
 	drawText(st.Detail, ovlRect{Left: 28, Top: 72, Right: rc.Right - 28, Bottom: 132}, 0x00000010)
 	if st.Mode == ModeProgress {
 		track := ovlRect{Left: 28, Top: 164, Right: rc.Right - 28, Bottom: 180}
-		trackBr, _, _ := procCreateSolidBrushOvl.Call(0x0034302C)
+		trackBr := wm.brush(0x0034302C)
 		_, _, _ = procFillRectOvl.Call(hdc, uintptr(unsafe.Pointer(&track)), trackBr)
-		_, _, _ = procDeleteObjectOvl.Call(trackBr)
 		fillW := (track.Right - track.Left) * int32(st.ProgressPct) / 100
 		if fillW > 0 {
 			fillRect := ovlRect{Left: track.Left, Top: track.Top, Right: track.Left + fillW, Bottom: track.Bottom}
-			fillBr, _, _ := procCreateSolidBrushOvl.Call(0x00D87A3B)
+			fillBr := wm.brush(0x00D87A3B)
 			_, _, _ = procFillRectOvl.Call(hdc, uintptr(unsafe.Pointer(&fillRect)), fillBr)
-			_, _, _ = procDeleteObjectOvl.Call(fillBr)
 		}
 		drawText(fmt.Sprintf("%d%%", st.ProgressPct), ovlRect{Left: 28, Top: 190, Right: rc.Right - 28, Bottom: 224}, 0x00000010)
 	} else {
@@ -645,9 +717,8 @@ func (wm *WindowManager) paintCardGDI(hdc uintptr, rc ovlRect, st CardState) {
 					col = 0x002D2DB8
 				}
 			}
-			br, _, _ := procCreateSolidBrushOvl.Call(col)
+			br := wm.brush(col)
 			_, _, _ = procFillRectOvl.Call(hdc, uintptr(unsafe.Pointer(&rects[i])), br)
-			_, _, _ = procDeleteObjectOvl.Call(br)
 			// DT_CENTER | DT_VCENTER | DT_SINGLELINE = 0x25
 			drawText(btn.Label, rects[i], 0x25)
 		}

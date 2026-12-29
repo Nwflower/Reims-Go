@@ -73,7 +73,8 @@ func isKnownControlEvent(name string) bool {
 
 type controlEventBus struct {
 	mu               sync.Mutex
-	ring             []ControlEvent
+	ring             [maxControlEventRing]ControlEvent
+	head, count      int
 	subs             map[uint64]chan ControlEvent
 	nextSubID        uint64
 	currentWindowGen uint64
@@ -129,11 +130,11 @@ func (b *controlEventBus) record(ev ControlEvent) {
 		b.firstFrameLatch = ev
 		b.hasFirstFrame = true
 	}
-	if len(b.ring) >= maxControlEventRing {
-		copy(b.ring, b.ring[1:])
-		b.ring[len(b.ring)-1] = ev
+	b.ring[(b.head+b.count)%len(b.ring)] = ev
+	if b.count == len(b.ring) {
+		b.head = (b.head + 1) % len(b.ring)
 	} else {
-		b.ring = append(b.ring, ev)
+		b.count++
 	}
 	for _, ch := range b.subs {
 		select {
@@ -164,7 +165,8 @@ func (b *controlEventBus) subscribeWithSnapshot() (<-chan ControlEvent, *Control
 	defer b.mu.Unlock()
 	ch := make(chan ControlEvent, maxControlEventRing+16)
 	curGen := b.currentWindowGen
-	for _, ev := range b.ring {
+	for i := 0; i < b.count; i++ {
+		ev := b.ring[(b.head+i)%len(b.ring)]
 		// Filter out stale pre-rebuild display.first_frame entries so a new
 		// subscriber cannot observe an invalidated frame from an older window_gen.
 		if ev.Event == "display.first_frame" && (!b.hasFirstFrame || (curGen > 0 && ev.WindowGen != curGen)) {

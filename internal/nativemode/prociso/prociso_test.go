@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"runtime"
 	"strings"
@@ -299,5 +300,198 @@ func TestRunWithConnContextCommitsOnSuccessDespiteSimultaneousCancel(t *testing.
 	})
 	if err != nil {
 		t.Fatalf("runWithConnContext returned %v after fn succeeded cleanly, want nil", err)
+	}
+}
+
+type changedProcDir struct{ os.FileInfo }
+
+func (d changedProcDir) ModTime() time.Time { return d.FileInfo.ModTime().Add(time.Second) }
+
+func TestLinuxRecheckProcMtime(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux procfs")
+	}
+	p := &ManagedProcess{PID: uint32(os.Getpid())}
+	waiter := any(p).(interface {
+		waitLinuxExit(context.Context, uint64, func(string) (os.FileInfo, error)) error
+	})
+	ct, ok := journal.ProcessCreateTime100ns(p.PID)
+	if !ok {
+		t.Fatal("missing creation time")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	calls := 0
+	err := waiter.waitLinuxExit(ctx, uint64(ct), func(path string) (os.FileInfo, error) {
+		st, err := os.Stat(path)
+		calls++
+		if calls == 2 && err == nil {
+			return changedProcDir{st}, nil
+		}
+		return st, err
+	})
+	if err != nil || calls != 2 {
+		t.Fatalf("mtime recheck: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestPipeEarlyDisconnectRecovery(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("named pipes")
+	}
+	tickets := journal.NewTicketStore(time.Minute)
+	srv, err := NewLocalIPCServer(fmt.Sprintf("disconnect-%d-%d", os.Getpid(), time.Now().UnixNano()), tickets,
+		func(_ PeerIdentity, req IPCRequest) IPCResponse { return IPCResponse{OK: req.Method == "ping"} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for range 12 {
+		for {
+			f, err := os.OpenFile(srv.Endpoint(), os.O_RDWR, 0)
+			if err == nil {
+				_ = f.Close() // drop the pipe before authentication
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	tok, err := tickets.Issue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		client, err := DialLocalIPCContext(ctx, srv.Endpoint(), tok)
+		if err == nil {
+			defer client.Close()
+			if err := client.CallContext(ctx, "ping", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	done := make(chan struct{})
+	go func() { srv.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown hung after early disconnects")
+	}
+}
+
+func TestPipeRetryResetAndStop(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	srv, err := NewLocalIPCServer(fmt.Sprintf("retry-%d-%d", os.Getpid(), time.Now().UnixNano()), journal.NewTicketStore(time.Minute), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	retry := any(srv).(interface {
+		waitPipeRetry(int, <-chan struct{}) int
+	})
+	released := make(chan struct{}, 1)
+	released <- struct{}{}
+	if step := retry.waitPipeRetry(5, released); step != 0 {
+		t.Fatalf("slot release left step %d", step)
+	}
+	if step := retry.waitPipeRetry(0, released); step != 1 {
+		t.Fatalf("retry left step %d", step)
+	}
+	srv.Close()
+	if step := retry.waitPipeRetry(5, released); step != -1 {
+		t.Fatalf("closed server retried: %d", step)
+	}
+}
+
+func TestUnixIPCCapAndAuthDeadline(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	tickets := journal.NewTicketStore(time.Minute)
+	srv, err := NewLocalIPCServer(fmt.Sprintf("cap-%d-%d", os.Getpid(), time.Now().UnixNano()), tickets, func(PeerIdentity, IPCRequest) IPCResponse { return IPCResponse{OK: true} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	dial := func() net.Conn {
+		c, err := net.Dial("unix", srv.Endpoint())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}
+	tok, err := tickets.Issue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := DialLocalIPC(srv.Endpoint(), tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	stalled := dial()
+	for range 14 {
+		dial()
+	}
+	checkClosed := func(c net.Conn, timeout time.Duration) {
+		if err := c.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("expected disconnect: %v", err)
+		}
+	}
+	checkClosed(dial(), time.Second)
+	checkClosed(stalled, 6*time.Second)
+	if err := client.Call("ping", nil, nil); err != nil {
+		t.Fatalf("authenticated session expired: %v", err)
+	}
+	tok, err = tickets.Issue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := DialLocalIPC(srv.Endpoint(), tok)
+	if err != nil {
+		t.Fatalf("slot not returned: %v", err)
+	}
+	recovered.Close()
+}
+
+func TestManagedProcessWaitZeroDeterministicAfterExit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := NewRuntimeJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer job.Close()
+	proc, err := SpawnInRuntimeJob(job, exe, []string{"-test.run=^TestDoesNotExistForWaitZero$"}, t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proc.Close()
+	exited, err := proc.Wait(5 * time.Second)
+	if err != nil || !exited {
+		t.Fatalf("initial wait: exited=%v err=%v", exited, err)
+	}
+	for i := range 1000 {
+		exited, err := proc.Wait(0)
+		if err != nil || !exited {
+			t.Fatalf("iteration %d: Wait(0) = (%v, %v), want (true, nil)", i, exited, err)
+		}
 	}
 }

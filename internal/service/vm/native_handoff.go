@@ -201,27 +201,12 @@ func (s *NativeHandoffService) HandoffToNativeAgent(ctx context.Context, req Nat
 			if identity.PID == 0 || identity.CreateTime100ns <= 0 {
 				return errors.New("could not verify launched agent identity")
 			}
-			timer := time.NewTimer(ackWait)
-			defer timer.Stop()
-			poll := time.NewTicker(25 * time.Millisecond)
-			defer poll.Stop()
-			for {
-				select {
-				case err := <-ackCommitted:
-					if err != nil {
-						return fmt.Errorf("overlay ACK delivery: %w", err)
-					}
-					return nil
-				case <-poll.C:
-					if err := checkAgentRunning(proc); err != nil {
-						return err
-					}
-				case <-aCtx.Done():
-					return aCtx.Err()
-				case <-timer.C:
-					return fmt.Errorf("timed out waiting %s for reims-native-agent overlay_ready ACK", ackWait)
-				}
-			}
+			waitCtx, cancel := context.WithCancel(aCtx)
+			exitedCh := make(chan error, 1)
+			go func() {
+				exitedCh <- prociso.WaitProcessExit(waitCtx, identity.PID, uint64(identity.CreateTime100ns))
+			}()
+			return WaitForAgentACK(aCtx, ackCommitted, exitedCh, cancel, ackWait)
 		},
 		AbortLaunchedAgent: func(ctx context.Context) error {
 			if launchedProc != nil {
@@ -240,6 +225,46 @@ func (s *NativeHandoffService) HandoffToNativeAgent(ctx context.Context, req Nat
 		return errors.Join(err, fmt.Errorf("roll back native agent: %w", abortErr))
 	}
 	return err
+}
+
+// WaitForAgentACK joins the process waiter before returning. Only cancellation
+// initiated after a delivered ACK permits the gate's final liveness check.
+func WaitForAgentACK(ctx context.Context, ack, exited <-chan error, cancel context.CancelFunc, limit time.Duration) error {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	defer cancel()
+	failure := func(err error) error {
+		if err != nil {
+			return fmt.Errorf("wait for native agent: %w", err)
+		}
+		return errors.New("native agent exited before handoff commit")
+	}
+	select {
+	case err := <-ack:
+		select {
+		case werr := <-exited:
+			return failure(werr)
+		default:
+		}
+		cancel()
+		if werr := <-exited; !errors.Is(werr, context.Canceled) {
+			return failure(werr)
+		}
+		if err != nil {
+			return fmt.Errorf("overlay ACK delivery: %w", err)
+		}
+		return ctx.Err()
+	case werr := <-exited:
+		return failure(werr)
+	case <-ctx.Done():
+		cancel()
+		<-exited
+		return ctx.Err()
+	case <-timer.C:
+		cancel()
+		<-exited
+		return fmt.Errorf("timed out waiting %s for reims-native-agent overlay_ready ACK", limit)
+	}
 }
 
 func checkAgentRunning(proc *prociso.ManagedProcess) error {

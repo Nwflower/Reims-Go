@@ -67,7 +67,17 @@ func (p *ManagedProcess) Wait(timeout time.Duration) (bool, error) {
 	select {
 	case <-p.done:
 		return true, nil
-	case <-time.After(timeout):
+	default:
+	}
+	if timeout == 0 {
+		return false, nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-p.done:
+		return true, nil
+	case <-timer.C:
 		return false, nil
 	}
 }

@@ -252,3 +252,29 @@ func TestAbortRecoveryClosesRestoreHostAndRelaunchWailsStates(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckAgentRunningRejectsExitedProcess(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := prociso.NewRuntimeJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer job.Close()
+	proc, err := prociso.SpawnInRuntimeJob(job, exe, []string{"-test.run=^TestDoesNotExistForHandoffCommit$"}, t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proc.Close()
+	exited, err := proc.Wait(5 * time.Second)
+	if err != nil || !exited {
+		t.Fatalf("initial wait: exited=%v err=%v", exited, err)
+	}
+	for i := range 200 {
+		if err := checkAgentRunning(proc); err == nil {
+			t.Fatalf("iteration %d: checkAgentRunning accepted exited agent process", i)
+		}
+	}
+}

@@ -426,8 +426,12 @@ func listByKindWithRegistry(cfg *config.Config, kind string, kr *KindRegistry) (
 	if err != nil {
 		return nil, err
 	}
+	return installedForKind(all, kind), nil
+}
+
+func installedForKind(all []Installed, kind string) []Installed {
 	if kind == "" {
-		return all, nil
+		return all
 	}
 	var out []Installed
 	for _, item := range all {
@@ -439,7 +443,7 @@ func listByKindWithRegistry(cfg *config.Config, kind string, kr *KindRegistry) (
 			out = append(out, item)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // ResolveForKind returns the active runtime for kind, falling back to the
@@ -455,14 +459,19 @@ func ResolveForKindWithRegistry(cfg *config.Config, kind string, kr *KindRegistr
 }
 
 func resolveForKind(cfg *config.Config, kind string, strict bool, kr *KindRegistry) (*Installed, error) {
-	if kind == "" {
-		kind = DefaultKind
-	}
-	list, err := listByKindWithRegistry(cfg, kind, kr)
+	state, _ := LoadMultiKindState(cfg)
+	all, err := scanInstalled(cfg, kr, state, readManifest)
 	if err != nil {
 		return nil, err
 	}
-	state, _ := LoadMultiKindState(cfg)
+	return resolveInstalled(cfg, state, all, kind, strict)
+}
+
+func resolveInstalled(cfg *config.Config, state MultiKindState, all []Installed, kind string, strict bool) (*Installed, error) {
+	if kind == "" {
+		kind = DefaultKind
+	}
+	list := installedForKind(all, kind)
 	selected := state.ActiveForKind(kind)
 	if strings.EqualFold(kind, DefaultKind) {
 		if selected == "" {

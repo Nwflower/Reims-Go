@@ -148,8 +148,12 @@ func List(cfg *config.Config) ([]Installed, error) {
 // ListWithRegistry lists installed runtimes using a single point-in-time
 // KindRegistry snapshot and multi-kind active selection state.
 func ListWithRegistry(cfg *config.Config, kr *KindRegistry) ([]Installed, error) {
-	snap := kr.Snapshot()
 	state, _ := LoadMultiKindState(cfg)
+	return scanInstalled(cfg, kr, state, readManifest)
+}
+
+func scanInstalled(cfg *config.Config, kr *KindRegistry, state MultiKindState, read func(string) (Manifest, error)) ([]Installed, error) {
+	snap := kr.Snapshot()
 	isActive := func(kind, commit string, spec KindSpec) bool {
 		if sel := state.ActiveForKind(kind); sel != "" {
 			return sel == commit || sel == kind+"/"+commit
@@ -169,7 +173,7 @@ func ListWithRegistry(cfg *config.Config, kr *KindRegistry) ([]Installed, error)
 			continue
 		}
 		dir := filepath.Join(cfg.RuntimesDir(), e.Name())
-		if m, err := readManifest(filepath.Join(dir, "manifest.json")); err == nil {
+		if m, err := read(filepath.Join(dir, "manifest.json")); err == nil {
 			commit, kind := manifestIdentity(m, e.Name(), "")
 			spec := specForKindWith(snap, kind)
 			out = append(out, Installed{
@@ -192,7 +196,7 @@ func ListWithRegistry(cfg *config.Config, kr *KindRegistry) ([]Installed, error)
 				continue
 			}
 			subDir := filepath.Join(dir, sub.Name())
-			m, err := readManifest(filepath.Join(subDir, "manifest.json"))
+			m, err := read(filepath.Join(subDir, "manifest.json"))
 			if err != nil {
 				continue
 			}
@@ -219,7 +223,11 @@ func ListWithRegistry(cfg *config.Config, kr *KindRegistry) ([]Installed, error)
 
 // ResolveActive returns the currently active installed reims-vgpu runtime.
 func ResolveActive(cfg *config.Config) (*Installed, error) {
-	return ResolveForKind(cfg, DefaultKind)
+	s, err := LoadSnapshot(cfg)
+	if err == nil && s.Active == nil {
+		err = fmt.Errorf("%s: %w", DefaultKind, ErrNoActiveRuntime)
+	}
+	return s.Active, err
 }
 
 var (

@@ -277,7 +277,7 @@ func TestInspectDiskUsageHeaderMeta(t *testing.T) {
 	}
 }
 
-func writeTestQCOW2(t *testing.T, path, backing string) {
+func writeTestQCOW2(t testing.TB, path, backing string) {
 	t.Helper()
 	hdr := make([]byte, 512)
 	copy(hdr[0:4], []byte{'Q', 'F', 'I', 0xfb})

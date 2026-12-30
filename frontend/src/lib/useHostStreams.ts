@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LogTab } from '../components/LogPanel'
 import { I18nKey, parseAppError, t } from '../i18n'
-import { LogLine, appendLog, createLogLine } from './logs'
+import { LogBuffer, type LogLine } from './logs'
 import { publishPluginHostEvent } from './pluginViewEvents'
-import { currentTask, finishedTaskTTL, pruneFinishedTasks, upsertTask } from './tasks'
+import { stateChanged, type coalesceRefresh } from './stateRefresh'
+import { finishedTaskTTL, mergeTasks, pruneFinishedTasks, summarizeTasks, upsertTask } from './tasks'
 import { refreshSubscribedVMStats } from './vmStats'
 import type { Locale, Task, VMListItem } from '../types'
 import { errorToast, type ToastInput } from '../ui/toast'
@@ -15,7 +16,7 @@ export function useHostStreams(opts: {
   locale: Locale
   vmLogMode: 'app' | 'serial' | 'driver'
   selectedVM: VMListItem | undefined
-  refresh: (reloadDetail?: boolean) => Promise<unknown>
+  refresh: ReturnType<typeof coalesceRefresh<unknown>>
   bumpThemeRevision: () => void
   pushToast: (toast: ToastInput) => void
   onHostDropAck: (ack: { status: string; error?: string }) => void
@@ -32,8 +33,8 @@ export function useHostStreams(opts: {
   const [log, setLog] = useState<{ key: string; text: string }>()
   const logSeq = useRef(0)
   const [unseenErrors, setUnseenErrors] = useState(0)
-  const logsOpenRef = useRef(logsOpen)
-  logsOpenRef.current = logsOpen
+  const [logBuffer] = useState(() => new LogBuffer(setLogLines, setUnseenErrors))
+  const logsOpenRef = useRef(false)
 
   const [taskMap, setTaskMap] = useState<Record<string, Task>>({})
   const onTaskRef = useRef<(task: Task) => void>(() => {})
@@ -48,16 +49,18 @@ export function useHostStreams(opts: {
 
   const openLogs = useCallback((tab: LogTab = 'app') => {
     setLogTab(tab)
+    logsOpenRef.current = true
+    logBuffer.setOpen(true)
     setLogsOpen(true)
-    setUnseenErrors(0)
-  }, [])
+  }, [logBuffer])
 
   const toggleLogs = useCallback(() => {
-    setLogsOpen((o) => !o)
-    setUnseenErrors(0)
-  }, [])
+    logsOpenRef.current = !logsOpenRef.current
+    logBuffer.setOpen(logsOpenRef.current)
+    setLogsOpen(logsOpenRef.current)
+  }, [logBuffer])
 
-  const clearLogs = useCallback(() => setLogLines([]), [])
+  const clearLogs = useCallback(() => logBuffer.clear(), [logBuffer])
 
   const fail = useCallback((title: string, e: unknown) => {
     const toast = errorToast(locale, title, e)
@@ -75,22 +78,17 @@ export function useHostStreams(opts: {
   }, [locale, pushToast, openLogs])
 
   useEffect(() => {
-    void refresh()
+    void refresh.start()
     events.emitUIPong()
     const offPing = events.onUIPing(() => { events.emitUIPong() })
-    const offState = events.onStateChanged(() => {
-      void refresh(true)
-      refreshSubscribedVMStats()
-      bumpThemeRevision()
-    })
+    const offState = events.onStateChanged((payload) =>
+      stateChanged(payload, refresh, refreshSubscribedVMStats, bumpThemeRevision))
     const offLog = events.onLog((entry) => {
       if (!entry || typeof entry !== 'object') return
-      const line = createLogLine(entry)
-      if (!logsOpenRef.current && line.level === 'error') setUnseenErrors((n) => n + 1)
-      setLogLines((prev) => appendLog(prev, line))
+      logBuffer.push(entry)
     })
     api.GetTasks().then((list) => {
-      setTaskMap((prev) => (list ?? []).reduce(upsertTask, prev))
+      setTaskMap((prev) => mergeTasks(prev, list ?? []))
     }).catch((e) => console.warn('[app] GetTasks failed:', e))
     const offTask = events.onTask((task) => onTaskRef.current(task))
     const onVisibility = () => {
@@ -103,7 +101,7 @@ export function useHostStreams(opts: {
     window.addEventListener('blur', onBlur)
     window.addEventListener('focus', onFocus)
     const hostTimer = window.setInterval(() => {
-      if (!document.hidden) void refresh()
+      if (!document.hidden) void refresh.poll()
       const cutoff = Date.now() - finishedTaskTTL
       setTaskMap((prev) => pruneFinishedTasks(prev, cutoff))
       for (const [id, updatedAt] of notifiedTasks.current) {
@@ -111,13 +109,15 @@ export function useHostStreams(opts: {
       }
     }, 10000)
     return () => {
+      refresh.cancel()
       offPing(); offState(); offLog(); offTask()
+      logBuffer.cancel()
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('focus', onFocus)
       window.clearInterval(hostTimer)
     }
-  }, [refresh, bumpThemeRevision])
+  }, [refresh, bumpThemeRevision, logBuffer])
 
   useEffect(() => events.onRuntimeWarning((message) => {
     const { summary, code, rawDetail } = parseAppError(message)
@@ -221,8 +221,7 @@ export function useHostStreams(opts: {
     api.ResolveConfirmRequest(id, approved, durationMinutes, untilPhaseExit).catch((e) => fail(tr('confirmTimedOut'), e))
   }
 
-  const { task: activeTask, running: runningTasks } = currentTask(taskMap)
-  const runtimeTask = Object.values(taskMap).filter((x) => x.kind === 'runtime-install').sort((a, b) => b.updated_at - a.updated_at)[0] ?? null
+  const summary = useMemo(() => summarizeTasks(taskMap), [taskMap])
 
   return {
     logsOpen,
@@ -237,9 +236,13 @@ export function useHostStreams(opts: {
     clearLogs,
     loadVMLog,
     taskMap,
-    activeTask,
-    runningTasks,
-    runtimeTask,
+    tasks: summary.tasks,
+    updates: summary.updates,
+    creates: summary.creates,
+    downloading: summary.downloading,
+    activeTask: summary.task,
+    runningTasks: summary.running,
+    runtimeTask: summary.runtimeTask,
     closeDownloadsOpen,
     setCloseDownloadsOpen,
     elevationQueue,

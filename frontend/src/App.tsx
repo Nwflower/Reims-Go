@@ -27,7 +27,7 @@ import { hostCapabilities, hostIsReady, needsPortableRuntime } from './lib/hostC
 import { isShortcut } from './lib/shortcuts'
 import { countHostAdvice } from './lib/hostAdvice'
 import { pluginViewKey, type PluginViewRoute } from './lib/pluginViewRouter'
-import { creatingVMTasks, isActiveInstallerTask } from './lib/tasks'
+import { creatingVMTasks } from './lib/tasks'
 import { applyActiveLocaleFonts, applyActiveTheme, disposeActiveThemeAndLocaleFonts, notifyInteractiveThemeState } from './lib/themeEngine'
 import type { TitleMenuProps } from './lib/titleMenu'
 import type { UIStateSnapshot } from './lib/uiSdk'
@@ -38,6 +38,7 @@ import { useCreateVMFlow } from './lib/useCreateVMFlow'
 import { useDriverDetails } from './lib/useDriverDetails'
 import { useFileDrop } from './lib/useFileDrop'
 import { useHostStreams } from './lib/useHostStreams'
+import { coalesceRefresh } from './lib/stateRefresh'
 import { usePluginViews } from './lib/usePluginViews'
 import { useThemeEvents } from './lib/useThemeEvents'
 import { useVMActions } from './lib/useVMActions'
@@ -122,23 +123,22 @@ export const App: React.FC = () => {
   const toasts = useToasts()
   const pushToast = toasts.push
   const creatingNamesRef = useRef<Set<string>>(new Set())
-  const stateReqSeqRef = useRef(0)
-  const latestRefreshRef = useRef<Promise<AppState | null>>(Promise.resolve(null))
   const pendingSetupAdvanceRef = useRef(false)
   const setupDismissedRef = useRef(false)
   const pendingDetailReloadRef = useRef(false)
   const failGenericLabelRef = useRef('')
   const portableRuntimeRef = useRef(false)
 
-  const refresh = useCallback((reloadDetail = false): Promise<AppState | null> => {
+  const refresh = useMemo(() => coalesceRefresh<AppState | null>(async (reloadDetail, cancelled, whenLatest) => {
+    const advanceSetup = pendingSetupAdvanceRef.current
     if (reloadDetail) pendingDetailReloadRef.current = true
-    const seq = ++stateReqSeqRef.current
-    const req = (async (): Promise<AppState | null> => {
-      try {
-        const s = await api.GetState()
-        if (seq !== stateReqSeqRef.current) return latestRefreshRef.current
-        setState(s)
-        setLoadError('')
+    try {
+      const s = await api.GetState()
+      if (cancelled()) return null
+      setState(s)
+      setLoadError('')
+      // A queued mutation may have selected a VM absent from this older list.
+      whenLatest(() => {
         setSelectedPage((cur) => {
           if (PAGE_IDS.includes(cur)) return cur
           if ((s.vms ?? []).some((v) => vmRefKey(v) === cur || v.name === cur)) return cur
@@ -146,26 +146,26 @@ export const App: React.FC = () => {
           return OVERVIEW_ID
         })
         if (s.needs_setup) setupDismissedRef.current = false
-        if (pendingSetupAdvanceRef.current) {
+        if (advanceSetup && pendingSetupAdvanceRef.current) {
           pendingSetupAdvanceRef.current = false
           if (!setupDismissedRef.current) setSetupStage(needsRuntimeSetup(s.host, !!s.active_runtime || hasStambhaRuntime(s.runtimes)) ? 'runtime' : null)
         }
-        if (pendingDetailReloadRef.current) { pendingDetailReloadRef.current = false; setDetailRevision((r) => r + 1) }
-        return s
-      } catch (e) {
-        if (seq !== stateReqSeqRef.current) return latestRefreshRef.current
-        setLoadError(errText(e))
-        if (pendingSetupAdvanceRef.current) {
-          pendingSetupAdvanceRef.current = false
-          console.warn('[app] GetState after setup failed:', e)
-          failRef.current(failGenericLabelRef.current, e)
-          if (!setupDismissedRef.current) setSetupStage(portableRuntimeRef.current ? 'runtime' : null)
-        }
-        return null
-      }
-    })()
-    return (latestRefreshRef.current = req)
-  }, [])
+      })
+      if (pendingDetailReloadRef.current) { pendingDetailReloadRef.current = false; setDetailRevision((r) => r + 1) }
+      return s
+    } catch (e) {
+      if (cancelled()) return null
+      setLoadError(errText(e))
+      whenLatest(() => {
+        if (!advanceSetup || !pendingSetupAdvanceRef.current) return
+        pendingSetupAdvanceRef.current = false
+        console.warn('[app] GetState after setup failed:', e)
+        failRef.current(failGenericLabelRef.current, e)
+        if (!setupDismissedRef.current) setSetupStage(portableRuntimeRef.current ? 'runtime' : null)
+      })
+      return null
+    }
+  }), [])
 
   // First paint only: any complete state, before or after, wins.
   useEffect(() => {
@@ -232,7 +232,7 @@ export const App: React.FC = () => {
     onHostDropAck: (ack) => showHostDropAck(ack, locale, pushToast, (title, err) => failRef.current(title, err)),
   })
   const fail = streams.fail
-  const tasks = useMemo(() => Object.values(streams.taskMap), [streams.taskMap])
+  const tasks = streams.tasks
 
   useEffect(() => {
     if (!selectedVM || !selectedIsMacOS) { setDetail(null); setDetailStale(false); return }
@@ -294,14 +294,17 @@ export const App: React.FC = () => {
     refresh, pushToast, fail,
   })
 
-  const existingVMNames = new Set(vms.map((v) => v.name))
-  const creatingTasks = creatingVMTasks(streams.taskMap, existingVMNames)
-  const creatingByName = new Map(creatingTasks.map((t) => [t.subject, t]))
-  const creatingItems: { name: string; task?: Task }[] = [
-    ...creatingTasks.map((t) => ({ name: t.subject, task: t })),
-    ...wizard.pendingCreates.filter((name) => !existingVMNames.has(name) && !creatingByName.has(name)).map((name) => ({ name })),
-  ]
-  const runningVMCount = vms.filter((v) => (state?.transitions[vmRefKey(v)] ?? v.state) === 'running').length
+  const existingVMNames = useMemo(() => new Set(vms.map((v) => v.name)), [vms])
+  const creatingItems = useMemo<{ name: string; task?: Task }[]>(() => {
+    const creating = creatingVMTasks(streams.creates, existingVMNames)
+    const names = new Set(creating.map((t) => t.subject))
+    return [
+      ...creating.map((task) => ({ name: task.subject, task })),
+      ...wizard.pendingCreates.filter((name) => !existingVMNames.has(name) && !names.has(name)).map((name) => ({ name })),
+    ]
+  }, [streams.creates, existingVMNames, wizard.pendingCreates])
+  const vmStates = useMemo(() => vms.map((v) => ({ name: v.name, state: state?.transitions[vmRefKey(v)] ?? v.state })), [vms, state?.transitions])
+  const runningVMCount = useMemo(() => vmStates.filter((v) => v.state === 'running').length, [vmStates])
   const selectedCreating = !selectedVM && !PAGE_IDS.includes(selected) ? creatingItems.find((item) => item.name === selected) : undefined
 
   const { displayNames, macosMajors } = useMemo(() => vmListMetadata(vms), [vms])
@@ -322,7 +325,7 @@ export const App: React.FC = () => {
   }, [locale, dir, pluginUI?.locales])
   useEffect(() => () => { disposeActiveThemeAndLocaleFonts() }, [])
 
-  const update = useAppUpdate({ channel: state?.config.app_update_channel, mode: state ? caps.update : 'unavailable', tasks: streams.taskMap, runningVMCount, onError: (e) => fail(tr('updateFailed'), e) })
+  const update = useAppUpdate({ channel: state?.config.app_update_channel, mode: state ? caps.update : 'unavailable', updates: streams.updates, runningVMCount, onError: (e) => fail(tr('updateFailed'), e) })
   const channel = useUpdateChannel(state, setState, refresh, update.recheck)
 
   useEffect(() => {
@@ -361,7 +364,7 @@ export const App: React.FC = () => {
     appearance: theme, motion: reducedMotion ? 'reduced' : 'full', locale, dir, view: currentView,
     vmName: selectedVM?.name ?? '', vmState: effectiveState, busy: isBusyAny, hasError: hasAnyError,
     sidebarCollapsed: !sidebarOpen, safeMode: !!state?.safe_mode,
-    vms: vms.map((v) => ({ name: v.name, state: state?.transitions[vmRefKey(v)] ?? v.state })),
+    vms: vmStates,
   }
   const uiStateRef = useRef<UIStateSnapshot>(uiStateSnap)
   useLayoutEffect(() => {
@@ -582,7 +585,7 @@ export const App: React.FC = () => {
               displayNames={displayNames} macosMajors={macosMajors} vmIcons={vmIcons}
               onActivate={actions.primaryAction} onNew={wizard.openWizard}
               onVMContextAction={actions.onSidebarContextAction}
-              downloading={tasks.some(isActiveInstallerTask)}
+              downloading={streams.downloading}
               safeMode={state?.safe_mode} updateDot={!!update.info?.has_update}
               pluginViews={pv.sidebarPluginViews} agentSessions={state?.agent_sessions}
               creatingVMs={creatingItems.map((item) => ({ name: item.name, percent: item.task?.percent ?? -1 }))}

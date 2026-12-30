@@ -1,8 +1,11 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
@@ -290,22 +293,37 @@ func validateKindRequiredFiles(bundleDir string, spec KindSpec, registered bool)
 }
 
 func readManifest(path string) (Manifest, error) {
-	var m Manifest
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return m, err
+		return Manifest{}, err
 	}
-	// Strip UTF-8 BOM if written by Windows PowerShell Set-Content -Encoding utf8.
-	raw = []byte(strings.TrimPrefix(string(raw), "\uFEFF"))
-	if err = json.Unmarshal(raw, &m); err != nil {
-		return m, err
+	return decodeManifest(raw)
+}
+
+type manifestCapabilities struct {
+	declared bool
+	values   []string
+}
+
+func (c *manifestCapabilities) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	// The old key check was case-sensitive, but the field itself used v1
+	// matching and last-value semantics. Track both in the same decode.
+	c.declared = c.declared || dec.StackPointer() == "/capabilities"
+	return jsonv2.UnmarshalDecode(dec, &c.values)
+}
+
+func decodeManifest(raw []byte) (Manifest, error) {
+	var doc struct {
+		Manifest
+		Caps manifestCapabilities `json:"capabilities"`
 	}
-	var keys map[string]json.RawMessage
-	if err = json.Unmarshal(raw, &keys); err != nil {
-		return m, err
+	if err := jsonv2.Unmarshal(bytes.TrimPrefix(raw, []byte("\uFEFF")), &doc, json.DefaultOptionsV1()); err != nil {
+		return doc.Manifest, err
 	}
-	if _, declared := keys["capabilities"]; !declared {
-		m.Capabilities = legacyCapabilities(m)
+	if doc.Caps.declared {
+		doc.Capabilities = doc.Caps.values
+	} else {
+		doc.Capabilities = legacyCapabilities(doc.Manifest)
 	}
-	return m, nil
+	return doc.Manifest, nil
 }

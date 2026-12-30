@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
@@ -100,7 +99,7 @@ func InspectDiskUsage(path string) (DiskUsage, error) {
 		usage.ExtendedL2 = extendedL2
 		usage.SnapshotCount = snapshotCount
 		usage.Format = "qcow2"
-		usage.BackingDepth, usage.BackingBroken = inspectQCOW2BackingDepth(path, f)
+		usage.BackingDepth, usage.BackingBroken = InspectQCOW2BackingDepth(path, f)
 	}
 	return usage, nil
 }
@@ -109,11 +108,16 @@ func InspectDiskUsage(path string) (DiskUsage, error) {
 // without invoking qemu-img or requiring elevation. Returns depth (0 for a
 // standalone image, 1 for a direct CoW overlay, >=2 for nested overlays) and
 // whether any parent image in the chain is missing or unreadable.
-func InspectQCOW2BackingDepth(path string) (depth int, broken bool) {
-	return inspectQCOW2BackingDepth(path, nil)
+// Pass an already open image to reuse its handle for the first link.
+func InspectQCOW2BackingDepth(path string, opened ...io.ReaderAt) (depth int, broken bool) {
+	var first io.ReaderAt
+	if len(opened) != 0 {
+		first = opened[0]
+	}
+	return walkBackingChain(path, first, ReadQCOW2BackingPath)
 }
 
-func inspectQCOW2BackingDepth(path string, first io.ReaderAt) (depth int, broken bool) {
+func walkBackingChain(path string, first io.ReaderAt, read func(string) (string, bool, error)) (depth int, broken bool) {
 	const maxChainWalk = 32
 	visited := make(map[string]struct{})
 	cur := path
@@ -130,7 +134,7 @@ func inspectQCOW2BackingDepth(path string, first io.ReaderAt) (depth int, broken
 		if i == 0 && first != nil {
 			backing, hasBacking, err = readQCOW2BackingPath(first, cur)
 		} else {
-			backing, hasBacking, err = ReadQCOW2BackingPath(cur)
+			backing, hasBacking, err = read(cur)
 		}
 		if err != nil {
 			if depth > 0 {
@@ -142,9 +146,8 @@ func inspectQCOW2BackingDepth(path string, first io.ReaderAt) (depth int, broken
 			return depth, false
 		}
 		depth++
-		if _, err := os.Stat(backing); err != nil {
-			return depth, true
-		}
+		// A missing parent fails the next read. At the walk limit the
+		// chain is already considered broken regardless of its next link.
 		cur = backing
 	}
 	return depth, true
@@ -199,9 +202,14 @@ func InspectVMDiskChains(dataRoot string) []BackingChainIssue {
 	if strings.TrimSpace(dataRoot) == "" {
 		return nil
 	}
-	vmsDir := filepath.Join(dataRoot, "data", "reims-ctl", "vms")
+	return inspectVMDiskChains(dataRoot, ReadQCOW2BackingPath)
+}
+
+func (s *chainScan) scan(vmsDir string) []BackingChainIssue {
+	s.track(vmsDir)
 	entries, err := os.ReadDir(vmsDir)
 	if err != nil {
+		s.cacheable = false
 		return nil
 	}
 	var issues []BackingChainIssue
@@ -210,14 +218,8 @@ func InspectVMDiskChains(dataRoot string) []BackingChainIssue {
 			continue
 		}
 		vmDir := filepath.Join(vmsDir, e.Name())
-		diskPath := resolveDiskPathFromVMToml(vmDir)
-		if diskPath == "" {
-			continue
-		}
-		if _, err := os.Stat(diskPath); err != nil {
-			continue
-		}
-		depth, broken := InspectQCOW2BackingDepth(diskPath)
+		diskPath := s.diskPath(vmDir)
+		depth, broken := walkBackingChain(diskPath, nil, s.backing)
 		if depth >= BackingChainWarnDepth || broken {
 			issues = append(issues, BackingChainIssue{
 				VMName: e.Name(),
@@ -227,13 +229,13 @@ func InspectVMDiskChains(dataRoot string) []BackingChainIssue {
 			})
 		}
 	}
-	sort.Slice(issues, func(i, j int) bool { return issues[i].VMName < issues[j].VMName })
+	// os.ReadDir already orders entries by VM name.
 	return issues
 }
 
-func resolveDiskPathFromVMToml(vmDir string) string {
-	raw, err := os.ReadFile(filepath.Join(vmDir, "vm.toml"))
-	if err == nil {
+func (s *chainScan) diskPath(vmDir string) string {
+	path := filepath.Join(vmDir, "vm.toml")
+	if raw := s.configBytes(path); raw != nil {
 		for _, line := range strings.Split(string(raw), "\n") {
 			t := strings.TrimSpace(line)
 			if strings.HasPrefix(t, "disk") && strings.Contains(t, "=") {

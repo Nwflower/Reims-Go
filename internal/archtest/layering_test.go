@@ -68,7 +68,8 @@ func packageTier(dir string) int {
 	switch {
 	case isSubtree(dir, "pkg"):
 		return 0
-	case dir == "internal/corehost/protocol":
+	case dir == "internal/corehost/protocol", dir == "internal/contracts/driver", dir == "internal/linux/vmmproto",
+		dir == "internal/updatesupport", dir == "internal/host/window", dir == "internal/host/paging":
 		return 1
 	case dir == "cmd/gen-uiproxy" || dir == "internal/corehost" || dir == "internal/desktopcore" || isSubtree(dir, "internal/uishell"):
 		return 4

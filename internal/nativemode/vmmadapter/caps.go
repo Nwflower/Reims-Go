@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/executil"
-	"github.com/Nwflower/reims-go/internal/linux/vmmdriver"
+	"github.com/Nwflower/reims-go/internal/linux/vmmproto"
 	"github.com/Nwflower/reims-go/internal/nativemode/reclaim"
 )
 
@@ -156,7 +156,7 @@ func readBootHelp(ctx context.Context, path string) ([]byte, error) {
 // v1.5 flags by probed BinaryCapabilities so older binaries downgrade cleanly,
 // and suspended instances fail closed when --load-state or binary SHA-256
 // verification fails (v1.5 §8).
-func BuildNativeBootArgs(cfg vmmdriver.VMConfig, serialLogPath string, opts NativeLaunchOptions, caps BinaryCapabilities) ([]string, error) {
+func BuildNativeBootArgs(cfg vmmproto.VMConfig, serialLogPath string, opts NativeLaunchOptions, caps BinaryCapabilities) ([]string, error) {
 	actualSHA := strings.ToLower(strings.TrimSpace(caps.SHA256))
 	if exp := strings.ToLower(strings.TrimSpace(opts.ExpectedBinarySHA256)); exp != "" {
 		if !reclaim.IsValidSHA256Hex(exp) || !reclaim.IsValidSHA256Hex(actualSHA) || actualSHA != exp {
@@ -172,7 +172,7 @@ func BuildNativeBootArgs(cfg vmmdriver.VMConfig, serialLogPath string, opts Nati
 			return nil, fmt.Errorf("%w: resuming --load-state requires verified 64-hex binary SHA-256", ErrArtifactFingerprintMismatch)
 		}
 	}
-	args := vmmdriver.BuildBootArgs(cfg, serialLogPath)
+	args := vmmproto.BuildBootArgs(cfg, serialLogPath)
 	if opts.NativeFullscreen && caps.NativeFullscreen {
 		args = append(args, "--native-fullscreen")
 	}

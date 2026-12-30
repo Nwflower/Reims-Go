@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/host/paging"
 )
 
 const mibBytes = 1024 * 1024
@@ -50,11 +50,11 @@ type memoryStatusEx struct {
 }
 
 func samplePagefileGrowthMiB() uint64 {
-	files, err := host.ProbePagingFiles()
+	files, err := paging.ProbePagingFiles()
 	if err != nil || len(files) == 0 {
 		return 0
 	}
-	growthGB := host.PagingFileGrowthGB(files)
+	growthGB := paging.PagingFileGrowthGB(files)
 	if growthGB <= 0 || math.IsNaN(growthGB) || math.IsInf(growthGB, 0) {
 		return 0
 	}

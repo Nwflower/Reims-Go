@@ -1,18 +1,17 @@
-package vmmdriver
+package vmmproto
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/contracts/driver"
 )
 
-const maxControlEventRing = 64
+const MaxControlEventRing = 64
 
 // RPCError preserves structured Control Plane v1 error codes while formatting
 // identically to legacy plain-string RPC errors.
@@ -72,8 +71,9 @@ func isKnownControlEvent(name string) bool {
 }
 
 type controlEventBus struct {
+	onUnknown        func(string)
 	mu               sync.Mutex
-	ring             [maxControlEventRing]ControlEvent
+	ring             [MaxControlEventRing]ControlEvent
 	head, count      int
 	subs             map[uint64]chan ControlEvent
 	nextSubID        uint64
@@ -88,7 +88,9 @@ type controlEventBus struct {
 func (b *controlEventBus) record(ev ControlEvent) {
 	if !isKnownControlEvent(ev.Event) {
 		b.unknownEvents.Add(1)
-		slog.Debug("reims-vmm: ignoring unknown control event", "event", ev.Event)
+		if b.onUnknown != nil {
+			b.onUnknown(ev.Event)
+		}
 		return
 	}
 	b.mu.Lock()
@@ -163,7 +165,7 @@ func (b *controlEventBus) close() {
 func (b *controlEventBus) subscribeWithSnapshot() (<-chan ControlEvent, *ControlEvent, uint64, func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	ch := make(chan ControlEvent, maxControlEventRing+16)
+	ch := make(chan ControlEvent, MaxControlEventRing+16)
 	curGen := b.currentWindowGen
 	for i := 0; i < b.count; i++ {
 		ev := b.ring[(b.head+i)%len(b.ring)]

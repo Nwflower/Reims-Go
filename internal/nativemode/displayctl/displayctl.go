@@ -7,9 +7,19 @@ import (
 	"context"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/contracts/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 )
+
+// DisplayRouter resolves only the optional display capabilities of a driver.
+type DisplayRouter interface {
+	DisplayDrivers(string) (driver.NativeDisplayDriver, driver.WindowDriver, error)
+}
+
+// DisplayVM is the instance-level part of a hosted display request.
+type DisplayVM interface {
+	DisplayIdentity() (driverID, name, state string, capabilities []string)
+}
 
 // EffectiveHotkey returns the canonical configured hotkey, falling back to
 // host.DefaultFullscreenHotkey when raw is empty or invalid.
@@ -42,16 +52,12 @@ func BuildLocalTarget(vm driver.VMListItem) (host.IMETarget, bool) {
 // that advertises instance-level CapNativeDisplay. Requires non-zero DisplayPID,
 // SessionGen, and a ProcessCreateTime matching the live OS process (never
 // backfilling missing creation time or accepting unverified plugin PIDs).
-func ResolveHostedTarget(ctx context.Context, router *driver.Router, vm driver.VMListItem) (host.IMETarget, bool) {
+func ResolveHostedTarget(ctx context.Context, router DisplayRouter, vm driver.VMListItem) (host.IMETarget, bool) {
 	if router == nil || vm.State != "running" || vm.Headless || !driver.HasCapability(vm.Capabilities, driver.CapNativeDisplay) {
 		return host.IMETarget{}, false
 	}
-	drv, err := router.DriverByID(vm.DriverID)
-	if err != nil {
-		return host.IMETarget{}, false
-	}
-	nd, ok := driver.NativeDisplayDriverOf(drv)
-	if !ok {
+	nd, _, err := router.DisplayDrivers(vm.DriverID)
+	if err != nil || nd == nil {
 		return host.IMETarget{}, false
 	}
 	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -76,13 +82,13 @@ func ResolveHostedTarget(ctx context.Context, router *driver.Router, vm driver.V
 
 // MatchHotkeyTrigger verifies that target still owns the foreground display
 // window hwnd without PID reuse or session generation drift.
-func MatchHotkeyTrigger(ctx context.Context, router *driver.Router, vms []driver.VMListItem, target host.IMETarget, hwnd uintptr) (driver.VMListItem, bool) {
+func MatchHotkeyTrigger(ctx context.Context, router DisplayRouter, vms []driver.VMListItem, target host.IMETarget, hwnd uintptr) (driver.VMListItem, bool) {
 	return matchHotkeyTriggerWithForeground(ctx, router, vms, target, hwnd, host.IsForegroundDisplayWindow)
 }
 
 func matchHotkeyTriggerWithForeground(
 	ctx context.Context,
-	router *driver.Router,
+	router DisplayRouter,
 	vms []driver.VMListItem,
 	target host.IMETarget,
 	hwnd uintptr,
@@ -126,56 +132,51 @@ func matchHotkeyTriggerWithForeground(
 // ToggleHostedFullscreen toggles fullscreen via NativeDisplayDriver when vm
 // carries instance-level CapNativeDisplay. handled is false when the VM/driver
 // does not support hosted native display.
-func ToggleHostedFullscreen(ctx context.Context, router *driver.Router, vm driver.VMInfo) (fullscreen bool, handled bool, err error) {
-	if router == nil || !driver.HasCapability(vm.Capabilities, driver.CapNativeDisplay) {
+func ToggleHostedFullscreen(ctx context.Context, router DisplayRouter, vm DisplayVM) (fullscreen bool, handled bool, err error) {
+	id, name, _, caps := vm.DisplayIdentity()
+	if router == nil || !driver.HasCapability(caps, driver.CapNativeDisplay) {
 		return false, false, nil
 	}
-	drv, err := router.DriverByID(vm.DriverID)
-	if err != nil {
-		return false, false, nil
-	}
-	nd, ok := driver.NativeDisplayDriverOf(drv)
-	if !ok {
+	nd, _, err := router.DisplayDrivers(id)
+	if err != nil || nd == nil {
 		return false, false, nil
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	state, err := nd.DisplayState(opCtx, vm.Name)
+	state, err := nd.DisplayState(opCtx, name)
 	if err != nil {
 		return false, true, err
 	}
-	fs, err := nd.SetFullscreen(opCtx, vm.Name, !state.Fullscreen)
+	fs, err := nd.SetFullscreen(opCtx, name, !state.Fullscreen)
 	return fs, true, err
 }
 
 // FocusHostedDisplay focuses a hosted VM's native display window or driver
 // viewer when the instance advertises CapNativeDisplay or CapWindow.
-func FocusHostedDisplay(ctx context.Context, router *driver.Router, info driver.VMInfo) (handled bool, err error) {
+func FocusHostedDisplay(ctx context.Context, router DisplayRouter, info DisplayVM) (handled bool, err error) {
+	id, name, state, caps := info.DisplayIdentity()
 	if router == nil {
 		return false, nil
 	}
-	drv, err := router.DriverByID(info.DriverID)
+	nd, wd, err := router.DisplayDrivers(id)
 	if err != nil {
 		return false, nil
 	}
-	if driver.HasCapability(info.Capabilities, driver.CapNativeDisplay) {
-		if nd, ok := driver.NativeDisplayDriverOf(drv); ok {
-			opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			return true, nd.FocusDisplay(opCtx, info.Name)
-		}
+	if driver.HasCapability(caps, driver.CapNativeDisplay) && nd != nil {
+		opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return true, nd.FocusDisplay(opCtx, name)
 	}
-	if driver.HasCapability(info.Capabilities, driver.CapWindow) {
-		if info.State != "running" {
+	if driver.HasCapability(caps, driver.CapWindow) {
+		if state != "running" {
 			return true, driver.ErrVMNotRunning
 		}
-		wd, ok := driver.WindowDriverOf(drv)
-		if !ok {
+		if wd == nil {
 			return false, nil
 		}
 		opCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		return true, wd.ShowWindow(opCtx, info.Name)
+		return true, wd.ShowWindow(opCtx, name)
 	}
 	return false, nil
 }

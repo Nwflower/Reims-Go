@@ -152,7 +152,10 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 	}
 
 	var disks []DiskConfig
-	diskPath := firstNonEmpty(driverutil.StringOpt(opts, "disk"), driverutil.StringOpt(opts, "disk_path"))
+	diskPath := driverutil.StringOpt(opts, "disk")
+	if diskPath == "" {
+		diskPath = driverutil.StringOpt(opts, "disk_path")
+	}
 	if diskPath != "" {
 		readonly := false
 		if v, ok, err := driverutil.BoolOpt(opts, "disk_readonly"); err == nil && ok {

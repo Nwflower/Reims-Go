@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/linux/vmmdriver"
+	"github.com/Nwflower/reims-go/internal/linux/vmmproto"
 	"github.com/Nwflower/reims-go/internal/nativemode/budget"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/overlay"
@@ -185,12 +185,12 @@ func (p *scriptedVMMProc) Kill() error {
 
 type scriptedLauncher struct {
 	mu       sync.Mutex
-	onLaunch func(attempt int, exe string, args []string) (vmmdriver.Process, error)
+	onLaunch func(attempt int, exe string, args []string) (vmmproto.Process, error)
 	attempts int
 	allArgs  [][]string
 }
 
-func (l *scriptedLauncher) Launch(_ context.Context, exe string, args []string) (vmmdriver.Process, error) {
+func (l *scriptedLauncher) Launch(_ context.Context, exe string, args []string) (vmmproto.Process, error) {
 	l.mu.Lock()
 	l.attempts++
 	attempt := l.attempts
@@ -241,14 +241,14 @@ func (o *recordingOverlay) UpdateSync(st overlay.CardState) error {
 	return nil
 }
 
-func testVMConfig() vmmdriver.VMConfig {
-	return vmmdriver.VMConfig{
+func testVMConfig() vmmproto.VMConfig {
+	return vmmproto.VMConfig{
 		Schema:    1,
 		Name:      "e2e-ubuntu",
 		CPUs:      2,
 		MemoryMiB: 2048,
-		Boot:      vmmdriver.BootConfig{Kernel: "/boot/vmlinuz"},
-		Display:   &vmmdriver.DisplayConfig{Enabled: true, Width: 1920, Height: 1080, Window: true},
+		Boot:      vmmproto.BootConfig{Kernel: "/boot/vmlinuz"},
+		Display:   &vmmproto.DisplayConfig{Enabled: true, Width: 1920, Height: 1080, Window: true},
 	}
 }
 
@@ -260,7 +260,7 @@ func TestE2EWindowsNativeModeHappyPathWithV15Corpus(t *testing.T) {
 
 	var proc *scriptedVMMProc
 	launcher := &scriptedLauncher{
-		onLaunch: func(_ int, _ string, _ []string) (vmmdriver.Process, error) {
+		onLaunch: func(_ int, _ string, _ []string) (vmmproto.Process, error) {
 			proc = newScriptedVMMProc(
 				t,
 				21768,
@@ -374,7 +374,7 @@ func TestE2EStaleWindowGenRebuildAndStaleSessionGenRejection(t *testing.T) {
 
 	var proc *scriptedVMMProc
 	launcher := &scriptedLauncher{
-		onLaunch: func(_ int, _ string, _ []string) (vmmdriver.Process, error) {
+		onLaunch: func(_ int, _ string, _ []string) (vmmproto.Process, error) {
 			proc = newScriptedVMMProc(
 				t,
 				5151,
@@ -461,7 +461,7 @@ func TestE2EUnconfirmedOSExitAndPreSpawnAndSingleWaitFaultInjection(t *testing.T
 	// 1. Unconfirmed OS exit blocks host restore & preserves WAL!
 	events := make(chan supervisor.PromptEvent, 32)
 	launcher := &scriptedLauncher{
-		onLaunch: func(_ int, _ string, _ []string) (vmmdriver.Process, error) {
+		onLaunch: func(_ int, _ string, _ []string) (vmmproto.Process, error) {
 			p := newScriptedVMMProc(t, 6161, []string{"display.first_frame", "display.window_state", "input.hotkey"}, "")
 			go func() {
 				p.emitLine(corpus["ready_v1"])
@@ -531,7 +531,7 @@ func TestE2EUnconfirmedOSExitAndPreSpawnAndSingleWaitFaultInjection(t *testing.T
 	// 3. Pre-ready timeout MUST call underlying Process.Wait() AT MOST ONCE (P1-1)!
 	var timeoutProc *scriptedVMMProc
 	timeoutLauncher := &scriptedLauncher{
-		onLaunch: func(_ int, _ string, _ []string) (vmmdriver.Process, error) {
+		onLaunch: func(_ int, _ string, _ []string) (vmmproto.Process, error) {
 			timeoutProc = newScriptedVMMProc(t, 6262, nil, "")
 			return timeoutProc, nil // never emits ready
 		},
@@ -567,7 +567,7 @@ func TestE2EUnconfirmedOSExitAndPreSpawnAndSingleWaitFaultInjection(t *testing.T
 
 	// 4. Fullscreen without engine input.hotkey AND without host hotkey MUST fail closed (P1-6)!
 	noHotkeyLauncher := &scriptedLauncher{
-		onLaunch: func(_ int, _ string, _ []string) (vmmdriver.Process, error) {
+		onLaunch: func(_ int, _ string, _ []string) (vmmproto.Process, error) {
 			p := newScriptedVMMProc(t, 6363, []string{"display.first_frame", "display.window_state"}, "")
 			go p.emitLine(corpus["ready_v1"])
 			return p, nil
@@ -616,7 +616,7 @@ func TestE2EColdRebootExitCode10AndReliableExitDeliveryWhenSinkFull(t *testing.T
 	var alive atomic.Bool
 
 	launcher := &scriptedLauncher{
-		onLaunch: func(attempt int, _ string, _ []string) (vmmdriver.Process, error) {
+		onLaunch: func(attempt int, _ string, _ []string) (vmmproto.Process, error) {
 			alive.Store(true)
 			p := newScriptedVMMProc(t, 7000+attempt, []string{"vm.load_state", "display.first_frame", "display.window_state", "input.hotkey"}, "")
 			go func() {
@@ -628,7 +628,7 @@ func TestE2EColdRebootExitCode10AndReliableExitDeliveryWhenSinkFull(t *testing.T
 				alive.Store(false)
 				if attempt == 1 {
 					p.emitLine(corpus["state_stopped_reboot"])
-					p.finish(vmmdriver.ExitCodeReboot, nil)
+					p.finish(vmmproto.ExitCodeReboot, nil)
 				} else {
 					p.emitLine(corpus["state_stopped_shutdown"])
 					p.finish(0, nil)
@@ -688,7 +688,7 @@ func TestE2EColdRebootExitCode10AndReliableExitDeliveryWhenSinkFull(t *testing.T
 		VMConfig: testVMConfig(),
 		VMDir:    t.TempDir(),
 		Launcher: &scriptedLauncher{
-			onLaunch: func(_ int, _ string, _ []string) (vmmdriver.Process, error) {
+			onLaunch: func(_ int, _ string, _ []string) (vmmproto.Process, error) {
 				discProc = newScriptedVMMProc(t, 7200, []string{"display.first_frame", "display.window_state", "input.hotkey"}, "")
 				go discProc.emitLine(corpus["ready_v1"])
 				return discProc, nil
@@ -727,7 +727,7 @@ func TestE2EColdRebootExitCode10AndReliableExitDeliveryWhenSinkFull(t *testing.T
 		VMConfig: testVMConfig(),
 		VMDir:    t.TempDir(),
 		Launcher: &scriptedLauncher{
-			onLaunch: func(_ int, _ string, _ []string) (vmmdriver.Process, error) {
+			onLaunch: func(_ int, _ string, _ []string) (vmmproto.Process, error) {
 				exitProc = newScriptedVMMProc(t, 7250, []string{"display.first_frame", "display.window_state", "input.hotkey"}, "")
 				go exitProc.emitLine(corpus["ready_v1"])
 				return exitProc, nil
@@ -741,7 +741,7 @@ func TestE2EColdRebootExitCode10AndReliableExitDeliveryWhenSinkFull(t *testing.T
 	if _, err := exitAdapter.Launch(context.Background(), supervisor.LaunchRequest{}); err != nil {
 		t.Fatalf("Launch(exit full sink): %v", err)
 	}
-	exitProc.finish(vmmdriver.ExitCodeReboot, nil)
+	exitProc.finish(vmmproto.ExitCodeReboot, nil)
 	time.Sleep(40 * time.Millisecond)
 	<-exitSink
 	deadline := time.After(2 * time.Second)
@@ -751,7 +751,7 @@ func TestE2EColdRebootExitCode10AndReliableExitDeliveryWhenSinkFull(t *testing.T
 			if ev.Kind == "control_disconnected" {
 				continue
 			}
-			if ev.Kind != "vmm_exited" || ev.ExitCode != vmmdriver.ExitCodeReboot {
+			if ev.Kind != "vmm_exited" || ev.ExitCode != vmmproto.ExitCodeReboot {
 				t.Fatalf("expected reliable vmm_exited(code=10) after draining full sink, got %+v", ev)
 			}
 			return
@@ -796,7 +796,7 @@ func TestD3LegacyBinaryDowngradeAndArtifactFingerprintAndCorpusValidation(t *tes
 		VMConfig: testVMConfig(),
 		VMDir:    t.TempDir(),
 		Launcher: &scriptedLauncher{
-			onLaunch: func(_ int, _ string, _ []string) (vmmdriver.Process, error) {
+			onLaunch: func(_ int, _ string, _ []string) (vmmproto.Process, error) {
 				mismatchProc = newScriptedVMMProc(t, 7300, []string{"display.first_frame", "display.window_state", "input.hotkey"}, "")
 				go func() {
 					mismatchProc.emitLine(corpus["ready_v1"])

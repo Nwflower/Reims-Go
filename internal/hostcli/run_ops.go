@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/linux/vmmdriver"
+	"github.com/Nwflower/reims-go/internal/linux/vmmproto"
 	"github.com/Nwflower/reims-go/internal/nativemode/budget"
 	"github.com/Nwflower/reims-go/internal/nativemode/handoff"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
@@ -592,7 +592,7 @@ func cmdRun(args []string, out io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("read VM config %s: %w", *configPath, err)
 		}
-		var vmCfg vmmdriver.VMConfig
+		var vmCfg vmmproto.VMConfig
 		if err := json.Unmarshal(rawCfg, &vmCfg); err != nil {
 			return fmt.Errorf("parse VM config: %w", err)
 		}
@@ -609,7 +609,7 @@ func cmdRun(args []string, out io.Writer) error {
 		if vmCfg.MemoryMiB > 0 {
 			guestRAM = uint64(vmCfg.MemoryMiB)
 		}
-		driverID = vmmdriver.DriverID
+		driverID = vmmproto.DriverID
 		va := vmmadapter.New(vmmadapter.Config{
 			VMConfig:             vmCfg,
 			VMDir:                dir,

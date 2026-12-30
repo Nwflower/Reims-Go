@@ -1,6 +1,6 @@
 //go:build windows
 
-package host
+package window
 
 import (
 	"errors"
@@ -13,6 +13,14 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+type MonitorInfo struct {
+	Size    uint32
+	Monitor WindowRect
+	Work    WindowRect
+	Flags   uint32
+	Device  [32]uint16
+}
 
 var (
 	procIsWindow                 = user32.NewProc("IsWindow")
@@ -64,7 +72,7 @@ var (
 )
 
 func enumDisplayWindow(hwnd, _ uintptr) uintptr {
-	if displayWindowTargets[windowPID(hwnd)] {
+	if displayWindowTargets[PID(hwnd)] {
 		displayWindowMatches = append(displayWindowMatches, hwnd)
 	}
 	return 1
@@ -77,7 +85,7 @@ var defaultDisplayWindowFilter = DisplayWindowFilter{
 }
 
 func matchDisplayWindow(hwnd uintptr, pid uint32, filter DisplayWindowFilter) (int64, bool) {
-	if hwnd == 0 || windowPID(hwnd) != pid {
+	if hwnd == 0 || PID(hwnd) != pid {
 		return 0, false
 	}
 	if visible, _, _ := procIsWindowVisible.Call(hwnd); visible == 0 {
@@ -103,14 +111,14 @@ func matchDisplayWindow(hwnd uintptr, pid uint32, filter DisplayWindowFilter) (i
 	return displayClientArea(hwnd, filter.MinWidth, filter.MinHeight, filter.AllowMinimizedRestored)
 }
 
-func isProcessDisplayWindow(hwnd uintptr, pid uint32) bool {
+func IsProcessDisplayWindow(hwnd uintptr, pid uint32) bool {
 	_, ok := matchDisplayWindow(hwnd, pid, defaultDisplayWindowFilter)
 	return ok
 }
 
 func IsForegroundDisplayWindow(hwnd uintptr, pid uint32) bool {
 	fg, _, _ := procGetForegroundWindow.Call()
-	return fg == hwnd && isProcessDisplayWindow(hwnd, pid)
+	return fg == hwnd && IsProcessDisplayWindow(hwnd, pid)
 }
 
 func displayClientArea(hwnd uintptr, minW, minH int32, allowMinimized bool) (int64, bool) {
@@ -157,11 +165,6 @@ func displayClientArea(hwnd uintptr, minW, minH int32, allowMinimized bool) (int
 	return int64(w) * int64(h), true
 }
 
-// ProcessDisplayWindow finds the VM's display window, preferring the foreground display.
-func ProcessDisplayWindow(pid uint32) uintptr {
-	return ProcessTreeDisplayWindow([]uint32{pid})
-}
-
 // ProcessTreeDisplayWindow finds the display window of a VM whose processes
 // are pids (a launcher and the processes it started), preferring the
 // foreground display.
@@ -183,7 +186,7 @@ func FindProcessDisplayWindow(pids []uint32, filter DisplayWindowFilter) uintptr
 	}
 	fg, _, _ := procGetForegroundWindow.Call()
 	if fg != 0 {
-		if fgPID := windowPID(fg); targets[fgPID] {
+		if fgPID := PID(fg); targets[fgPID] {
 			if _, ok := matchDisplayWindow(fg, fgPID, filter); ok {
 				return fg
 			}
@@ -201,7 +204,7 @@ func FindProcessDisplayWindow(pids []uint32, filter DisplayWindowFilter) uintptr
 		bestArea int64
 	)
 	for _, hwnd := range matches {
-		pid := windowPID(hwnd)
+		pid := PID(hwnd)
 		if !targets[pid] {
 			continue
 		}
@@ -220,24 +223,24 @@ func FindProcessDisplayWindow(pids []uint32, filter DisplayWindowFilter) uintptr
 	return bestHWND
 }
 
-func liveWindowPID(hwnd uintptr) uint32 {
+func LivePID(hwnd uintptr) uint32 {
 	if ok, _, _ := procIsWindow.Call(hwnd); ok == 0 {
 		return 0
 	}
-	return windowPID(hwnd)
+	return PID(hwnd)
 }
 
 func windowIsBorderlessFullscreen(hwnd uintptr, allowIconic bool) bool {
 	if hwnd == 0 {
 		return false
 	}
-	pid := liveWindowPID(hwnd)
+	pid := LivePID(hwnd)
 	if pid == 0 {
 		return false
 	}
 	unlock := fullscreenState.lock(hwnd)
 	defer unlock()
-	if liveWindowPID(hwnd) != pid {
+	if LivePID(hwnd) != pid {
 		return false
 	}
 	if !allowIconic {
@@ -270,22 +273,31 @@ func IsWindowBorderlessFullscreen(hwnd uintptr) bool {
 
 // IsProcessTreeWindowFullscreen is IsProcessWindowFullscreen for a process tree.
 func IsProcessTreeWindowFullscreen(pids []uint32) bool {
-	fullscreenState.prune(liveWindowPID)
+	fullscreenState.prune(LivePID)
 	return windowIsBorderlessFullscreen(ProcessTreeDisplayWindow(pids), true)
+}
+
+// lockDisplayWindow pins the selected window while its frame is changed.
+// Callers recheck its live PID after acquiring the lock to detect handle reuse.
+func lockDisplayWindow(pids []uint32) (hwnd uintptr, pid uint32, unlock func(), err error) {
+	fullscreenState.prune(LivePID)
+	hwnd = ProcessTreeDisplayWindow(pids)
+	if hwnd == 0 {
+		return 0, 0, nil, fmt.Errorf("%w for pids %v", ErrDisplayWindowNotFound, pids)
+	}
+	pid = PID(hwnd)
+	return hwnd, pid, fullscreenState.lock(hwnd), nil
 }
 
 // ToggleProcessTreeWindowFullscreen is ToggleProcessWindowFullscreen for a
 // process tree: the display window may belong to any of pids.
 func ToggleProcessTreeWindowFullscreen(pids []uint32) (bool, error) {
-	fullscreenState.prune(liveWindowPID)
-	hwnd := ProcessTreeDisplayWindow(pids)
-	if hwnd == 0 {
-		return false, fmt.Errorf("%w for pids %v", ErrDisplayWindowNotFound, pids)
+	hwnd, pid, unlock, err := lockDisplayWindow(pids)
+	if err != nil {
+		return false, err
 	}
-	pid := windowPID(hwnd)
-	unlock := fullscreenState.lock(hwnd)
 	defer unlock()
-	if liveWindowPID(hwnd) != pid {
+	if LivePID(hwnd) != pid {
 		return false, fmt.Errorf("%w for pid %d", ErrDisplayWindowNotFound, pid)
 	}
 	style, err := getWindowLong(hwnd, gwlStyle)
@@ -305,7 +317,7 @@ func ToggleProcessTreeWindowFullscreen(pids []uint32) (bool, error) {
 	monitorRect := WindowRect(monitor.Monitor)
 	wasFullscreen := isBorderlessFullscreenRect(style, rect, monitorRect)
 	if iconic != 0 {
-		if liveWindowPID(hwnd) != pid {
+		if LivePID(hwnd) != pid {
 			return false, fmt.Errorf("%w for pid %d", ErrDisplayWindowNotFound, pid)
 		}
 		procShowWindow.Call(hwnd, swRestore)
@@ -322,7 +334,7 @@ func ToggleProcessTreeWindowFullscreen(pids []uint32) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if liveWindowPID(hwnd) != pid {
+	if LivePID(hwnd) != pid {
 		return false, fmt.Errorf("%w for pid %d", ErrDisplayWindowNotFound, pid)
 	}
 	current := savedWindowState{pid: pid, style: style, exStyle: exStyle, placement: placement}
@@ -382,9 +394,9 @@ func getWindowPlacement(hwnd uintptr) (windowPlacement, error) {
 	return placement, nil
 }
 
-func getFullscreenGeometry(hwnd, exStyle uintptr, minimized bool, saved savedWindowState) (WindowRect, monitorInfoExW, error) {
+func getFullscreenGeometry(hwnd, exStyle uintptr, minimized bool, saved savedWindowState) (WindowRect, MonitorInfo, error) {
 	var rect WindowRect
-	var monitor monitorInfoExW
+	var monitor MonitorInfo
 	hmon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
 	monitor.Size = uint32(unsafe.Sizeof(monitor))
 	if ok, _, err := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&monitor))); ok == 0 {
@@ -444,7 +456,7 @@ func resizeWindowFrame(hwnd, style, exStyle uintptr, rect WindowRect) error {
 	if err := setWindowFrameStyles(hwnd, style, exStyle); err != nil {
 		return err
 	}
-	return setWindowRect(hwnd, rect, swpNoOwnerZOrder|swpFrameChanged|swpShowWindow)
+	return SetWindowRect(hwnd, rect, swpNoOwnerZOrder|swpFrameChanged|swpShowWindow)
 }
 
 func restoreWindowState(hwnd uintptr, state savedWindowState) error {
@@ -454,10 +466,10 @@ func restoreWindowState(hwnd uintptr, state savedWindowState) error {
 	if ok, _, err := procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&state.placement))); ok == 0 {
 		return fmt.Errorf("SetWindowPlacement: %w", err)
 	}
-	return setWindowRect(hwnd, WindowRect{}, swpNoMove|swpNoSize|swpNoZOrder|swpNoOwnerZOrder|swpFrameChanged)
+	return SetWindowRect(hwnd, WindowRect{}, swpNoMove|swpNoSize|swpNoZOrder|swpNoOwnerZOrder|swpFrameChanged)
 }
 
-func setWindowRect(hwnd uintptr, rect WindowRect, flags uintptr) error {
+func SetWindowRect(hwnd uintptr, rect WindowRect, flags uintptr) error {
 	ok, _, err := procSetWindowPos.Call(hwnd, hwndTop, uintptr(rect.Left), uintptr(rect.Top),
 		uintptr(rect.Right-rect.Left), uintptr(rect.Bottom-rect.Top), flags)
 	if ok == 0 {
@@ -467,7 +479,7 @@ func setWindowRect(hwnd uintptr, rect WindowRect, flags uintptr) error {
 }
 
 func rollbackWindowState(hwnd uintptr, state savedWindowState, cause error) error {
-	if liveWindowPID(hwnd) == state.pid {
+	if LivePID(hwnd) == state.pid {
 		if err := restoreWindowState(hwnd, state); err != nil {
 			return errors.Join(cause, fmt.Errorf("restore display window after failure: %w", err))
 		}

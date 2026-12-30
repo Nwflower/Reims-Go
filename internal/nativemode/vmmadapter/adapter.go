@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/linux/vmmdriver"
+	"github.com/Nwflower/reims-go/internal/contracts/driver"
+	"github.com/Nwflower/reims-go/internal/linux/vmmproto"
 	"github.com/Nwflower/reims-go/internal/nativemode/firstframe"
 	"github.com/Nwflower/reims-go/internal/nativemode/overlay"
 	"github.com/Nwflower/reims-go/internal/nativemode/prociso"
@@ -45,10 +45,10 @@ type OSProcessAliveFunc func(pid uint32, createTime100ns int64) (bool, error)
 
 // Config configures a concrete reims-vmm RuntimeAdapter for supervisor.Supervisor.
 type Config struct {
-	VMConfig             vmmdriver.VMConfig
+	VMConfig             vmmproto.VMConfig
 	VMDir                string
 	VMMPath              string
-	Launcher             vmmdriver.Launcher
+	Launcher             vmmproto.Launcher
 	RuntimeJob           *prociso.RuntimeJob
 	BinaryCaps           *BinaryCapabilities
 	NativeOpts           NativeLaunchOptions
@@ -69,7 +69,7 @@ type runtimeJobLauncher struct {
 	workDir   string
 }
 
-func (l runtimeJobLauncher) Launch(ctx context.Context, exe string, args []string) (vmmdriver.Process, error) {
+func (l runtimeJobLauncher) Launch(ctx context.Context, exe string, args []string) (vmmproto.Process, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -79,7 +79,7 @@ func (l runtimeJobLauncher) Launch(ctx context.Context, exe string, args []strin
 // singleWaitProcess guarantees the underlying Process.Wait() is invoked at most
 // once across monitorExit and error recovery paths (P1-1).
 type singleWaitProcess struct {
-	vmmdriver.Process
+	vmmproto.Process
 	once sync.Once
 	code int
 	err  error
@@ -95,11 +95,11 @@ func (p *singleWaitProcess) Wait() (int, error) {
 type activeSession struct {
 	*supervisor.RuntimeSession
 	proc        *singleWaitProcess
-	client      *vmmdriver.ControlClient
+	client      *vmmproto.ControlClient
 	stopForward func()
 }
 
-// Adapter implements supervisor.RuntimeAdapter backed by vmmdriver.ControlClient,
+// Adapter implements supervisor.RuntimeAdapter backed by vmmproto.ControlClient,
 // suspended-create RuntimeJob isolation, D3 capability-probed CLI construction,
 // FirstFrameGate, and fail-closed OS exit confirmation.
 type Adapter struct {
@@ -111,7 +111,7 @@ type Adapter struct {
 	opMu sync.Mutex
 
 	mu        sync.Mutex
-	gen       vmmdriver.SessionGenCounter
+	gen       vmmproto.SessionGenCounter
 	current   *activeSession
 	lastArgs  []string
 	lastCaps  BinaryCapabilities
@@ -134,7 +134,7 @@ func New(cfg Config) *Adapter {
 	cfg.ACPIShutdownTimeout = base.ACPIShutdownTimeout
 	cfg.ForceShutdownTimeout = base.ForceShutdownTimeout
 	if cfg.ProbeHostWindow == nil {
-		cfg.ProbeHostWindow = vmmdriver.DefaultHostWindowStateProbe
+		cfg.ProbeHostWindow = vmmproto.DefaultHostWindowStateProbe
 	}
 	return &Adapter{
 		RuntimeAdapterBase: base,
@@ -248,7 +248,7 @@ func (a *Adapter) Launch(ctx context.Context, req supervisor.LaunchRequest) (sup
 			launcher = runtimeJobLauncher{job: a.cfg.RuntimeJob, workDir: a.cfg.VMDir, onSpawned: req.OnSpawned}
 			req.OnSpawned = nil // runtime job publishes before ResumeThread
 		} else {
-			launcher = vmmdriver.DefaultLauncher()
+			launcher = vmmproto.DefaultLauncher()
 		}
 	}
 	exe := a.cfg.VMMPath
@@ -293,7 +293,7 @@ func (a *Adapter) Launch(ctx context.Context, req supervisor.LaunchRequest) (sup
 	readyCtx, cancelReady := context.WithTimeout(ctx, a.cfg.ReadyTimeout)
 	defer cancelReady()
 
-	client, _, err := vmmdriver.StartControlClient(readyCtx, proc, func(st vmmdriver.ExitStatus) {
+	client, _, err := vmmproto.StartControlClient(readyCtx, proc, func(st vmmproto.ExitStatus) {
 		sess.MarkExited(st.Code, st.Err)
 		a.emitPromptReliable(supervisor.PromptEvent{
 			Kind:       "vmm_exited",
@@ -306,7 +306,7 @@ func (a *Adapter) Launch(ctx context.Context, req supervisor.LaunchRequest) (sup
 		// even if monitorExit also awaited it (P1-1).
 		go func() {
 			code, wErr := proc.Wait()
-			st := vmmdriver.ClassifyExitCode(code, wErr)
+			st := vmmproto.ClassifyExitCode(code, wErr)
 			sess.MarkExited(st.Code, st.Err)
 		}()
 		return launchInfo, err
@@ -364,7 +364,7 @@ func buildSuspendOption() overlay.SuspendOption {
 	}
 }
 
-func (a *Adapter) forwardControlEvents(gen uint64, sess *activeSession, events <-chan vmmdriver.ControlEvent, stop <-chan struct{}) {
+func (a *Adapter) forwardControlEvents(gen uint64, sess *activeSession, events <-chan vmmproto.ControlEvent, stop <-chan struct{}) {
 	for {
 		select {
 		case <-stop:
@@ -429,7 +429,7 @@ func (a *Adapter) WaitFirstFrame(ctx context.Context, sessionGen uint64) (firstf
 	if err != nil {
 		return firstframe.Result{}, err
 	}
-	return vmmdriver.WaitClientFirstFrame(
+	return vmmproto.WaitClientFirstFrame(
 		ctx,
 		sess.client,
 		sess.PID,
@@ -439,15 +439,15 @@ func (a *Adapter) WaitFirstFrame(ctx context.Context, sessionGen uint64) (firstf
 			_, gErr := a.sessionForGen(sessionGen)
 			return gErr == nil && !sess.IsExited()
 		},
-		vmmdriver.HostWindowStateProbe(a.cfg.ProbeHostWindow),
+		vmmproto.HostWindowStateProbe(a.cfg.ProbeHostWindow),
 	)
 }
 
-func mapGracefulOutcome(o vmmdriver.GracefulOutcome) supervisor.GracefulOutcome {
+func mapGracefulOutcome(o vmmproto.GracefulOutcome) supervisor.GracefulOutcome {
 	switch o {
-	case vmmdriver.GracefulNotSent:
+	case vmmproto.GracefulNotSent:
 		return supervisor.GracefulNotSent
-	case vmmdriver.GracefulSentAck:
+	case vmmproto.GracefulSentAck:
 		return supervisor.GracefulSentAck
 	default:
 		return supervisor.GracefulIndeterminate

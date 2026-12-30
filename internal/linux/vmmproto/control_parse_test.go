@@ -1,4 +1,4 @@
-package vmmdriver
+package vmmproto
 
 import (
 	"bytes"
@@ -36,7 +36,7 @@ func BenchmarkControlReadLoopParse(b *testing.B) {
 func BenchmarkEventRingPush(b *testing.B) {
 	var bus controlEventBus
 	ev := ControlEvent{Event: "state"}
-	for range maxControlEventRing {
+	for range MaxControlEventRing {
 		bus.record(ev)
 	}
 	b.ReportAllocs()
@@ -47,14 +47,14 @@ func BenchmarkEventRingPush(b *testing.B) {
 
 func TestEventRingWrapOrder(t *testing.T) {
 	var bus controlEventBus
-	const total = 3*maxControlEventRing + 11
+	const total = 3*MaxControlEventRing + 11
 	for i := range total {
 		bus.record(ControlEvent{Event: "state", FrameCount: uint64(i)})
 	}
 	bus.close()
 	ch, _, _, unsub := bus.subscribeWithSnapshot()
 	defer unsub()
-	for i := total - maxControlEventRing; i < total; i++ {
+	for i := total - MaxControlEventRing; i < total; i++ {
 		if ev, ok := <-ch; !ok || ev.FrameCount != uint64(i) {
 			t.Fatalf("want %d got %+v", i, ev)
 		}

@@ -1,6 +1,6 @@
 //go:build windows
 
-package host
+package paging
 
 import (
 	"encoding/binary"
@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode/utf16"
 	"unsafe"
 
@@ -87,12 +88,6 @@ func pagingFileVolume(ntPath string) string {
 // and free volume space so native-mode budget sampling can reuse the exact same
 // expansion headroom calculation without double-counting Report.CommitAvailGB.
 func ProbePagingFiles() ([]PagingFile, error) {
-	return probePagingFiles()
-}
-
-// probePagingFiles lists the paging files in use with their maximum size and
-// their volume's free space. An empty list (paging file disabled) is valid.
-func probePagingFiles() ([]PagingFile, error) {
 	size := 16 * 1024
 	for {
 		buf := make([]byte, size)
@@ -119,7 +114,7 @@ func probePagingFiles() ([]PagingFile, error) {
 			if vol == "" {
 				continue
 			}
-			free, ok := probeFreeDiskGB(vol)
+			free, ok := FreeDiskGB(vol)
 			if !ok {
 				continue
 			}
@@ -132,4 +127,28 @@ func probePagingFiles() ([]PagingFile, error) {
 		}
 		return files, nil
 	}
+}
+
+var procGetDiskFreeSpaceExW = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetDiskFreeSpaceExW")
+
+func FreeDiskGB(path string) (float64, bool) {
+	vol := filepath.VolumeName(path)
+	if vol != "" {
+		path = vol + `\`
+	}
+	p, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, false
+	}
+	var freeBytesAvail, totalBytes, totalFree uint64
+	r, _, _ := procGetDiskFreeSpaceExW.Call(
+		uintptr(unsafe.Pointer(p)),
+		uintptr(unsafe.Pointer(&freeBytesAvail)),
+		uintptr(unsafe.Pointer(&totalBytes)),
+		uintptr(unsafe.Pointer(&totalFree)),
+	)
+	if r == 0 {
+		return 0, false
+	}
+	return float64(freeBytesAvail) / (1024 * 1024 * 1024), true
 }

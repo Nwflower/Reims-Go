@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/Nwflower/reims-go/internal/host/paging"
 	"golang.org/x/sys/windows"
 )
 
@@ -21,7 +22,6 @@ var (
 	procGetLogicalProcessorInformationEx = kernel32.NewProc("GetLogicalProcessorInformationEx")
 	procGetSystemCpuSetInformation       = kernel32.NewProc("GetSystemCpuSetInformation")
 	procGlobalMemoryStatusEx             = kernel32.NewProc("GlobalMemoryStatusEx")
-	procGetDiskFreeSpaceExW              = kernel32.NewProc("GetDiskFreeSpaceExW")
 	procDeviceIoControl                  = kernel32.NewProc("DeviceIoControl")
 	procOpenProcess                      = kernel32.NewProc("OpenProcess")
 	procSetProcessAffinityMask           = kernel32.NewProc("SetProcessAffinityMask")
@@ -377,7 +377,7 @@ func probeCommitGB() (limitGB, availGB, growthGB float64, ok bool) {
 	}
 	const gb = 1024 * 1024 * 1024
 	limitGB, availGB = float64(ms.TotalPageFile)/gb, float64(ms.AvailPageFile)/gb
-	files, err := probePagingFiles()
+	files, err := ProbePagingFiles()
 	if err != nil {
 		return limitGB, availGB, 0, true
 	}
@@ -400,27 +400,7 @@ func CommitAvailGB() (float64, bool) {
 	return avail, ok
 }
 
-func probeFreeDiskGB(path string) (float64, bool) {
-	vol := filepath.VolumeName(path)
-	if vol != "" {
-		path = vol + `\`
-	}
-	p, err := syscall.UTF16PtrFromString(path)
-	if err != nil {
-		return 0, false
-	}
-	var freeBytesAvail, totalBytes, totalFree uint64
-	r, _, _ := procGetDiskFreeSpaceExW.Call(
-		uintptr(unsafe.Pointer(p)),
-		uintptr(unsafe.Pointer(&freeBytesAvail)),
-		uintptr(unsafe.Pointer(&totalBytes)),
-		uintptr(unsafe.Pointer(&totalFree)),
-	)
-	if r == 0 {
-		return 0, false
-	}
-	return float64(freeBytesAvail) / (1024 * 1024 * 1024), true
-}
+func probeFreeDiskGB(path string) (float64, bool) { return paging.FreeDiskGB(path) }
 
 // probeDriveType detects whether path resides on a local SSD or HDD (via
 // IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS and MSFT_PhysicalDisk), USB external

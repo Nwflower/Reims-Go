@@ -8,8 +8,6 @@ import (
 	"os"
 )
 
-func ProcessCreateTime(uint32) (int64, bool) { return 0, false }
-
 // ErrOtherProcess: the PID now names a process other than the one expected.
 var ErrOtherProcess = errors.New("pid belongs to another process")
 

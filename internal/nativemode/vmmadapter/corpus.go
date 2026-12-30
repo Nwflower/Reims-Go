@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/Nwflower/reims-go/internal/linux/vmmdriver"
+	"github.com/Nwflower/reims-go/internal/linux/vmmproto"
 )
 
 // CorpusSchemaVersion identifies the shared v1.5 wire contract fixture schema
@@ -104,16 +104,16 @@ func ValidateWireLine(raw []byte) error {
 	}
 	switch envelope.Event {
 	case "ready":
-		var ev vmmdriver.ReadyEvent
+		var ev vmmproto.ReadyEvent
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return fmt.Errorf("decode ready: %w", err)
 		}
-		if ev.Protocol != vmmdriver.ControlProtocolVersion {
-			return fmt.Errorf("ready protocol=%d, want %d", ev.Protocol, vmmdriver.ControlProtocolVersion)
+		if ev.Protocol != vmmproto.ControlProtocolVersion {
+			return fmt.Errorf("ready protocol=%d, want %d", ev.Protocol, vmmproto.ControlProtocolVersion)
 		}
 		return nil
 	case "display.window_state":
-		var ev vmmdriver.ControlEvent
+		var ev vmmproto.ControlEvent
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return fmt.Errorf("decode display.window_state: %w", err)
 		}
@@ -122,7 +122,7 @@ func ValidateWireLine(raw []byte) error {
 		}
 		return nil
 	case "display.first_frame":
-		var ev vmmdriver.ControlEvent
+		var ev vmmproto.ControlEvent
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return fmt.Errorf("decode display.first_frame: %w", err)
 		}
@@ -131,7 +131,7 @@ func ValidateWireLine(raw []byte) error {
 		}
 		return nil
 	case "input.hotkey":
-		var ev vmmdriver.ControlEvent
+		var ev vmmproto.ControlEvent
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return fmt.Errorf("decode input.hotkey: %w", err)
 		}
@@ -140,7 +140,7 @@ func ValidateWireLine(raw []byte) error {
 		}
 		return nil
 	case "state":
-		var ev vmmdriver.ControlEvent
+		var ev vmmproto.ControlEvent
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return fmt.Errorf("decode state: %w", err)
 		}

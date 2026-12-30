@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/contracts/driver"
+	"github.com/Nwflower/reims-go/internal/host/window"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 )
 
@@ -284,13 +284,13 @@ func (b *RuntimeAdapterBase) FocusGuest(_ context.Context, sessionGen uint64) er
 // FocusSessionWindow verifies process creation time before focusing the guest window.
 func FocusSessionWindow(s *RuntimeSession) error {
 	if s.PID == 0 || s.CreateTime100ns == 0 {
-		return host.ErrDisplayWindowNotFound
+		return window.ErrDisplayWindowNotFound
 	}
-	if curCT, ok := host.ProcessCreateTime(s.PID); !ok || curCT != s.CreateTime100ns {
+	if curCT, ok := window.ProcessCreateTime(s.PID); !ok || curCT != s.CreateTime100ns {
 		return fmt.Errorf("guest pid %d identity mismatch", s.PID)
 	}
-	if !host.FocusProcessTreeWindow([]uint32{s.PID}) {
-		return host.ErrDisplayWindowNotFound
+	if !window.FocusProcessTreeWindow([]uint32{s.PID}) {
+		return window.ErrDisplayWindowNotFound
 	}
 	return nil
 }

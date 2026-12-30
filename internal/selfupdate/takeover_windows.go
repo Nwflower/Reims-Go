@@ -28,6 +28,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/prociso"
 	"github.com/Nwflower/reims-go/internal/tray"
+	"github.com/Nwflower/reims-go/internal/updatesupport"
 	"github.com/Nwflower/reims-go/internal/version"
 	"golang.org/x/sys/windows"
 )
@@ -88,7 +89,7 @@ func discoverClient(legacyPID uint32) (*corectl.Client, uint32, error) {
 func Takeover(legacyPID uint32, relaunchArgs []string, windowPID func() uint32) (taken bool, err error) {
 	// The compatibility probe runs the old client's version command. Never
 	// launch that executable with elevated privileges inherited from this one.
-	if devBuild || windows.GetCurrentProcessToken().IsElevated() {
+	if updatesupport.DevBuild || windows.GetCurrentProcessToken().IsElevated() {
 		return false, nil
 	}
 	core, pid, err := discoverClient(legacyPID)

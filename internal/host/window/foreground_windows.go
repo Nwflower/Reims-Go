@@ -1,22 +1,29 @@
 //go:build windows
 
-package host
+package window
 
 import (
 	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
-	procEnumWindows       = user32.NewProc("EnumWindows")
-	procIsWindowVisible   = user32.NewProc("IsWindowVisible")
-	procIsIconic          = user32.NewProc("IsIconic")
-	procShowWindow        = user32.NewProc("ShowWindow")
-	procSetForegroundWin  = user32.NewProc("SetForegroundWindow")
-	procBringWindowToTop  = user32.NewProc("BringWindowToTop")
-	procAttachThreadInput = user32.NewProc("AttachThreadInput")
+	user32                       = windows.NewLazySystemDLL("user32.dll")
+	procGetForegroundWindow      = user32.NewProc("GetForegroundWindow")
+	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
+	procGetCurrentThreadId       = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetCurrentThreadId")
+	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
+	procEnumWindows              = user32.NewProc("EnumWindows")
+	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
+	procIsIconic                 = user32.NewProc("IsIconic")
+	procShowWindow               = user32.NewProc("ShowWindow")
+	procSetForegroundWin         = user32.NewProc("SetForegroundWindow")
+	procBringWindowToTop         = user32.NewProc("BringWindowToTop")
+	procAttachThreadInput        = user32.NewProc("AttachThreadInput")
 )
 
 const swRestore = 9
@@ -28,10 +35,10 @@ func ForegroundPID() uint32 {
 	if hwnd == 0 {
 		return 0
 	}
-	return windowPID(hwnd)
+	return PID(hwnd)
 }
 
-func windowPID(hwnd uintptr) uint32 {
+func PID(hwnd uintptr) uint32 {
 	var pid uint32
 	_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 	return pid
@@ -44,20 +51,6 @@ var (
 	focusEnumTargets map[uint32]bool
 	focusEnumFound   uintptr
 )
-
-// ForegroundInPIDs reports whether the foreground window belongs to one of pids.
-func ForegroundInPIDs(pids []uint32) bool {
-	fg := ForegroundPID()
-	if fg == 0 {
-		return false
-	}
-	for _, pid := range pids {
-		if pid == fg {
-			return true
-		}
-	}
-	return false
-}
 
 func enumFocusWindowProc(hwnd uintptr, _ uintptr) uintptr {
 	vis, _, _ := procIsWindowVisible.Call(hwnd)

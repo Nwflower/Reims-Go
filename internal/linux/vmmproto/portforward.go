@@ -1,4 +1,4 @@
-package vmmdriver
+package vmmproto
 
 import (
 	"encoding/json"

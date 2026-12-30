@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/linux/vmmdriver"
+	"github.com/Nwflower/reims-go/internal/contracts/driver"
+	"github.com/Nwflower/reims-go/internal/linux/vmmproto"
 	"github.com/Nwflower/reims-go/internal/nativemode/firstframe"
 	"github.com/Nwflower/reims-go/internal/nativemode/overlay"
 	"github.com/Nwflower/reims-go/internal/nativemode/prociso"
@@ -149,7 +149,7 @@ type Config struct {
 	ACPIShutdownTimeout  time.Duration
 	ForceShutdownTimeout time.Duration
 	PromptSink           chan<- supervisor.PromptEvent
-	ProbeHostWindow      vmmdriver.HostWindowStateProbe
+	ProbeHostWindow      vmmproto.HostWindowStateProbe
 	VerifyOSProcessAlive func(pid uint32, createTime100ns int64) (bool, error)
 }
 
@@ -180,7 +180,7 @@ type Adapter struct {
 	cfg       Config
 	opMu      sync.Mutex
 	mu        sync.Mutex
-	gen       vmmdriver.SessionGenCounter
+	gen       vmmproto.SessionGenCounter
 	current   *qemuSession
 	lastArgs  []string
 	closedCh  chan struct{}
@@ -203,7 +203,7 @@ func New(cfg Config) *Adapter {
 		cfg.QMPNetwork = "unix"
 	}
 	if cfg.ProbeHostWindow == nil {
-		cfg.ProbeHostWindow = vmmdriver.DefaultHostWindowStateProbe
+		cfg.ProbeHostWindow = vmmproto.DefaultHostWindowStateProbe
 	}
 	return &Adapter{
 		RuntimeAdapterBase: supervisor.NewRuntimeAdapterBase(

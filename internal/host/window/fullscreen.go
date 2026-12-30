@@ -1,4 +1,6 @@
-package host
+// Package window handles process identity, display selection and window state
+// independently of desktop dialogs and locale catalogs.
+package window
 
 import (
 	"errors"

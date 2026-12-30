@@ -3,13 +3,11 @@ package displayctl
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"testing"
 
-	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/contracts/driver"
 	"github.com/Nwflower/reims-go/internal/host"
-	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
 type stubDriver struct {
@@ -21,32 +19,20 @@ type stubDriver struct {
 	showCalls  int
 }
 
-func (s *stubDriver) ID() string                                    { return s.id }
-func (s *stubDriver) DisplayName() plugin.LocalizedText             { return plugin.LocalizedText{EnUS: s.id} }
-func (s *stubDriver) RuntimeKind() string                           { return "reims-vmm" }
-func (s *stubDriver) RuntimeAPIRange() string                       { return "^1.0.0" }
-func (s *stubDriver) Capabilities() []string                        { return s.caps }
-func (s *stubDriver) CreateSchema() *plugin.SettingsSchema          { return nil }
-func (s *stubDriver) SettingsSchema() *plugin.SettingsSchema        { return nil }
-func (s *stubDriver) List(context.Context) ([]driver.VMInfo, error) { return nil, nil }
-func (s *stubDriver) Show(context.Context, string) (driver.VMInfo, error) {
-	return driver.VMInfo{}, nil
+func (s *stubDriver) DisplayDrivers(id string) (driver.NativeDisplayDriver, driver.WindowDriver, error) {
+	if s.id != id {
+		return nil, nil, errors.New("unknown driver")
+	}
+	var nd driver.NativeDisplayDriver
+	var wd driver.WindowDriver
+	if driver.HasCapability(s.caps, driver.CapNativeDisplay) {
+		nd = s
+	}
+	if driver.HasCapability(s.caps, driver.CapWindow) {
+		wd = s
+	}
+	return nd, wd, nil
 }
-func (s *stubDriver) ValidateCreate(context.Context, driver.CreateRequest) []driver.ValidationIssue {
-	return nil
-}
-func (s *stubDriver) Create(context.Context, driver.CreateRequest, io.Writer, io.Writer) error {
-	return nil
-}
-func (s *stubDriver) ValidateSet(context.Context, driver.SetRequest) []driver.ValidationIssue {
-	return nil
-}
-func (s *stubDriver) Set(context.Context, driver.SetRequest, io.Writer, io.Writer) error { return nil }
-func (s *stubDriver) Start(context.Context, driver.StartRequest) (driver.StartResult, error) {
-	return driver.StartResult{}, nil
-}
-func (s *stubDriver) Stop(context.Context, string, bool, io.Writer, io.Writer) error   { return nil }
-func (s *stubDriver) Delete(context.Context, string, bool, io.Writer, io.Writer) error { return nil }
 func (s *stubDriver) DisplayState(context.Context, string) (driver.NativeDisplayState, error) {
 	return s.state, nil
 }
@@ -62,24 +48,6 @@ func (s *stubDriver) FocusDisplay(context.Context, string) error {
 func (s *stubDriver) ShowWindow(context.Context, string) error {
 	s.showCalls++
 	return nil
-}
-
-func newTestRouter(t *testing.T, d driver.Driver) *driver.Router {
-	t.Helper()
-	reg := plugin.NewRegistry(nil)
-	if err := reg.Register(plugin.PluginDef{
-		Manifest: plugin.Manifest{ID: d.ID(), Version: "1.0.0"},
-		Source:   plugin.SourceBuiltin,
-		Desired:  true,
-		Activate: func(_ context.Context, sc *plugin.Scope) error {
-			reg.RegisterGuestDriver(sc, d.ID(), d)
-			return nil
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	reg.Reconcile(t.Context())
-	return driver.NewRouter(reg, nil)
 }
 
 func TestEffectiveHotkeyFallback(t *testing.T) {
@@ -109,7 +77,7 @@ func TestMatchHotkeyTriggerIdentityAndPIDReuseGuards(t *testing.T) {
 			WindowCreated:     true,
 		},
 	}
-	router := newTestRouter(t, d)
+	router := d
 	vms := []driver.VMListItem{{
 		Name:         "gui",
 		DriverID:     drvID,
@@ -154,11 +122,17 @@ func TestMatchHotkeyTriggerIdentityAndPIDReuseGuards(t *testing.T) {
 	}
 }
 
+type testVM driver.VMListItem
+
+func (v testVM) DisplayIdentity() (string, string, string, []string) {
+	return v.DriverID, v.Name, v.State, v.Capabilities
+}
+
 func TestFocusHostedDisplayRoutesCapWindowAndCapNativeDisplay(t *testing.T) {
 	d := &stubDriver{id: "test.window", caps: []string{driver.CapHosted, driver.CapWindow}}
-	router := newTestRouter(t, d)
+	router := d
 
-	handled, err := FocusHostedDisplay(context.Background(), router, driver.VMInfo{
+	handled, err := FocusHostedDisplay(context.Background(), router, testVM{
 		Name:         "win",
 		DriverID:     d.id,
 		State:        "stopped",
@@ -167,7 +141,7 @@ func TestFocusHostedDisplayRoutesCapWindowAndCapNativeDisplay(t *testing.T) {
 	if !handled || !errors.Is(err, driver.ErrVMNotRunning) {
 		t.Fatalf("FocusHostedDisplay(stopped) = (%v, %v), want (true, ErrVMNotRunning)", handled, err)
 	}
-	handled, err = FocusHostedDisplay(context.Background(), router, driver.VMInfo{
+	handled, err = FocusHostedDisplay(context.Background(), router, testVM{
 		Name:         "win",
 		DriverID:     d.id,
 		State:        "running",

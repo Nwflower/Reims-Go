@@ -73,7 +73,7 @@ for (const t of targets) {
 
   const exePath = path.join(binDir, t.exeName)
   console.log(`[build-linux-sidecars] building ${t.pluginId} -> ${exePath}`)
-  execFileSync('go', ['build', '-trimpath', '-o', exePath, t.pkg], {
+  execFileSync('go', ['build', '-trimpath', '-ldflags', '-s -w', '-o', exePath, t.pkg], {
     cwd: repoRoot,
     env: targetEnv,
     stdio: 'inherit',

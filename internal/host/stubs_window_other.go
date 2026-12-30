@@ -37,15 +37,6 @@ func MoveProcessTreeWindowToDisplay(pids []uint32, displayName string, borderles
 // ForegroundPID is not implemented off Windows and always reports no owner.
 func ForegroundPID() uint32 { return 0 }
 
-// FocusProcessTreeWindow is not implemented off Windows.
-func FocusProcessTreeWindow([]uint32) bool { return false }
-
-// FindProcessDisplayWindow is not implemented off Windows.
-func FindProcessDisplayWindow([]uint32, DisplayWindowFilter) uintptr { return 0 }
-
-// IsWindowBorderlessFullscreen is not implemented off Windows.
-func IsWindowBorderlessFullscreen(uintptr) bool { return false }
-
 // ForegroundInPIDs is not implemented off Windows and always reports false.
 func ForegroundInPIDs([]uint32) bool { return false }
 

@@ -6,15 +6,16 @@ import { useVMNetworkConfig } from './vmSettings/useVMNetworkConfig'
 import { NpcapDependency } from './NpcapDependency'
 import { NetworkErrorNotice } from './NetworkErrorNotice'
 import { Button } from '../ui/controls'
-import { Segmented, SetGroup, SetRow, SetValue } from '../ui/settings'
+import { Segmented, SetGroup, SetRow, SetValue, Switch } from '../ui/settings'
 
-export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty, packetUplink, onBusy, onSaved }: {
+export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty, packetUplink, windows, onBusy, onSaved }: {
   name: string
   locale: Locale
   running: boolean
   disabled: boolean
   stagedDirty: boolean
   packetUplink: boolean
+  windows: boolean
   onBusy: (busy: boolean) => void
   onSaved: () => void
 }) {
@@ -22,6 +23,7 @@ export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty
   const {
     state, mode, uplink, busy, error, active, locked, changed, modeDisabled, uplinkDisabled,
     plan, planning, planError, canApply, apply, changeMode, changeUplink, changeBusy, refreshPlan,
+    custom, setWiFi, setBluetooth, wifiLocked, bluetoothLocked, bluetoothHint,
   } = useVMNetworkConfig({ name, locale, running, disabled: disabled || stagedDirty, editor: 'advanced', onBusy, onSaved })
   const adapters = state?.adapters ?? []
   const status = !state ? tr('bridgeLoading')
@@ -69,6 +71,16 @@ export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty
       )}
       {state?.mode === 'bridge' && state.uplink_name && (
         <SetValue title={tr('bridgeUplink')} value={state.uplink_name} />
+      )}
+      {windows && state && ((!custom && mode !== 'off') || state.wifi_enabled || state.bluetooth_enabled) && (
+        <>
+          <SetRow title={tr('wifiTitle')} desc={tr(active ? 'wifiStopHint' : state.bluetooth_enabled ? 'bluetoothDisableFirst'
+            : mode === 'bridge' ? state.wifi_available ? 'wifiBridgeHint' : 'wifiBridgeRuntimeHint'
+              : state.wifi_available ? 'wifiScanHint' : 'wifiRuntimeHint')}
+            control={<Switch label={tr('wifiTitle')} checked={state.wifi_enabled} disabled={wifiLocked} onChange={setWiFi} />} />
+          <SetRow title={tr('bluetoothTitle')} desc={tr(bluetoothHint)}
+            control={<Switch label={tr('bluetoothTitle')} checked={!!state.bluetooth_enabled} disabled={bluetoothLocked} onChange={setBluetooth} />} />
+        </>
       )}
       {mode === 'bridge' && <NpcapDependency plan={plan} locale={locale} disabled={locked} onBusy={changeBusy} onInstalled={refreshPlan} />}
       {state?.recovery_pending && <div className="notice notice-warn" role="status">{tr('bridgeRecoveryPending')}</div>}

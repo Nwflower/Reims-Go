@@ -843,6 +843,8 @@ export namespace app {
 	    running: boolean;
 	    wifi_enabled: boolean;
 	    wifi_available: boolean;
+	    bluetooth_enabled: boolean;
+	    bluetooth_available: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new VMNetworkSettings(source);
@@ -860,6 +862,8 @@ export namespace app {
 	        this.running = source["running"];
 	        this.wifi_enabled = source["wifi_enabled"];
 	        this.wifi_available = source["wifi_available"];
+	        this.bluetooth_enabled = source["bluetooth_enabled"];
+	        this.bluetooth_available = source["bluetooth_available"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

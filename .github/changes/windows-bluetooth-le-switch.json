@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "Windows 上的 Intel macOS 虚拟机可从网络与连接启用虚拟蓝牙 LE 扫描，需开启虚拟 Wi-Fi 并选择兼容运行时。",
+  "en": "Intel macOS VMs on Windows can enable virtual Bluetooth LE discovery in Network & Connectivity with virtual Wi-Fi and a compatible runtime."
+}

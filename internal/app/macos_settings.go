@@ -17,6 +17,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
+	"github.com/Nwflower/reims-go/internal/macos/wirelesspreview"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/privsock"
@@ -266,16 +267,18 @@ func lockMacOSDisplaySettings(vmDir string) (func(), error) {
 }
 
 type VMNetworkSettings struct {
-	Adapters        []NetworkAdapter `json:"adapters"`
-	UplinkGUID      string           `json:"uplink_guid"`
-	UplinkName      string           `json:"uplink_name"`
-	Ready           bool             `json:"ready"`
-	RecoveryPending bool             `json:"recovery_pending"`
-	Notes           []string         `json:"notes"`
-	Mode            string           `json:"mode"`
-	Running         bool             `json:"running"`
-	WiFiEnabled     bool             `json:"wifi_enabled"`
-	WiFiAvailable   bool             `json:"wifi_available"`
+	Adapters           []NetworkAdapter `json:"adapters"`
+	UplinkGUID         string           `json:"uplink_guid"`
+	UplinkName         string           `json:"uplink_name"`
+	Ready              bool             `json:"ready"`
+	RecoveryPending    bool             `json:"recovery_pending"`
+	Notes              []string         `json:"notes"`
+	Mode               string           `json:"mode"`
+	Running            bool             `json:"running"`
+	WiFiEnabled        bool             `json:"wifi_enabled"`
+	WiFiAvailable      bool             `json:"wifi_available"`
+	BluetoothEnabled   bool             `json:"bluetooth_enabled"`
+	BluetoothAvailable bool             `json:"bluetooth_available"`
 }
 
 type NetworkAdapter packetbridge.Adapter
@@ -316,9 +319,8 @@ func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err e
 		return result, err
 	}
 	result.Mode = d.NetworkMode
-	if vm, err := reims.ReadVMToml(d.Directory); err == nil {
-		result.WiFiEnabled = vm.WirelessEnabled()
-	}
+	result.WiFiEnabled, result.BluetoothEnabled = wirelesspreview.Read(d.Directory)
+	result.BluetoothAvailable = c.BluetoothLEScan && d.Graphics == "reims-vgpu" && strings.HasPrefix(d.Kind, "x86-64")
 	result.UplinkGUID = record.UplinkGUID
 	result.RecoveryPending = record.Pending || record.Corrupt
 	result.Ready = d.NetworkMode != "custom" && !result.RecoveryPending

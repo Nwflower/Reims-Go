@@ -12,6 +12,8 @@ Windows 上的 Intel 虚拟机可以在「配置 → 网络与连接」中启用
 
 ### Windows 蓝牙兼容性复测
 
+在 Windows 上导入支持 `windows-bluetooth-le-scan-v1` 的运行时后，关闭 Intel macOS 虚拟机，在「网络与连接」先打开「虚拟 Wi-Fi」，再打开「虚拟蓝牙」。下次冷启动会挂载蓝牙控制器。回滚时先关闭虚拟蓝牙，再按需关闭虚拟 Wi-Fi。
+
 #### Windows API 扫描与配对预览
 
 启用蓝牙的 Windows 主机可使用新版 `reims-ctl bluetooth scan` 查找 Classic 和 BLE 设备。Windows 也可能返回已配对但当前不在附近的设备。使用 `reims-ctl bluetooth pair -- "<扫描返回的 id>"` 让 Windows 发起配对，并在 Windows 上处理系统提示。

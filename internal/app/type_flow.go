@@ -31,6 +31,7 @@ type remoteTextItem struct {
 // per-VM FIFO queue so rapid continuous typing never drops characters while a
 // previous paste is settling. Zero-value safe (maps are lazily initialized).
 type typingState struct {
+	calls        vmuse.Calls
 	mu           sync.Mutex
 	busy         map[string]bool
 	lastHintAt   map[string]time.Time
@@ -109,7 +110,12 @@ func (a *App) injectTextIntoVMForDriver(request context.Context, driverID, name,
 		a.vm.typing.mu.Unlock()
 	}()
 
-	ctx := vmuse.WithTrace(a.baseCtx(), vmuse.TraceFromContext(request))
+	ctx, cancelRequest := context.WithCancel(request)
+	defer cancelRequest()
+	defer context.AfterFunc(a.baseCtx(), cancelRequest)()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	vmDir := knownDir
 	pasteCombo := ""
 	allowGuestTools := isMacOS
@@ -126,7 +132,7 @@ func (a *App) injectTextIntoVMForDriver(request context.Context, driverID, name,
 		}
 		pasteCombo = "" // the console falls back to Command+V
 	} else {
-		vm, err := a.resolveVMInfoContext(vmuse.Background(ctx), driverID, name)
+		vm, err := a.resolveVMInfoContext(ctx, driverID, name)
 		if err != nil {
 			return 0, err
 		}

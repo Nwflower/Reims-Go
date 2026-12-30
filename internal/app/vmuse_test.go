@@ -57,7 +57,7 @@ func TestVMUseHostStages(t *testing.T) {
 			}
 			if tc.method == "host/vm.get" {
 				after := vmuse.Default.Summary().Methods[tc.method].Stages["host.resolve_vm"]
-				if after.Calls-before.Calls != 2 || after.Samples-before.Samples != 1 {
+				if after.Calls-before.Calls != 1 || after.Samples-before.Samples != 1 {
 					t.Errorf("VM and SSH user lookups: before=%+v after=%+v", before, after)
 				}
 			}
@@ -99,7 +99,7 @@ func TestVMUseDiagnosticsContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		d := result.(pluginproto.VMUseDiagnostics)
-		want := []string{"screenshot_jpeg", "screenshot_png", "screenshot_region_max_edge", "console_held_release", "vmuse_trace_v1", "vmuse_diagnostics_v1"}
+		want := []string{"screenshot_jpeg", "screenshot_png", "screenshot_region_max_edge", "console_held_release", "vmuse_trace_v1", "vmuse_diagnostics_v1", "console_batch_v1", "screenshot_diff_v1", "host_cancel_v1"}
 		if d.HostVersion != version.Version || d.PluginAPIVersion != plugin.PluginAPIVersion || d.ProtocolVersion != 1 || d.ControlGen != 42 || d.GuestToolsBridgeActive != active || d.TraceEnabled != vmuse.Default.Enabled() || !slices.Equal(d.Capabilities, want) {
 			t.Fatalf("diagnostics: %+v", d)
 		}

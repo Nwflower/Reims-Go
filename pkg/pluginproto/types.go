@@ -258,27 +258,41 @@ type Region struct {
 // Width and Height name the image the region was measured in, and without them
 // the region is in source pixels.
 type ScreenshotParams struct {
-	VM       string  `json:"vm"`
-	MaxWidth int     `json:"max_width,omitempty"`
-	MaxEdge  *int    `json:"max_edge,omitempty"`
-	Format   string  `json:"format,omitempty"`
-	Region   *Region `json:"region,omitempty"`
-	Width    int     `json:"width,omitempty"`
-	Height   int     `json:"height,omitempty"`
+	// "image" uses Width and Height, "source" uses native pixels, and
+	// "norm" uses integer millionths of the full display on each axis.
+	CoordSpace string `json:"coord_space,omitempty"`
+	// IfChangedSince takes the previous FrameID for the same display, crop, size and format.
+	IfChangedSince string  `json:"if_changed_since,omitempty"`
+	MetaOnly       bool    `json:"meta_only,omitempty"`
+	ReturnImage    *bool   `json:"return_image,omitempty"`
+	VM             string  `json:"vm"`
+	MaxWidth       int     `json:"max_width,omitempty"`
+	MaxEdge        *int    `json:"max_edge,omitempty"`
+	Format         string  `json:"format,omitempty"`
+	Region         *Region `json:"region,omitempty"`
+	Width          int     `json:"width,omitempty"`
+	Height         int     `json:"height,omitempty"`
 }
 
 // ScreenshotResult is the result of host/console.screenshot. Blank marks a
 // frame that is one flat color, which is a normal state during boot, login and
 // display switches rather than a failure.
 type ScreenshotResult struct {
-	MIMEType     string  `json:"mime_type"`
-	Width        int     `json:"width"`
-	Height       int     `json:"height"`
-	SourceWidth  int     `json:"source_width"`
-	SourceHeight int     `json:"source_height"`
-	Blank        bool    `json:"blank"`
-	Data         string  `json:"data"`
-	Region       *Region `json:"region,omitempty"`
+	CoordSpace    string  `json:"coord_space,omitempty"`
+	FrameID       string  `json:"frame_id,omitempty"`
+	DisplayGen    string  `json:"display_gen,omitempty"`
+	FrameHash     string  `json:"frame_hash,omitempty"`
+	GrayThumb     string  `json:"gray_thumb,omitempty"`
+	AppliedRegion *Region `json:"applied_region,omitempty"`
+	Unchanged     bool    `json:"unchanged,omitempty"`
+	MIMEType      string  `json:"mime_type"`
+	Width         int     `json:"width"`
+	Height        int     `json:"height"`
+	SourceWidth   int     `json:"source_width"`
+	SourceHeight  int     `json:"source_height"`
+	Blank         bool    `json:"blank"`
+	Data          string  `json:"data,omitempty"`
+	Region        *Region `json:"region,omitempty"`
 }
 
 // PointerParams is the payload of host/console.pointer. Action is one of

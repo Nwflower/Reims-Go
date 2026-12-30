@@ -52,7 +52,7 @@ func TestLoadRegionFrame2880x1620PPMMenuBarLossless(t *testing.T) {
 	if uint8(r>>8) != 250 || uint8(g>>8) != 250 || uint8(b>>8) != 250 {
 		t.Fatalf("pixel (160,20) = (%d,%d,%d), want (250,250,250)", r>>8, g>>8, b>>8)
 	}
-	pngBytes, err := PNG(img)
+	pngBytes, err := PNGFast(img)
 	if err != nil {
 		t.Fatalf("PNG encode: %v", err)
 	}

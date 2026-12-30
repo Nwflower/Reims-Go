@@ -9,6 +9,8 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/qmp"
+	"github.com/Nwflower/reims-go/internal/service/vmuse"
 )
 
 const (
@@ -19,9 +21,14 @@ const (
 // consoleRoute says how the host reaches one VM's screen and input: through
 // its own QMP console, or through the console its driver serves.
 type consoleRoute struct {
-	kind    string
-	vm      driver.VMInfo
-	console driver.ConsoleDriver // set for consoleRouteDriver
+	guard      vmuse.Guard
+	binding    vmuse.Binding
+	session    *agentSession
+	writer     string
+	generation uint64
+	kind       string
+	vm         driver.VMInfo
+	console    driver.ConsoleDriver // set for consoleRouteDriver
 }
 
 // driverFor returns the registered driver that owns vm, or nil.
@@ -78,19 +85,12 @@ func (a *App) consoleCaptureWithMode(ctx context.Context, route consoleRoute, ma
 	}
 	tempDir := a.cfg.TempDir()
 	a.mu.Unlock()
-	if err := os.MkdirAll(tempDir, 0o755); err != nil {
-		return "", "", nil, err
-	}
-	file, err := os.CreateTemp(tempDir, "console-*.frame")
+	path, remove, err := vmuse.NewCapture(tempDir)
 	if err != nil {
 		return "", "", nil, err
 	}
-	path = file.Name()
-	if err := file.Close(); err != nil {
-		_ = os.Remove(path)
-		return "", "", nil, err
-	}
-	cleanup = func() { _ = os.Remove(path) }
+	finished := false
+	cleanup = func() { remove(!finished || ctx.Err() != nil) }
 	switch route.kind {
 	case consoleRouteDriver:
 		res, err := route.console.ConsoleScreenshot(ctx, route.vm.Name, driver.ConsoleScreenshotRequest{Path: path, MaxEdge: maxEdge})
@@ -115,6 +115,7 @@ func (a *App) consoleCaptureWithMode(ctx context.Context, route consoleRoute, ma
 			cleanup()
 			return "", "", nil, fmt.Errorf("driver %q wrote no frame", route.vm.DriverID)
 		}
+		finished = true
 		return path, format, cleanup, nil
 	default:
 		service := a.computerUseInternalService()
@@ -135,6 +136,7 @@ func (a *App) consoleCaptureWithMode(ctx context.Context, route consoleRoute, ma
 			cleanup()
 			return "", "", nil, err
 		}
+		finished = true
 		return path, format, cleanup, nil
 	}
 }
@@ -151,6 +153,14 @@ func (a *App) consolePointer(ctx context.Context, route consoleRoute, req driver
 	dir := route.vm.Directory
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "move":
+		if m, ok := service.(*console.Manager); ok {
+			return m.WithSession(ctx, dir, func(s *console.Session) error {
+				if err := s.PointerAvailable(); err != nil {
+					return err
+				}
+				return qmp.MouseMove(s, req.X, req.Y, req.Width, req.Height)
+			})
+		}
 		available, err := service.PointerAvailable(ctx, dir)
 		if err != nil {
 			return err

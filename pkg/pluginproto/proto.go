@@ -180,6 +180,10 @@ var HostMethods = map[string]MethodSpec{
 		Status: StatusStable, Permissions: []string{"vm:read", "log:read"}, Feature: "host.vm.telemetry", StrictParams: true,
 		Summary: "Read structured, redacted runtime telemetry for an authorized VM.",
 	},
+	"host/console.batch": {
+		Status: StatusStable, StrictParams: true,
+		Summary: "Run an ordered console batch. Each input requires qmp:write and each capture requires vm:screen.",
+	},
 	"host/console.screenshot": {
 		Status: StatusStable, Permissions: []string{"vm:screen"}, StrictParams: true,
 		Summary: "Capture the guest screen, optionally one region of it, as JPEG or PNG.",

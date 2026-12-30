@@ -14,7 +14,7 @@ func TestVMUseReverseRPC(t *testing.T) {
 	prev := vmuse.Default.Enabled()
 	vmuse.Default.SetEnabled(true)
 	defer vmuse.Default.SetEnabled(prev)
-	c := &RPCConn{handlers: map[string]RPCRequestHandler{}}
+	c := &RPCConn{life: t.Context(), handlers: map[string]RPCRequestHandler{}}
 	c.Handle("host/vm.get", func(ctx context.Context, _ json.RawMessage) (any, error) {
 		ctx, request := vmuse.BeginHost(ctx, "host/vm.get")
 		defer request.End(context.DeadlineExceeded)
@@ -22,7 +22,7 @@ func TestVMUseReverseRPC(t *testing.T) {
 		return nil, context.DeadlineExceeded
 	})
 	before := vmuse.Default.Summary().Total.Samples
-	c.dispatchInbound(rpcEnvelope{Method: "host/vm.get"})
+	c.dispatch(c.life, rpcEnvelope{Method: "host/vm.get"})
 	records := vmuse.Default.Recent(1)
 	if len(records) != 1 || records[0].ErrorCode != "timeout" || vmuse.Default.Summary().Total.Samples != before+1 {
 		t.Fatal(records)
@@ -38,7 +38,7 @@ func TestVMUseReversePanic(t *testing.T) {
 	prev := vmuse.Default.Enabled()
 	vmuse.Default.SetEnabled(true)
 	defer vmuse.Default.SetEnabled(prev)
-	c := &RPCConn{handlers: map[string]RPCRequestHandler{}}
+	c := &RPCConn{life: t.Context(), handlers: map[string]RPCRequestHandler{}}
 	const secret = "private RPC payload"
 	c.Handle("host/vm.get", func(context.Context, json.RawMessage) (any, error) { panic(secret) })
 	defer func() {
@@ -53,7 +53,7 @@ func TestVMUseReversePanic(t *testing.T) {
 			t.Fatal("missing RPC span")
 		}
 	}()
-	c.dispatchInbound(rpcEnvelope{Method: "host/vm.get"})
+	c.dispatch(c.life, rpcEnvelope{Method: "host/vm.get"})
 }
 
 type failingRPCResult struct{ panicOnMarshal bool }
@@ -83,6 +83,7 @@ func TestVMUseReverseResponseFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &RPCConn{
+				life:        t.Context(),
 				handlers:    map[string]RPCRequestHandler{},
 				writeSlots:  make(chan struct{}, 1),
 				writeCh:     make(chan []byte, 1),
@@ -103,7 +104,7 @@ func TestVMUseReverseResponseFailure(t *testing.T) {
 						}
 					}()
 				}
-				c.dispatchInbound(rpcEnvelope{ID: json.RawMessage("1"), Method: "host/vm.get"})
+				c.dispatch(c.life, rpcEnvelope{ID: json.RawMessage("1"), Method: "host/vm.get"})
 			}()
 			recent := vmuse.Default.Recent(1)
 			if vmuse.Default.Summary().Total.Samples != before+1 || len(recent) != 1 || recent[0].OK || recent[0].ErrorCode != tc.code {

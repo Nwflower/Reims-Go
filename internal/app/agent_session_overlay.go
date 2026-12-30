@@ -50,7 +50,25 @@ func currentPIDSource(a *App, s *agentSession, source vmsvc.Observation) bool {
 	return source.Key == inventoryKeyLocked(a) && source.Order >= max(s.lastPIDOrder, a.vm.observed.Order, a.vm.preview.Order)
 }
 
-func (a *App) bindAgentSessionPID(vmKey string, pid uint32, source vmsvc.Observation) {
+func sessionRequest(request ...context.Context) context.Context {
+	if len(request) != 0 && request[0] != nil {
+		return request[0]
+	}
+	return context.Background()
+}
+
+// Record both positive bindings and removals under sessions.mu, even when
+// the takeover monitor publishes the observation before the overlay does.
+func recordSessionPID(s *agentSession, pid uint32, order uint64) {
+	if pid > 0 {
+		s.unboundSince = time.Time{}
+	} else if s.lastOverlayPID != 0 {
+		s.unboundSince = time.Now()
+	}
+	s.lastOverlayPID, s.lastPIDOrder = pid, order
+}
+
+func (a *App) bindAgentSessionPID(vmKey string, pid uint32, source vmsvc.Observation, request ...context.Context) {
 	a.sessions.mu.Lock()
 	s := a.sessions.active[vmKey]
 	if s == nil || pid == 0 || !currentPIDSource(a, s, source) {
@@ -58,11 +76,11 @@ func (a *App) bindAgentSessionPID(vmKey string, pid uint32, source vmsvc.Observa
 		return
 	}
 	changed := s.lastOverlayPID != pid
-	s.lastOverlayPID, s.lastPIDOrder, s.unboundSince = pid, source.Order, time.Time{}
+	recordSessionPID(s, pid, source.Order)
 	a.sessions.mu.Unlock()
 	if changed {
-		a.refreshAgentSessionVisualsWithPID(vmKey, pid, source)
-		a.syncTakeoverTargets()
+		a.refreshAgentSessionVisualsWithPID(sessionRequest(request...), vmKey, pid, source)
+		a.syncTakeoverTargets(request...)
 	}
 }
 
@@ -240,11 +258,11 @@ func (a *App) ensureSessionOverlay() sessionOverlay {
 	return a.sessions.overlay
 }
 
-func (a *App) refreshAgentSessionVisuals(vmKey string) {
-	a.refreshAgentSessionVisualsWithPID(vmKey, 0, vmsvc.Observation{})
+func (a *App) refreshAgentSessionVisuals(vmKey string, request ...context.Context) {
+	a.refreshAgentSessionVisualsWithPID(sessionRequest(request...), vmKey, 0, vmsvc.Observation{})
 }
 
-func (a *App) sessionPID(vmKey, driverID, vmName string) (uint32, bool, vmsvc.Observation) {
+func (a *App) sessionPID(vmKey, driverID, vmName string, request ...context.Context) (uint32, bool, vmsvc.Observation) {
 	a.mu.Lock()
 	fresh := a.vm.pollFresh()
 	if fresh && a.vm.live != nil {
@@ -266,7 +284,7 @@ func (a *App) sessionPID(vmKey, driverID, vmName string) (uint32, bool, vmsvc.Ob
 		sess.lastPIDProbeAt = time.Now()
 		a.sessions.mu.Unlock()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(sessionRequest(request...), 2*time.Second)
 	defer cancel()
 	scan := readSnapshot(a, ctx)
 	if scan.Err != nil {
@@ -276,7 +294,10 @@ func (a *App) sessionPID(vmKey, driverID, vmName string) (uint32, bool, vmsvc.Ob
 	return uint32(vm.RunningPID()), vm.State == "stopped" || vm.State == "suspended", scan.Observation
 }
 
-func (a *App) refreshAgentSessionVisualsWithPID(vmKey string, pidHint uint32, source vmsvc.Observation) {
+func (a *App) refreshAgentSessionVisualsWithPID(ctx context.Context, vmKey string, pidHint uint32, source vmsvc.Observation) {
+	if ctx.Err() != nil {
+		return
+	}
 	a.mu.Lock()
 	hasWindow := a.ctx != nil
 	dark := a.shell.themeMode != "light"
@@ -303,9 +324,11 @@ func (a *App) refreshAgentSessionVisualsWithPID(vmKey string, pidHint uint32, so
 	}
 	pid, stopped := pidHint, false
 	if pid == 0 {
-		pid, stopped, source = a.sessionPID(vmKey, target.DriverID, target.VMName)
+		pid, stopped, source = a.sessionPID(vmKey, target.DriverID, target.VMName, ctx)
 	}
-	renderSession(a, *target, pid, stopped, dark, source)
+	if ctx.Err() == nil {
+		renderSession(a, *target, pid, stopped, dark, source)
+	}
 }
 
 func renderSession(a *App, target AgentSessionView, pid uint32, stopped, dark bool, source vmsvc.Observation) {
@@ -318,12 +341,7 @@ func renderSession(a *App, target AgentSessionView, pid uint32, stopped, dark bo
 		return
 	}
 	if (pid > 0 || stopped) && currentPIDSource(a, s, source) {
-		if pid > 0 {
-			s.unboundSince = time.Time{}
-		} else if s.lastOverlayPID != 0 {
-			s.unboundSince = time.Now()
-		}
-		s.lastOverlayPID, s.lastPIDOrder = pid, source.Order
+		recordSessionPID(s, pid, source.Order)
 	} else {
 		pid = s.lastOverlayPID
 	}

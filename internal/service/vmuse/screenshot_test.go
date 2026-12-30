@@ -3,8 +3,11 @@ package vmuse
 import (
 	"image"
 	"image/color"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/Nwflower/reims-go/internal/thumb"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -15,7 +18,7 @@ func TestComputerUseRegionFrameCropsSourcePixels(t *testing.T) {
 			full.SetRGBA(x, y, color.RGBA{R: 255, A: 255})
 		}
 	}
-	frame, applied, err := regionFrame(full, pluginproto.Region{X: 200, Y: 100, Width: 60, Height: 50}, 1280)
+	frame, applied, err := regionFrame(t, full, pluginproto.Region{X: 200, Y: 100, Width: 60, Height: 50}, 1280)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +36,7 @@ func TestComputerUseRegionFrameCropsSourcePixels(t *testing.T) {
 
 func TestComputerUseRegionFrameClipsAndShrinks(t *testing.T) {
 	full := image.NewRGBA(image.Rect(0, 0, 4000, 2000))
-	frame, applied, err := regionFrame(full, pluginproto.Region{X: 1000, Y: 1500, Width: 3500, Height: 1000}, 1500)
+	frame, applied, err := regionFrame(t, full, pluginproto.Region{X: 1000, Y: 1500, Width: 3500, Height: 1000}, 1500)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +46,7 @@ func TestComputerUseRegionFrameClipsAndShrinks(t *testing.T) {
 	if got := frame.Bounds().Dx(); got != 1500 {
 		t.Fatalf("宽区域未缩放到 max_width：%d", got)
 	}
-	if _, _, err := regionFrame(full, pluginproto.Region{X: 5000, Y: 0, Width: 10, Height: 10}, 1280); err == nil {
+	if _, _, err := regionFrame(t, full, pluginproto.Region{X: 5000, Y: 0, Width: 10, Height: 10}, 1280); err == nil {
 		t.Fatal("屏幕外的区域应报错")
 	}
 }
@@ -61,4 +64,20 @@ func TestComputerUseRegionToSourceScalesFromReferenceImage(t *testing.T) {
 	if regionToSource(same, 0, 0, image.Pt(100, 100)) != same {
 		t.Fatal("未给出参考尺寸时应按源像素处理")
 	}
+}
+
+func regionFrame(t *testing.T, full image.Image, region pluginproto.Region, maxWidth int) (image.Image, pluginproto.Region, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "region.png")
+	data, err := thumb.PNGFast(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := thumb.ReadFrame(path, "png", func(size image.Point) thumb.Options {
+		return shotOptions(pluginproto.ScreenshotParams{Region: &region}, size, "jpeg", maxWidth)
+	})
+	return f.Image, pluginproto.Region{X: f.Crop.Min.X, Y: f.Crop.Min.Y, Width: f.Crop.Dx(), Height: f.Crop.Dy()}, err
 }

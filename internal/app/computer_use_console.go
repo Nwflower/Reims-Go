@@ -13,6 +13,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/service/vmuse"
+	"github.com/Nwflower/reims-go/internal/service/vmuse/agent"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -61,7 +62,7 @@ func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessa
 	if len(secret) == 0 || runeCount > computerUseMaxTextRunes {
 		return nil, errors.New("secret must contain between 1 and 4000 characters")
 	}
-	callCtx, cancelCall := a.withSessionContext(ctx, vm.Ref().Key())
+	callCtx, cancelCall := consoleContext(a, ctx, route)
 	defer cancelCall()
 	var count int
 	if route.kind == consoleRouteDriver {
@@ -98,26 +99,17 @@ func (a *App) handleComputerUseScreenshot(ctx context.Context, raw json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	outFormat := strings.ToLower(strings.TrimSpace(req.Format))
-	if outFormat == "" {
-		outFormat = "jpeg"
-	}
-	if outFormat != "jpeg" && outFormat != "png" {
-		return nil, fmt.Errorf("unsupported screenshot format %q (want jpeg or png)", req.Format)
-	}
-	if req.Region != nil && (req.Region.Width <= 0 || req.Region.Height <= 0) {
-		return nil, errors.New("region width and height must be positive")
-	}
-	if req.MaxEdge != nil && (*req.MaxEdge < 0 || *req.MaxEdge > 16384) {
-		return nil, fmt.Errorf("invalid max_edge %d", *req.MaxEdge)
-	}
-	maxWidth := computerUseScreenshotWidth(req.MaxWidth)
-
-	vm, route, err := a.resolveComputerUseVM(ctx, mgr, pluginID, req.VM, false)
+	outFormat, err := vmuse.ValidateShot(req)
 	if err != nil {
 		return nil, err
 	}
-	callCtx, cancelCall := a.withSessionContext(ctx, vm.Ref().Key())
+	maxWidth := computerUseScreenshotWidth(req.MaxWidth)
+
+	_, route, err := a.resolveComputerUseVM(ctx, mgr, pluginID, req.VM, false)
+	if err != nil {
+		return nil, err
+	}
+	callCtx, cancelCall := consoleContext(a, ctx, route)
 	defer cancelCall()
 
 	// A region is cut from the full-resolution frame, so the driver must not
@@ -134,7 +126,17 @@ func (a *App) handleComputerUseScreenshot(ctx context.Context, raw json.RawMessa
 		return nil, err
 	}
 	defer cleanup()
-	return vmuse.Screenshot(ctx, req, path, frameFormat, outFormat, maxWidth)
+	out, err := vmuse.Screenshot(callCtx, req, path, frameFormat, outFormat, maxWidth, route.guard.Instance, vmuse.MaxImageBytes)
+	if err == nil {
+		err = route.guard.Verify(callCtx)
+		if err == nil && mgr != nil {
+			err = agent.CheckPermissions(mgr, pluginID, []string{"vm:screen"})
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // computerUseHeldButtons normalizes the pointer buttons of a held gesture the
@@ -152,7 +154,7 @@ func (a *App) handleComputerUsePointer(ctx context.Context, raw json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	callCtx, cancelCall := a.withSessionContext(ctx, vm.Ref().Key())
+	callCtx, cancelCall := consoleContext(a, ctx, route)
 	defer cancelCall()
 	// A button left down stays down in the guest until a release arrives, so
 	// the host records it on both console kinds and can lift it if the plugin
@@ -166,7 +168,7 @@ func (a *App) handleComputerUsePointer(ctx context.Context, raw json.RawMessage,
 		}
 		button = names[0]
 		if *req.Down {
-			a.noteHeldButton(pluginID, vm.Ref().Key(), button, true)
+			a.noteHeldButton(pluginID, vm.Ref().Key(), button, true, route)
 		}
 	}
 	if err := a.consolePointer(callCtx, route, driver.ConsolePointerRequest{
@@ -176,7 +178,7 @@ func (a *App) handleComputerUsePointer(ctx context.Context, raw json.RawMessage,
 		return nil, err
 	}
 	if held && !*req.Down {
-		a.noteHeldButton(pluginID, vm.Ref().Key(), button, false)
+		a.noteHeldButton(pluginID, vm.Ref().Key(), button, false, route)
 	}
 	return pluginproto.OKResult{OK: true}, nil
 }
@@ -193,7 +195,7 @@ func (a *App) handleComputerUseKey(ctx context.Context, raw json.RawMessage, mgr
 	if err != nil {
 		return nil, err
 	}
-	callCtx, cancelCall := a.withSessionContext(ctx, vm.Ref().Key())
+	callCtx, cancelCall := consoleContext(a, ctx, route)
 	defer cancelCall()
 	if req.Down == nil {
 		if err := a.consoleKey(callCtx, route, req.Key, req.Modifiers); err != nil {
@@ -216,7 +218,7 @@ func (a *App) handleComputerUseKey(ctx context.Context, raw json.RawMessage, mgr
 	// the key down, and the fallback release has to know about it.
 	if *req.Down {
 		for _, code := range codes {
-			a.noteHeldKey(pluginID, vm.Ref().Key(), code, true)
+			a.noteHeldKey(pluginID, vm.Ref().Key(), code, true, route)
 		}
 	}
 	for _, code := range codes {
@@ -226,7 +228,7 @@ func (a *App) handleComputerUseKey(ctx context.Context, raw json.RawMessage, mgr
 	}
 	if !*req.Down {
 		for _, code := range codes {
-			a.noteHeldKey(pluginID, vm.Ref().Key(), code, false)
+			a.noteHeldKey(pluginID, vm.Ref().Key(), code, false, route)
 		}
 	}
 	return pluginproto.OKResult{OK: true}, nil
@@ -243,7 +245,9 @@ func (a *App) handleComputerUseRelease(ctx context.Context, raw json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	if err := a.consoleRelease(ctx, route, req.Keys, req.Buttons); err != nil {
+	call, cancel := consoleContext(a, ctx, route)
+	defer cancel()
+	if err := a.consoleRelease(call, route, req.Keys, req.Buttons); err != nil {
 		return nil, err
 	}
 	// Whatever the caller lifted is no longer held on the host's books either.
@@ -254,7 +258,7 @@ func (a *App) handleComputerUseRelease(ctx context.Context, raw json.RawMessage,
 		}
 	}
 	buttons, _ := computerUseHeldButtons(req.Buttons)
-	a.dropHeld(pluginID, vm.Ref().Key(), codes, buttons)
+	a.dropHeld(pluginID, vm.Ref().Key(), codes, buttons, route.binding)
 	return pluginproto.OKResult{OK: true}, nil
 }
 
@@ -279,7 +283,7 @@ func (a *App) handleComputerUseType(ctx context.Context, raw json.RawMessage, mg
 			return nil, err
 		}
 	}
-	callCtx, cancelCall := a.withSessionContext(ctx, vm.Ref().Key())
+	callCtx, cancelCall := consoleContext(a, ctx, route)
 	defer cancelCall()
 	if err := callCtx.Err(); err != nil {
 		return nil, err
@@ -289,4 +293,75 @@ func (a *App) handleComputerUseType(ctx context.Context, raw json.RawMessage, mg
 		return nil, err
 	}
 	return pluginproto.CharactersResult{Characters: n}, nil
+}
+
+func (h vmHost) batch(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, id string) (any, error) {
+	req, err := pluginproto.DecodeParams[pluginproto.ConsoleBatchParams]("host/console.batch", raw, true)
+	if err != nil {
+		return nil, &plugin.RPCError{Code: plugin.RPCInvalidParams, Message: err.Error()}
+	}
+	plan, err := vmuse.Compile(req)
+	if err != nil {
+		return nil, &plugin.RPCError{Code: plugin.RPCInvalidParams, Message: err.Error()}
+	}
+	perms := plan.Permissions()
+	if err := agent.CheckPermissions(mgr, id, perms); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	a := h.app
+	svc, err := a.computerUseService()
+	if err != nil {
+		return nil, err
+	}
+	m, ok := svc.(*console.Manager)
+	charge := func() error { return mgr.Broker().AuthorizeAll(id, "host/console.batch", perms) }
+	vm, route, err := a.resolveAdmittedConsole(ctx, mgr, id, req.VM, plan.Write, func(r consoleRoute) error {
+		if !ok || r.kind != consoleRouteQMP || r.binding.Token == "" {
+			return errors.New("batch requires a verified local QMP instance")
+		}
+		return charge()
+	})
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	dir := a.cfg.TempDir()
+	a.mu.Unlock()
+	call, cancel := consoleContext(a, ctx, route)
+	defer cancel()
+	guard := route.guard
+	guard.Charge, guard.FirstCharged = charge, true
+	guard.Verify = func(c context.Context) error {
+		if err := agent.CheckPermissions(mgr, id, perms); err != nil {
+			return err
+		}
+		if current, err := a.computerUseService(); err != nil || current != m {
+			return errors.New("console service changed")
+		}
+		return route.guard.Verify(c)
+	}
+	var out pluginproto.ConsoleBatchResult
+	err = m.WithSession(call, vm.Directory, func(s *console.Session) error {
+		var runErr error
+		out, runErr = plan.Run(s, dir, guard)
+		return runErr
+	})
+	if out.OperationID == "" {
+		return nil, err
+	}
+	if err == nil {
+		err = guard.Verify(call)
+	}
+	if call.Err() != nil {
+		err = call.Err()
+	}
+	if err != nil {
+		out.Frames = nil
+		out.Error = vmuse.BatchFailure(err, out.ReleaseState)
+		mgr.Broker().Audit(id, "CONSOLE_BATCH_INTERRUPTED", out.ReleaseState)
+	}
+	return out, nil
 }

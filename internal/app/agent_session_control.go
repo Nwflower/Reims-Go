@@ -11,6 +11,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
+	"github.com/Nwflower/reims-go/internal/service/vmuse/agent"
 )
 
 // handlePluginPermissionDeniedForVM immediately aborts any active Agent or
@@ -21,18 +22,15 @@ func (a *App) handlePluginPermissionDeniedForVM(mgr *plugin.Manager, pluginID, v
 	a.handlePluginPermissionDeniedForVMGuarded(mgr, pluginID, vmKey, vmName, reason, nil, 0)
 }
 
-func (a *App) handlePluginPermissionDeniedForVMGuarded(mgr *plugin.Manager, pluginID, vmKey, vmName, reason string, guard *controlResumeGuard, tok uint64) {
+func (a *App) handlePluginPermissionDeniedForVMGuarded(mgr *plugin.Manager, pluginID, vmKey, vmName, reason string, guard *controlResumeGuard, tok uint64, request ...context.Context) {
 	if mgr == nil && guard == nil {
 		mgr = a.currentPlugins().pluginMgr
 	}
 	vmKey, driverID, vmName, reason := normalizeDeniedVMTarget(vmKey, vmName, reason)
 
-	var (
-		sess           *agentSession
-		otherActive    bool
-		otherCompleted bool
-		ov             interface{ Remove(string) }
-	)
+	var sess *agentSession
+	var otherActive, otherCompleted bool
+	var ov interface{ Remove(string) }
 	a.sessions.mu.Lock()
 	a.confirm.mu.Lock()
 	if !a.confirm.acceptsReplyLocked(phaseGrantKey{pluginID: pluginID, vmKey: vmKey}, tok) {
@@ -49,7 +47,7 @@ func (a *App) handlePluginPermissionDeniedForVMGuarded(mgr *plugin.Manager, plug
 		return
 	}
 
-	a.finalizePermissionDeniedSession(mgr, sess, ov, vmKey, driverID, vmName, reason, otherActive, otherCompleted, true, guard)
+	a.finalizePermissionDeniedSession(mgr, sess, ov, vmKey, driverID, vmName, reason, otherActive, otherCompleted, true, guard, request...)
 }
 
 func normalizeDeniedVMTarget(vmKey, vmName, reason string) (string, string, string, string) {
@@ -102,6 +100,7 @@ func (a *App) finalizePermissionDeniedSession(
 	otherActive, otherCompleted bool,
 	revokeApprovedPhase bool,
 	guard *controlResumeGuard,
+	request ...context.Context,
 ) {
 	if sess == nil {
 		if otherActive || otherCompleted {
@@ -127,15 +126,12 @@ func (a *App) finalizePermissionDeniedSession(
 	if ov != nil && !a.hasActiveAgentSession(vmKey) {
 		ov.Remove(vmKey)
 	}
-	a.syncTakeoverTargets()
+	// Denials without a request deadline can remove a target from existing bindings.
+	syncTargets(a, sessionRequest(request...), len(request) > 0)
 
 	fallbackMsg := i18n.T(a.computerUseLocale(), "agent.session.denied_fallback")
 	if mgr != nil && a.verifyControlResumeGuard(guard) == nil {
-		mgr.NotifySidecar(sess.pluginID, "session/stopped", map[string]any{
-			"vm":      vmKey,
-			"reason":  reason,
-			"message": fallbackMsg,
-		})
+		notifySession(a, mgr, guard, sess, "session/stopped", map[string]any{"reason": reason, "message": fallbackMsg})
 		if mgr.Broker() != nil {
 			mgr.Broker().Audit(sess.pluginID, "SESSION_END", vmKey+" "+reason)
 		}
@@ -146,12 +142,12 @@ func (a *App) finalizePermissionDeniedSession(
 	}
 }
 
-func (a *App) resolveAbortTargetForVMRef(vmRefHint string) (vmKey, vmName string) {
+func (a *App) resolveAbortTargetForVMRef(ctx context.Context, vmRefHint string) (vmKey, vmName string) {
 	vmRefHint = strings.TrimSpace(vmRefHint)
 	if vmRefHint == "" {
 		return "", ""
 	}
-	if vm, err := a.resolveComputerUseVMInfo(vmRefHint); err == nil {
+	if vm, err := a.resolveComputerUseVMInfoContext(ctx, vmRefHint); err == nil {
 		return vm.Ref().Key(), vm.Name
 	}
 	if ref, ok := driver.ParseVMRef(vmRefHint); ok {
@@ -163,17 +159,17 @@ func (a *App) resolveAbortTargetForVMRef(vmRefHint string) (vmKey, vmName string
 // abortAgentSessionForVMRef handles a per-VM authorization denial (such as
 // allow_ai_access disabled for one VM) without disturbing the plugin's active
 // sessions on other authorized VMs.
-func (a *App) abortAgentSessionForVMRef(mgr *plugin.Manager, pluginID, vmRefHint, reason string, includeUnownedHint bool) {
-	vmKey, vmName := a.resolveAbortTargetForVMRef(vmRefHint)
+func (a *App) abortAgentSessionForVMRef(mgr *plugin.Manager, pluginID, vmRefHint, reason string, includeUnownedHint bool, guard *controlResumeGuard) {
+	vmKey, vmName := a.resolveAbortTargetForVMRef(context.Background(), vmRefHint)
 	if vmKey == "" {
 		return
 	}
 	if includeUnownedHint || a.hasActiveAgentSessionOwnedBy(vmKey, pluginID) {
-		a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKey, vmName, reason)
+		a.handlePluginPermissionDeniedForVMGuarded(mgr, pluginID, vmKey, vmName, reason, guard, 0)
 	}
 }
 
-func (a *App) abortAgentSessionsForPluginPermissionDenial(mgr *plugin.Manager, pluginID, vmRefHint, reason string, includeUnownedHint bool) {
+func (a *App) abortAgentSessionsForPluginPermissionDenial(ctx context.Context, mgr *plugin.Manager, pluginID, vmRefHint, reason string, includeUnownedHint bool, guard *controlResumeGuard) {
 	type target struct {
 		vmKey  string
 		vmName string
@@ -192,7 +188,7 @@ func (a *App) abortAgentSessionsForPluginPermissionDenial(mgr *plugin.Manager, p
 		a.sessions.mu.Unlock()
 	}
 
-	if vmKey, vmName := a.resolveAbortTargetForVMRef(vmRefHint); vmKey != "" {
+	if vmKey, vmName := a.resolveAbortTargetForVMRef(ctx, vmRefHint); vmKey != "" {
 		if !seen[vmKey] && (includeUnownedHint || a.hasActiveAgentSessionOwnedBy(vmKey, pluginID)) {
 			seen[vmKey] = true
 			targets = append(targets, target{vmKey: vmKey, vmName: vmName})
@@ -200,7 +196,7 @@ func (a *App) abortAgentSessionsForPluginPermissionDenial(mgr *plugin.Manager, p
 	}
 
 	for _, t := range targets {
-		a.handlePluginPermissionDeniedForVM(mgr, pluginID, t.vmKey, t.vmName, reason)
+		a.handlePluginPermissionDeniedForVMGuarded(mgr, pluginID, t.vmKey, t.vmName, reason, guard, 0, ctx)
 	}
 }
 
@@ -347,22 +343,18 @@ func (a *App) PauseAgentSession(driverID, name string) error {
 		a.sessions.mu.Unlock()
 		return nil
 	}
-	sess.pausedForUser = true
-	sess.hostPaused = true
+	a.vm.typing.calls.Cancel(key)
+	sess.pausedForUser, sess.hostPaused = true, true
 	sess.status = "paused_for_user"
 	sess.message = i18n.T(loc, "agent.session.paused_by_user")
-	pluginID := sess.pluginID
 	a.sessions.mu.Unlock()
 
 	a.syncTakeoverTargets()
 	mgr := a.currentPlugins().pluginMgr
 	if mgr != nil {
-		mgr.NotifySidecar(pluginID, "session/paused", map[string]any{
-			"vm":     key,
-			"reason": "user_paused",
-		})
+		notifySession(a, mgr, nil, sess, "session/paused", map[string]any{"reason": "user_paused"})
 		if mgr.Broker() != nil {
-			mgr.Broker().Audit(pluginID, "SESSION_PAUSE", key)
+			mgr.Broker().Audit(sess.pluginID, "SESSION_PAUSE", key)
 		}
 	}
 	a.refreshAgentSessionVisuals(key)
@@ -393,60 +385,80 @@ func (a *App) handlePhysicalUserTakeover(vmKey, reason string) {
 	// hold. Explicit host and session pauses remain independent.
 	manual := pauseSec == 0
 	wasPaused := sess.takeoverPaused
+	a.vm.typing.calls.Cancel(vmKey)
 	sess.takeoverPaused = true
 	if manual {
 		sess.takeoverUntil = time.Time{}
-		sess.pausedForUser = true
-		sess.hostPaused = true
+		sess.pausedForUser, sess.hostPaused = true, true
 	} else {
 		sess.takeoverUntil = now.Add(time.Duration(pauseSec) * time.Second)
 	}
-	pluginID := sess.pluginID
 	a.sessions.mu.Unlock()
 
 	if mgr != nil {
-		mgr.NotifySidecar(pluginID, "console/userTakeover", map[string]any{
-			"vm":            vmKey,
+		notifySession(a, mgr, nil, sess, "console/userTakeover", map[string]any{
 			"reason":        reason,
 			"manual_resume": manual,
 			"pause_seconds": pauseSec,
 		})
 		if !wasPaused && mgr.Broker() != nil {
-			mgr.Broker().Audit(pluginID, "SESSION_TAKEOVER", vmKey+" "+reason)
+			mgr.Broker().Audit(sess.pluginID, "SESSION_TAKEOVER", vmKey+" "+reason)
 		}
 	}
 	a.refreshAgentSessionVisuals(vmKey)
 	a.emitStateChangedScope("session")
 }
 
-func (a *App) checkUserTakeover(vmKey, vmName string) error {
-	now := time.Now()
+func notifySession(a *App, mgr *plugin.Manager, guard *controlResumeGuard, owner *agentSession, method string, params map[string]any) {
+	if guard == nil {
+		guard = a.capturePluginGenGuard(mgr)
+	}
+	key, id := owner.vmKey, owner.pluginID
+	params["vm"] = key
+	agent.Notify(mgr, id, method, params, func() bool {
+		a.sessions.mu.Lock()
+		defer a.sessions.mu.Unlock()
+		current := a.sessions.active[key]
+		valid := current == owner
+		if method == "session/stopped" {
+			valid = current == nil || current.pluginID != id
+		}
+		return valid && a.verifyControlResumeGuard(guard) == nil
+	})
+}
+
+func hostHold(s *agentSession) string {
+	if s.takeoverPaused && (s.takeoverUntil.IsZero() || time.Now().Before(s.takeoverUntil)) {
+		return "user_takeover"
+	}
+	if s.hostPaused {
+		return "session_paused"
+	}
+	return ""
+}
+
+func (a *App) checkUserTakeover(vmKey, vmName string, request ...context.Context) error {
 	a.sessions.mu.Lock()
 	sess := a.sessions.active[vmKey]
 	if sess == nil {
 		a.sessions.mu.Unlock()
 		return nil
 	}
-	if sess.takeoverPaused {
-		if !sess.takeoverUntil.IsZero() && !now.Before(sess.takeoverUntil) {
-			sess.takeoverPaused = false
-			sess.takeoverUntil = time.Time{}
-			stillPaused := sess.pausedForUser
-			a.sessions.mu.Unlock()
-			a.refreshAgentSessionVisuals(vmKey)
-			if stillPaused {
-				return a.computerUseHostError("session_paused", "err.computer_use.session_paused", i18n.Vars{"name": vmName})
-			}
-			return nil
-		}
-		a.sessions.mu.Unlock()
-		return a.computerUseHostError("user_takeover", "err.computer_use.user_takeover", i18n.Vars{"name": vmName})
+	code := hostHold(sess)
+	expired := sess.takeoverPaused && code != "user_takeover"
+	if expired {
+		sess.takeoverPaused, sess.takeoverUntil = false, time.Time{}
 	}
-	if sess.pausedForUser {
-		a.sessions.mu.Unlock()
-		return a.computerUseHostError("session_paused", "err.computer_use.session_paused", i18n.Vars{"name": vmName})
+	if code == "" && sess.pausedForUser {
+		code = "session_paused"
 	}
 	a.sessions.mu.Unlock()
+	if expired {
+		a.refreshAgentSessionVisuals(vmKey, request...)
+	}
+	if code != "" {
+		return a.computerUseHostError(code, "err.computer_use."+code, i18n.Vars{"name": vmName})
+	}
 	return nil
 }
 
@@ -503,7 +515,14 @@ func (a *App) activeAgentSessions() []AgentSessionView {
 	return views
 }
 
-func (a *App) syncTakeoverTargets() {
+func (a *App) syncTakeoverTargets(request ...context.Context) {
+	ctx := sessionRequest(request...)
+	if ctx.Err() == nil {
+		syncTargets(a, ctx, true)
+	}
+}
+
+func syncTargets(a *App, ctx context.Context, refresh bool) {
 	a.mu.Lock()
 	hasWindow := a.ctx != nil
 	a.mu.Unlock()
@@ -514,9 +533,9 @@ func (a *App) syncTakeoverTargets() {
 	sessions := a.activeAgentSessions()
 	var live map[string]driver.VMListItem
 	var source vmsvc.Observation
-	if len(sessions) > 0 {
-		scan := readSnapshot(a, context.Background())
-		if scan.Err == nil {
+	if refresh && len(sessions) > 0 && ctx.Err() == nil {
+		scan := readSnapshot(a, ctx)
+		if scan.Err == nil && ctx.Err() == nil {
 			live, source = scan.Live, scan.Observation
 			if live == nil {
 				live = vmsvc.Index(scan.Rows)
@@ -534,18 +553,25 @@ func applyTakeoverTargets(a *App, sessions []AgentSessionView, live map[string]d
 	if order < a.sessions.rulesOrder {
 		return
 	}
+	var rows []driver.VMListItem
 	a.mu.Lock()
-	if source.Key != inventoryKeyLocked(a) || source.Order < max(a.vm.observed.Order, a.vm.preview.Order) {
+	key, p := inventoryKeyLocked(a), a.vm.preview
+	if live == nil || source.Key != key || source.Order < max(a.vm.observed.Order, p.Order) {
 		if source.Order == order {
 			a.mu.Unlock()
 			return
 		}
-		live = nil
-		if a.vm.pollFresh() && a.vm.lastVMListErr == nil && a.vm.observed.Key == inventoryKeyLocked(a) {
-			live, source = a.vm.live, a.vm.observed
+		live, source = nil, vmsvc.Observation{}
+		if p.Key == key && p.Order > a.vm.observed.Order && p.Err == nil && time.Since(p.Started) < pollBusy {
+			live, rows, source = p.Live, p.Rows, p.Observation
+		} else if a.vm.pollFresh() && a.vm.lastVMListErr == nil && a.vm.observed.Key == key {
+			live, rows, source = a.vm.live, a.vm.lastVMs, a.vm.observed
 		}
 	}
 	a.mu.Unlock()
+	if live == nil && source.Order != 0 {
+		live = vmsvc.Index(rows)
+	}
 	a.sessions.rulesOrder = order
 	targets := make(map[uint32]host.TakeoverTarget, len(sessions))
 	a.sessions.mu.Lock()
@@ -564,12 +590,8 @@ func applyTakeoverTargets(a *App, sessions []AgentSessionView, live map[string]d
 		// or an even newer direct binding can fall back to the session.
 		if live == nil || source.Order < session.lastPIDOrder {
 			pid = session.lastOverlayPID
-		} else if pid == 0 {
-			// Do not resurrect this PID if the next scan fails before render.
-			if session.lastOverlayPID != 0 {
-				session.unboundSince = time.Now()
-			}
-			session.lastOverlayPID, session.lastPIDOrder = 0, source.Order
+		} else {
+			recordSessionPID(session, pid, source.Order)
 		}
 		if pid == 0 {
 			continue

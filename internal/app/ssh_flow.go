@@ -60,7 +60,14 @@ func (a *App) getVMSSHUser(ctx context.Context, driverID, name string) string {
 	if err != nil || d.Directory == "" {
 		return ""
 	}
-	b, err := os.ReadFile(filepath.Join(d.Directory, sshUserFileName))
+	return readSSHUser(d.Directory, os.ReadFile)
+}
+
+func readSSHUser(dir string, read func(string) ([]byte, error)) string {
+	if dir == "" {
+		return ""
+	}
+	b, err := read(filepath.Join(dir, sshUserFileName))
 	if err != nil {
 		return ""
 	}

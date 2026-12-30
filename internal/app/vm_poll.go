@@ -219,6 +219,9 @@ func (a *App) publishVMScan(scan vmsvc.Scan) vmListChange {
 	change.signature = sig.String()
 	a.vm.live = live
 	a.vm.details.Reconcile(live)
+	if root := a.hostAPI.traceRoot; root != nil {
+		root.Metadata.Reconcile(live)
+	}
 
 	// gone reports whether key is no longer listed, and notes it as removed.
 	gone := func(key string) bool {

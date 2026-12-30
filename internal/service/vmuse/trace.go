@@ -55,7 +55,10 @@ type TraceRecord struct {
 
 // Root is an immutable identity for one data directory generation.
 // Distinct hosts and repeated visits to a directory never share a token.
-type Root struct{ dataRootGen uint64 }
+type Root struct {
+	dataRootGen uint64
+	Metadata    Cache
+}
 
 func (r *Root) Matches(gen uint64) bool { return r != nil && r.dataRootGen == gen }
 
@@ -74,6 +77,7 @@ type Trace struct {
 	start    time.Time
 	sample   sample
 	unscoped bool
+	failure  string
 }
 
 func WithTrace(ctx context.Context, t *Trace) context.Context {
@@ -177,6 +181,16 @@ func (t *Trace) imageSize(sw, sh, w, h, n int) {
 	t.mu.Unlock()
 }
 
+// The enclosing transport may have delivered a valid partial result.
+func (t *Trace) BatchFailed(code string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.failure = code
+}
+
 func (t *Trace) Finish(err error) {
 	if t == nil {
 		return
@@ -192,6 +206,10 @@ func (t *Trace) Finish(err error) {
 	t.sample.recordedAt = now.UTC()
 	r.TotalUS = now.Sub(t.start).Microseconds()
 	r.OK, r.ErrorCode = err == nil, code
+	if t.failure != "" && err == nil {
+		r.OK = false
+		r.ErrorCode = t.failure
+	}
 	t.recorder.push(t.sample)
 }
 
@@ -219,4 +237,23 @@ func errorCode(err error) string {
 // independently of request cancellation.
 func Background(ctx context.Context) context.Context {
 	return WithTrace(context.Background(), TraceFromContext(ctx))
+}
+
+// HostAudit keeps a successfully transported prefix distinct from a
+// successful operation. Only bounded, host-defined categories reach logs.
+func HostAudit(ctx context.Context, method string, result any, err error) (string, string, error) {
+	if err != nil {
+		if method == "host/console.batch" {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			method += " " + BatchFailure(err, "")
+		}
+		return "HOST_API_ERROR", method, err
+	}
+	if out, ok := result.(pluginproto.ConsoleBatchResult); ok && out.Error != "" {
+		TraceFromContext(ctx).BatchFailed(out.Error)
+		return "HOST_API_ERROR", method + " " + out.Error, nil
+	}
+	return "HOST_API", method, nil
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/service/vmuse"
+	"github.com/Nwflower/reims-go/internal/service/vmuse/agent"
 	"github.com/Nwflower/reims-go/internal/version"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
@@ -56,6 +57,7 @@ func (h vmHost) computerUseHostHandlers() map[string]plugin.RPCRequestHandler {
 		"host/vm.snapshot.list":    h.hostVMMethod("host/vm.snapshot.list", a.handleComputerUseVMSnapshotList),
 		"host/vm.snapshot.create":  h.hostVMMethod("host/vm.snapshot.create", a.handleComputerUseVMSnapshotCreate),
 		"host/vm.snapshot.restore": h.hostVMMethod("host/vm.snapshot.restore", a.handleComputerUseVMSnapshotRestore),
+		"host/console.batch":       h.hostVMMethod("host/console.batch", h.batch),
 		"host/console.screenshot":  h.hostVMMethod("host/console.screenshot", a.handleComputerUseScreenshot),
 		"host/console.pointer":     h.hostVMMethod("host/console.pointer", a.handleComputerUsePointer),
 		"host/console.key":         h.hostVMMethod("host/console.key", a.handleComputerUseKey),
@@ -93,7 +95,13 @@ func (a *App) handleComputerUseVMGet(ctx context.Context, raw json.RawMessage, m
 	if err != nil {
 		return nil, err
 	}
-	info, err := a.resolveAuthorizedComputerUseVMInfo(ctx, mgr, pluginID, req.VM)
+	info, _, err := hotLookup(a, ctx, req.VM).Info(ctx, req.VM)
+	if err == nil && info.State == "running" {
+		info, err = agent.StrictPhase(ctx, a.driverFor(info), info)
+	}
+	if err == nil {
+		err = checkAccess(a, ctx, mgr, pluginID, info)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -101,53 +109,7 @@ func (a *App) handleComputerUseVMGet(ctx context.Context, raw json.RawMessage, m
 }
 
 func (a *App) computerUseVMView(ctx context.Context, vm driver.VMInfo, mgr *plugin.Manager, pluginID string) pluginproto.VMView {
-	accessEnabled := a.computerUseVMAccessForVM(mgr, pluginID, vm)
-	view := pluginproto.VMView{
-		VM:         vm.Ref().Key(),
-		Name:       vm.Name,
-		DriverID:   vm.DriverID,
-		State:      vm.State,
-		Authorized: accessEnabled,
-		Phase:      computerUseVMPhase(vm),
-		Owned:      a.computerUseOwned(pluginID, vm.Ref().Key()),
-	}
-	if vm.CPUs > 0 {
-		view.CPUs = vm.CPUs
-	}
-	if vm.Memory != "" {
-		view.Memory = vm.Memory
-	}
-	if vm.DiskSummary != "" {
-		view.DiskSummary = vm.DiskSummary
-	}
-	if accessEnabled && vm.SSHPort > 0 {
-		view.SSHPort = vm.SSHPort
-	}
-	if len(vm.Capabilities) > 0 {
-		view.Capabilities = append([]string(nil), vm.Capabilities...)
-	}
-	if accessEnabled {
-		if username := a.computerUseSSHUser(ctx, mgr, pluginID, vm); username != "" {
-			view.SSHUsername = username
-		}
-		if len(vm.Endpoints) > 0 {
-			eps := make([]pluginproto.VMEndpoint, 0, len(vm.Endpoints))
-			for _, ep := range vm.Endpoints {
-				eps = append(eps, pluginproto.VMEndpoint{
-					Kind:   ep.Kind,
-					Host:   ep.Host,
-					Port:   ep.Port,
-					User:   ep.User,
-					Distro: ep.Distro,
-					VM:     ep.VM,
-					Serial: ep.Serial,
-					Ready:  ep.Ready,
-				})
-			}
-			view.Endpoints = eps
-		}
-	}
-	return view
+	return agent.View(vm, a.computerUseVMAccessForVM(mgr, pluginID, vm), a.computerUseOwned(pluginID, vm.Ref().Key()), computerUseVMPhase(vm), func() string { return a.computerUseSSHUser(ctx, mgr, pluginID, vm) })
 }
 
 func (a *App) handleComputerUseVMShutdown(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
@@ -417,7 +379,7 @@ func (a *App) handleComputerUseVMClone(ctx context.Context, raw json.RawMessage,
 		return nil, err
 	}
 	cloneRef := cloned.Ref()
-	err = persistComputerUseOwnership(cloned, pluginID, cloneRef.Key(), vm.Ref().Key())
+	err = agent.PersistOwnership(cloned, pluginID, cloneRef.Key(), vm.Ref().Key())
 	if err != nil {
 		if cleanupErr := a.DeleteVM(vm.DriverID, cloneName, false); cleanupErr != nil {
 			return nil, errors.Join(err, fmt.Errorf("clean up unregistered clone %q: %w", cloneName, cleanupErr))
@@ -457,7 +419,7 @@ func (a *App) handleComputerUseVMDelete(ctx context.Context, raw json.RawMessage
 	if err := a.DeleteVM(vm.DriverID, vm.Name, false); err != nil {
 		return nil, err
 	}
-	removeComputerUseOwnership(vm.Directory)
+	agent.RemoveOwnership(vm.Directory)
 	a.markComputerUseOwnedVM(pluginID, vm.Ref().Key(), false)
 	// The guest is gone, so nothing it held can still be held.
 	a.forgetHeld(pluginID, vm.Ref().Key())

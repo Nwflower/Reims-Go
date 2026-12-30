@@ -13,6 +13,8 @@ Windows 上的 Intel 虚拟机可以在「配置 → 网络与连接」中启用
 ### Windows 蓝牙兼容性复测
 
 - 本机的 Intel 无线蓝牙控制器（`8087:0037`）由 Windows 的 `BTHUSB` 驱动管理。测试运行时的 `reims-ctl usb` 能识别该控制器，状态为无法打开。系统未安装 UsbDk。
+- Intel 原驱动 `oem132.inf` 已导出，目录签名校验通过。Windows 设备安装 API 拒绝为该控制器选择通用 WinUSB，设备随后仍由 `BTHUSB` 驱动且状态为已启动。隔离副本的验收需要先让 QEMU 能直接打开该控制器，再核对同一启动命令中的 `usb-host` 和 `reims-wlan`。
+- OpenIntelWireless 的 IntelBluetoothFirmware 驱动匹配表未列出 `8087:0037`。即使 QEMU 成功直通，Tahoe 对这个型号的驱动加载、开启、扫描和配对仍需分别验证。 [IntelBluetoothFirmware 设备匹配表](https://github.com/OpenIntelWireless/IntelBluetoothFirmware/blob/master/IntelBluetoothFirmware/Info.plist)
 - QEMU 已编入 `usb-reims-bt` 和 `usb-host`。前者的真实蓝牙共享服务依赖 Linux HCI 用户通道。后者在 Windows 上依赖 UsbDk 或适配器对应的 WinUSB、libusbK、libusb0 驱动。普通 USB 蓝牙另需验证 Tahoe 驱动绑定、BLE 扫描和设备配对。 [reims-vgpu 蓝牙文档](https://github.com/qmdq/reims-vgpu/blob/8ab97b7d59a5bafa46c6f98739cb3ed37c189f0a/docs/wireless.md#bluetooth) · [Windows USB 蓝牙驱动](https://learn.microsoft.com/windows-hardware/drivers/usbcon/supported-usb-classes)
 - 当前 Q35 Intel 客体没有 T2。上述 USB 或 HCI 路径只涵盖蓝牙，Apple 的 iPhone 镜像仍需满足独立的 Mac 硬件条件。 [Apple iPhone 镜像要求](https://support.apple.com/120421)
 

@@ -10,26 +10,34 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/lifecycle"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/service/guestlink"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
+func beginSuspendMutation(ctx context.Context, a *App, driverID, name string) (*lifecycle.Service, driver.VMInfo, func(), error) {
+	svc, release, err := a.beginVMMutation()
+	if err != nil {
+		return nil, driver.VMInfo{}, nil, err
+	}
+	_, vm, err := svc.Resolve(ctx, driverID, name)
+	if err != nil {
+		release()
+		return nil, driver.VMInfo{}, nil, err
+	}
+	return svc, vm, release, nil
+}
+
 // SuspendVM saves a VM's running state and closes its QEMU process.
 func (a *App) SuspendVM(driverID, name string) error {
-	svc, release, err := a.beginVMMutation()
+	ctx := a.baseCtx()
+	svc, vm, release, err := beginSuspendMutation(ctx, a, driverID, name)
 	if err != nil {
 		return err
 	}
 	defer release()
-	a.mu.Lock()
-	gt := a.guestTools
-	a.mu.Unlock()
-	ctx := a.baseCtx()
-	_, vm, err := svc.Resolve(ctx, driverID, name)
-	if err != nil {
-		return err
-	}
 	ref := vm.Ref()
 	key := ref.Key()
 	end, err := a.beginSuspendTransition(key, ref.Name, "suspending")
@@ -38,6 +46,7 @@ func (a *App) SuspendVM(driverID, name string) error {
 	}
 	defer end()
 
+	retire := guestExit(a, key)
 	lastPct := -1
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
 	var res driver.SuspendResult
@@ -53,6 +62,7 @@ func (a *App) SuspendVM(driverID, name string) error {
 		}, w, w)
 		return suspendErr
 	})
+	retire(err == nil)
 	if err != nil {
 		a.emitVMLogForDriver(ref.DriverID, ref.Name, "Suspend error: "+err.Error())
 		return err
@@ -62,9 +72,6 @@ func (a *App) SuspendVM(driverID, name string) error {
 		a.stopVMMonitor(ref.Name)
 		a.stopPacketBridge(ref.Name)
 		a.syncAspectLockTargets()
-	}
-	if gt != nil {
-		gt.UnregisterVM(key)
 	}
 	a.emitVMLogForDriver(ref.DriverID, ref.Name, fmt.Sprintf("Suspended %s (%.2f GiB saved)", ref.Name, float64(res.VMStateSize)/float64(1<<30)))
 	return nil
@@ -115,7 +122,7 @@ func (a *App) resumeVMWithMode(driverID, name string, headless bool, guard *cont
 
 	var extraEnv []string
 	var newRegistration *guesttools.Server
-	var newRegGen uint64
+	var newInstance uint64
 	var epoch uint64
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		a.cancelRebootWatcherKey(key)
@@ -125,7 +132,7 @@ func (a *App) resumeVMWithMode(driverID, name string, headless bool, guard *cont
 		hasRuntime := rerr == nil && active != nil
 		unicodeInput := hasRuntime && active.Manifest.HasCapability("win32-unicode-input")
 		windowDrop := hasRuntime && active.Manifest.HasCapability("window-file-drop")
-		extraEnv, newRegistration, newRegGen = a.registerResumeGuestTools(vm, epoch, unicodeInput, windowDrop)
+		extraEnv, newRegistration, newInstance = a.registerResumeGuestTools(vm, epoch, unicodeInput, windowDrop)
 	}
 
 	startAt := time.Now()
@@ -144,16 +151,19 @@ func (a *App) resumeVMWithMode(driverID, name string, headless bool, guard *cont
 			resumeCtx = vmstart.WithHeadless(resumeCtx)
 		}
 		result, resumeErr = svc.Resume(resumeCtx, ref, extraEnv, w, w)
+		a.mu.Lock()
+		guestState(a, ref.Name).barrier = a.vm.scanner.Next()
+		a.mu.Unlock()
 		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 			a.finishAspectLockLaunch(key, result, resumeErr)
 		}
 		return resumeErr
 	})
 	if err != nil {
-		if newRegistration != nil && newRegGen > 0 {
+		if newRegistration != nil && newInstance > 0 {
 			unlock := a.lockGuestToolsVM(ref.Name)
 			if a.vmDeleteEpoch(ref.Name) == epoch {
-				newRegistration.UnregisterVMIfGen(key, newRegGen)
+				newRegistration.UnregisterVMIfInstance(key, newInstance)
 			}
 			unlock()
 		}
@@ -192,66 +202,35 @@ func (a *App) registerResumeGuestTools(vm driver.VMInfo, epoch uint64, unicodeIn
 		a.emitVMLog(ref.Name, "Warning: could not register Guest Tools config: "+err.Error())
 		return nil, nil, 0
 	}
-	srv, port, err := a.ensureGuestToolsBridge()
+	srv, _, err := a.ensureGuestToolsBridge()
 	if err != nil {
 		return nil, nil, 0
 	}
 	existing := srv.HasVM(ref.Key())
-	oldName := cfg.VMName
 	cfg.VMName = ref.Name
-	oldDir := cfg.SharedDir
-	windowBridge := unicodeInput || windowDrop
-	if windowBridge || cfg.SharedDir == "" {
+	if unicodeInput || windowDrop || cfg.SharedDir == "" {
 		cfg.SharedDir = a.vmSharedDir(ref.Name)
 	}
-	if cfg.Port != port || (windowBridge && (oldName != cfg.VMName || oldDir != cfg.SharedDir)) {
-		cfg.Port = port
-		if err := guesttools.SaveVMConfig(vm.Directory, cfg); err != nil {
-			a.emitVMLog(ref.Name, "Warning: could not save Guest Tools config: "+err.Error())
-			return nil, nil, 0
-		}
-	}
-	if err := a.registerGuestToolsConfig(srv, vm.Directory, cfg); err != nil {
+	cfg, gen, err := registerGuestEndpoint(a, srv, vm.Directory, cfg, true)
+	if err != nil {
 		a.emitVMLog(ref.Name, "Warning: could not register Guest Tools config: "+err.Error())
 		return nil, nil, 0
 	}
-
-	var newRegistration *guesttools.Server
-	var newRegGen uint64
-	if !existing {
-		newRegistration = srv
-		newRegGen = srv.RegistrationGen(ref.Key())
+	env := guestlink.WindowEnv(srv, cfg, unicodeInput, windowDrop)
+	if existing {
+		return env, nil, 0
 	}
-	var env []string
-	if unicodeInput {
-		env = append(env,
-			fmt.Sprintf("REIMS_GO_INPUT_URL=http://127.0.0.1:%d/v1/host-text", port),
-			"REIMS_GO_INPUT_TOKEN="+cfg.Token,
-		)
-	}
-	if windowDrop {
-		if token := srv.HostDropToken(ref.DriverID, ref.Name); token != "" {
-			env = append(env,
-				fmt.Sprintf("REIMS_GO_DROP_URL=http://127.0.0.1:%d/v1/host-drop", port),
-				"REIMS_GO_DROP_TOKEN="+token,
-			)
-		}
-	}
-	return env, newRegistration, newRegGen
+	return env, srv, gen
 }
 
 // DiscardSuspend deletes a stopped VM's saved execution state.
 func (a *App) DiscardSuspend(driverID, name string) error {
-	svc, release, err := a.beginVMMutation()
+	ctx := a.baseCtx()
+	svc, vm, release, err := beginSuspendMutation(ctx, a, driverID, name)
 	if err != nil {
 		return err
 	}
 	defer release()
-	ctx := a.baseCtx()
-	_, vm, err := svc.Resolve(ctx, driverID, name)
-	if err != nil {
-		return err
-	}
 	ref := vm.Ref()
 	if err := svc.DiscardSuspend(ctx, ref); err != nil {
 		return err

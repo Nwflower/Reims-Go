@@ -348,6 +348,9 @@ func (s *Server) EnsureManagementNetwork(cfg VMConfig) (VMConfig, error) {
 	key := vmRegistryKey(cfg.DriverID, cfg.VMName)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.retired || !s.allowedManagementLocked(key, cfg) {
+		return cfg, ErrIntegrationDisabled
+	}
 	if existing := s.management[key]; existing != nil {
 		if existing.matches(cfg) {
 			cfg.ManagementOutSock = existing.outSock
@@ -380,6 +383,14 @@ func (s *Server) EnsureManagementNetwork(cfg VMConfig) (VMConfig, error) {
 	cfg.ManagementOutPort = relay.outPort
 	cfg.ManagementInPort = relay.inPort
 	return cfg, nil
+}
+
+func (s *Server) allowedManagementLocked(key string, cfg VMConfig) bool {
+	// Standalone relay users can provision endpoints without a bridge.
+	if !s.managed && cfg.IntegrationEnabled == nil && cfg.Token == "" && s.policies[key] == (policyStamp{}) {
+		return true
+	}
+	return s.allowedLocked(key, cfg)
 }
 
 func (s *Server) StopManagementNetwork(vmName string) {

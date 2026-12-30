@@ -369,9 +369,10 @@ func (a *App) prepareVMProvisionForDirLocked(vmName, vmDir string, req Provision
 		Appearance:  req.Appearance,
 		SLAAccepted: req.SLAAccepted,
 	}
+	choice := guestChoice(a, vmName)
 	_, err := vmsvc.PrepareProvision(vmsvc.ProvisionOptions{
 		Dir: vmDir, Name: vmName, SharedDir: a.vmSharedDir(vmName),
-		InstallTools: req.InstallGuestTools == nil || *req.InstallGuestTools,
+		InstallTools: req.InstallGuestTools != nil && *req.InstallGuestTools && (choice == nil || *choice),
 		Validate:     func() error { return installer.ValidateProvisionConfig(&cfg) },
 		Bridge:       a.ensureGuestToolsBridge,
 		Register: func(srv *guesttools.Server, gtCfg guesttools.VMConfig) {

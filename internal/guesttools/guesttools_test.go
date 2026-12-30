@@ -586,7 +586,7 @@ func TestTextInputV3HandshakeAndV2Fallback(t *testing.T) {
 
 	// Test POST /v1/host-text callback.
 	hostTextCh := make(chan string, 1)
-	srv.SetHostTextHandler(func(_, vmName, text string) {
+	srv.SetHostTextHandler(func(_ context.Context, _, vmName, text string) {
 		hostTextCh <- vmName + ":" + text
 	})
 	req, _ := http.NewRequest("POST", base+"/v1/host-text", strings.NewReader("语音输入测试"))

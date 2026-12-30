@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
@@ -24,15 +25,20 @@ func TestPrepareVMProvisionForDir_HashOnlyAndCleanup(t *testing.T) {
 	const secret = "ProvTestPass-2026!"
 	noTools := false
 	err := a.prepareVMProvisionForDir("tahoe-prov", vmDir, ProvisionRequest{
-		FullName:          "Test User",
-		AccountName:       "testuser",
-		Password:          secret,
-		Appearance:        "dark",
-		SLAAccepted:       true,
-		InstallGuestTools: &noTools,
+		FullName:    "Test User",
+		AccountName: "testuser",
+		Password:    secret,
+		Appearance:  "dark",
+		SLAAccepted: true,
 	})
 	if err != nil {
 		t.Fatalf("prepareVMProvisionForDir: %v", err)
+	}
+	if _, ok, err := guesttools.ReadVMConfigStrict(vmDir); err != nil || ok {
+		t.Fatal("omitted choice generated credentials", err)
+	}
+	if err := guesttools.ValidateProvision(installer.ProvisionImagePath(vmDir), false); err != nil {
+		t.Fatal(err)
 	}
 	if !a.hasVMProvisionDir(vmDir) {
 		t.Fatalf("expected hasVMProvisionDir to report true")
@@ -102,5 +108,53 @@ func TestSerialProvisionReadyMilestone(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("provisionReadyVMKeys() = %v, want %q", keys, wantKey)
+	}
+}
+
+func TestGuestToolsProvisionPolicyAndEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}}
+	defer a.stopGuestTools()
+	prefs, err := guesttools.Preferences(dir, "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := guesttools.SaveVMConfig(dir, prefs); err != nil {
+		t.Fatal(err)
+	}
+	req := ProvisionRequest{FullName: "Test User", AccountName: "testuser", Password: "example", SLAAccepted: true, Appearance: "auto", InstallGuestTools: new(true)}
+	if err := a.prepareVMProvisionForDir("mac", dir, req); err != nil {
+		t.Fatal(err)
+	}
+	path := installer.ProvisionImagePath(dir)
+	c, ok := guesttools.ReadVMConfig(dir)
+	if !ok || c.Token == "" || c.InstalledPort == 0 || a.guestTools.Port() != 0 {
+		t.Fatal("invalid offline staging")
+	}
+	if err := guesttools.ValidateProvision(path, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := guesttools.ValidateProvision(path, false); err == nil {
+		t.Fatal("disabled plugin accepted tools")
+	}
+	for _, mode := range []string{"generation", "port", "disabled"} {
+		stale := c
+		switch mode {
+		case "generation":
+			stale.PolicyGen++
+		case "port":
+			stale.InstalledPort++
+		case "disabled":
+			stale.SetIntegration(false)
+		}
+		if err := guesttools.SaveVMConfig(dir, stale); err != nil {
+			t.Fatal(err)
+		}
+		if err := guesttools.ValidateProvision(path, true); err == nil {
+			t.Fatal("accepted stale media", mode)
+		}
+		if !installer.HasProvisionImage(dir) {
+			t.Fatal("unrelated provisioning lost")
+		}
 	}
 }

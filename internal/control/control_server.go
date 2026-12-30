@@ -204,6 +204,19 @@ func (s *Server) serveConn(serverCtx context.Context, cs *connState, session str
 	scanner.Buffer(make([]byte, 64*1024), MaxFrameBytes)
 	inputClosed := false
 	hostStoppedRead := false
+	var bound *Target
+	cs.mu.Lock()
+	if !cs.draining {
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	}
+	cs.mu.Unlock()
+	ready := func() {
+		cs.mu.Lock()
+		defer cs.mu.Unlock()
+		if !cs.draining {
+			_ = conn.SetReadDeadline(time.Time{})
+		}
+	}
 	for scanner.Scan() {
 		if s.hooks.afterScan != nil {
 			s.hooks.afterScan()
@@ -211,6 +224,33 @@ func (s *Server) serveConn(serverCtx context.Context, cs *connState, session str
 		var req Request
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
 			if writeErr := write(Response{Error: "invalid control request"}); writeErr != nil {
+				break
+			}
+			continue
+		}
+		if h := req.Hello; h != nil {
+			if bound != nil || len(targets) != 0 || req.CloseInput || len(req.RequestID) != 0 || len(req.Message) != 0 || req.PluginID == "" || req.Channel == "" || h.DataRoot == "" {
+				_ = write(Response{Error: "invalid_connect_hello"})
+				break
+			}
+			if cs.gen == 0 || h.Version != ConnectVersion || s.options.CheckRoot == nil {
+				_ = write(Response{Error: ErrHostUpgrade.Error()})
+				break
+			}
+			if err := s.options.CheckRoot(h.DataRoot, cs.gen); err != nil {
+				_ = write(Response{Error: err.Error()})
+				break
+			}
+			s.mu.Lock()
+			current := !s.closing && !s.closed && s.gen == cs.gen
+			s.mu.Unlock()
+			if !current {
+				_ = write(Response{Error: ErrHostNotReady.Error()})
+				break
+			}
+			ready()
+			bound = &Target{PluginID: req.PluginID, Channel: req.Channel}
+			if write(Response{Ack: &ConnectAck{Version: ConnectVersion, ControlGen: cs.gen}}) != nil {
 				break
 			}
 			continue
@@ -226,12 +266,25 @@ func (s *Server) serveConn(serverCtx context.Context, cs *connState, session str
 			break
 		}
 		if req.PluginID == "" || req.Channel == "" || len(req.Message) == 0 || !json.Valid(req.Message) {
-			if err := write(Response{RequestID: req.RequestID, Error: "plugin, channel and valid JSON message are required"}); err != nil {
+			if err := write(Response{RequestID: req.RequestID, Error: LegacyMissingMessage}); err != nil {
 				break
 			}
 			continue
 		}
 
+		if bound == nil {
+			if req.PluginID != HostPluginID || req.Channel != ChannelAutoInstall {
+				_ = write(Response{RequestID: req.RequestID, Error: "connect_hello_required"})
+				break
+			}
+			if len(targets) == 0 {
+				ready()
+			}
+		}
+		if bound != nil && (req.PluginID != bound.PluginID || req.Channel != bound.Channel) {
+			_ = write(Response{RequestID: req.RequestID, Error: "connect_target_mismatch"})
+			break
+		}
 		// Atomically check closing/generation state and admit the handler so
 		// Drain/Close and SetGeneration can never miss an in-flight call or
 		// admit calls on stale generations.

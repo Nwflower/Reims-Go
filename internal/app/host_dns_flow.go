@@ -103,7 +103,7 @@ func (a *App) editGuestConfig(name string, check func(*guesttools.Server, string
 	if d.Directory == "" {
 		return fmt.Errorf("VM %s has no directory", name)
 	}
-	srv, port, err := a.ensureGuestToolsBridge()
+	srv, _, err := a.ensureGuestToolsBridge()
 	if err != nil {
 		return err
 	}
@@ -120,7 +120,7 @@ func (a *App) editGuestConfig(name string, check func(*guesttools.Server, string
 			return err
 		}
 	}
-	cfg, err := guesttools.LoadOrCreateVMConfig(d.Directory, d.Name, a.vmSharedDir(d.Name), port)
+	cfg, err := guesttools.Preferences(d.Directory, d.Name)
 	if err != nil {
 		return err
 	}
@@ -128,8 +128,10 @@ func (a *App) editGuestConfig(name string, check func(*guesttools.Server, string
 	if err := guesttools.SaveVMConfig(d.Directory, cfg); err != nil {
 		return err
 	}
-	if err := a.registerGuestToolsConfig(srv, d.Directory, cfg); err != nil {
-		return err
+	if cfg.IntegrationAllowed() {
+		if err := a.registerGuestToolsConfig(srv, d.Directory, cfg); err != nil {
+			return err
+		}
 	}
 	a.emitStateChanged()
 	return nil

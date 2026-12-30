@@ -31,7 +31,7 @@ func TestVMUseControlDispatch(t *testing.T) {
 	plugin := sidecarproc.NewRPCConn(peer, peer)
 	defer plugin.Close()
 	plugin.Handle("channel/private/message", func(_ context.Context, p json.RawMessage) (any, error) { return p, nil })
-	s := &Server{gen: 42, handler: func(ctx context.Context, _, _ string, msg json.RawMessage) (json.RawMessage, error) {
+	s := &Server{gen: 42, options: Options{CheckRoot: func(string, uint64) error { return nil }}, handler: func(ctx context.Context, _, _ string, msg json.RawMessage) (json.RawMessage, error) {
 		if gen, ok := SessionGenFrom(ctx); !ok || gen != 42 || SessionFrom(ctx) != "session" {
 			t.Error("lost control session")
 		}
@@ -42,6 +42,13 @@ func TestVMUseControlDispatch(t *testing.T) {
 	s.connWG.Add(1)
 	go s.serveConn(t.Context(), &connState{conn: server, gen: 42}, "session")
 	enc := json.NewEncoder(client)
+	if err := enc.Encode(Request{Hello: &ConnectHello{Version: ConnectVersion, DataRoot: t.TempDir()}, PluginID: "private", Channel: "private"}); err != nil {
+		t.Fatal(err)
+	}
+	var ack Response
+	if err := json.NewDecoder(client).Decode(&ack); err != nil || ack.Ack == nil || ack.Ack.ControlGen != 42 {
+		t.Fatal(err, ack)
+	}
 	for _, req := range []Request{{PluginID: "private", Channel: "private", Message: json.RawMessage(`{"text":"private"}`)}, {CloseInput: true}} {
 		if err := enc.Encode(req); err != nil {
 			t.Fatal(err)
@@ -86,4 +93,17 @@ func TestVMUseControlPanic(t *testing.T) {
 		}
 	}()
 	_, _ = s.dispatch(t.Context(), Request{})
+}
+
+func TestConnectIdleFirstFrameExpires(t *testing.T) {
+	client, peer := net.Pipe()
+	defer client.Close()
+	s := &Server{}
+	s.connWG.Add(1)
+	go s.serveConn(t.Context(), &connState{conn: peer}, "")
+	client.SetReadDeadline(time.Now().Add(8 * time.Second))
+	if _, err := client.Read(make([]byte, 1)); err == nil || isReadTimeout(err) {
+		t.Fatal("idle connection remained open", err)
+	}
+	s.connWG.Wait()
 }

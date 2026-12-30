@@ -178,6 +178,9 @@ func (a *App) GetPluginSettings(pluginID, vmKey string) map[string]any {
 	if mgr == nil {
 		return map[string]any{}
 	}
+	if pluginID == builtin.IDGuestTools {
+		vmKey = builtin.GuestSettingsKey(mgr, vmKey)
+	}
 	return mgr.GetSettings(pluginID, vmKey, true)
 }
 
@@ -186,7 +189,35 @@ func (a *App) SetPluginSettings(pluginID, vmKey string, values map[string]any) e
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
-	return mgr.SetDeclaredSettings(pluginID, vmKey, values)
+	return setDeclaredSettings(a, mgr, pluginID, vmKey, values)
+}
+
+func setDeclaredSettings(a *App, mgr *plugin.Manager, pluginID, key string, values map[string]any) error {
+	if _, changed := values[builtin.IntegrationSetting]; pluginID != builtin.IDGuestTools || !changed {
+		return mgr.SetDeclaredSettings(pluginID, key, values)
+	}
+	ref, ok := driver.ParseVMRef(driver.NormalizeVMKey(key))
+	if !ok || ref.DriverID != driver.BuiltinReimsMacOSDriverID {
+		return errors.New("invalid Guest Tools VM")
+	}
+	state := guestState(a, ref.Name)
+	state.choiceMu.Lock()
+	defer state.choiceMu.Unlock()
+	switch values[builtin.IntegrationSetting] {
+	case false, "false":
+		state.SetDisabling(true)
+		defer state.SetDisabling(false)
+	}
+	err := builtin.SaveGuestChoice(mgr, ref.Name, values)
+	if errors.Is(err, builtin.ErrGuestRevocationPending) {
+		a.mu.Lock()
+		srv, current := a.guestTools, a.pluginMgr == mgr
+		a.mu.Unlock()
+		if current && srv != nil {
+			srv.UnregisterVM(ref.Key())
+		}
+	}
+	return err
 }
 
 func (a *App) GetVMPluginSettings(vmKey string) map[string]map[string]any {
@@ -195,6 +226,9 @@ func (a *App) GetVMPluginSettings(vmKey string) map[string]map[string]any {
 		return map[string]map[string]any{}
 	}
 	out := mgr.GetAllVMSettings(vmKey)
+	if _, ok := out[builtin.IDGuestTools]; ok {
+		out[builtin.IDGuestTools] = mgr.GetSettings(builtin.IDGuestTools, builtin.GuestSettingsKey(mgr, vmKey), true)
+	}
 	if strings.TrimSpace(vmKey) == "" {
 		return out
 	}

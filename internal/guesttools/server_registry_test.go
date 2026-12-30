@@ -1,6 +1,9 @@
 package guesttools
 
 import (
+	"context"
+	"net"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -65,14 +68,16 @@ func TestStaleRootPreparationCannotPublish(t *testing.T) {
 	cfg := VMConfig{VMName: "test", Token: "first", SharedDir: t.TempDir()}
 	key := vmRegistryKey("", cfg.VMName)
 	for _, replace := range []bool{false, true} {
-		gen, old := s.reserveRegistration(key)
+		s.mu.Lock()
+		gen, old := s.reserveLocked(key)
+		s.mu.Unlock()
 		prepared := prepareMounts(cfg, old)
 		if replace {
 			s.RegisterVM(VMConfig{VMName: cfg.VMName, Token: "new"})
 		} else {
 			s.UnregisterVM(cfg.VMName)
 		}
-		s.commitRegistration(key, gen, cfg, prepared)
+		s.commitRegistration(key, gen, cfg, prepared, false)
 		if s.authenticateToken(cfg.Token) != nil || (s.authenticateToken("new") != nil) != replace {
 			t.Fatal("obsolete preparation won")
 		}
@@ -102,4 +107,78 @@ func TestConcurrentAuthAndRegistration(t *testing.T) {
 		s.RegisterVM(cfg)
 	}
 	wg.Wait()
+}
+
+func TestGuestToolsLastVMClosesFallbackPortAndWatcher(t *testing.T) {
+	for _, preferred := range []int{DefaultPort, MaxPort + 1, -1} {
+		s := NewServer(&memClipboard{})
+		defer s.Close(context.Background())
+		port, err := s.Start(preferred)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := VMConfig{VMName: "mac", Token: "session"}
+		if p, err := s.ActivateVM(c); err != nil || p != port {
+			t.Fatalf("activate: %d %v", p, err)
+		}
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		conn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		s.UnregisterVM(c.VMName)
+		if conn, err = net.DialTimeout("tcp", addr, time.Second); err == nil {
+			conn.Close()
+			t.Fatal("still listening")
+		}
+		deadline := time.Now().Add(time.Second)
+		for s.IsClipboardWatcherRunning() {
+			if time.Now().After(deadline) {
+				t.Fatal("clipboard still polling")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
+func TestGuestToolsRevokeBeforeMountCommit(t *testing.T) {
+	s := NewTransportServer(nil)
+	defer s.Close(context.Background())
+	c := VMConfig{VMName: "mac", SharedDir: t.TempDir()}
+	c.SetIntegration(true)
+	key := vmRegistryKey("", c.VMName)
+	s.mu.Lock()
+	gen, old := s.reserveLocked(key)
+	s.mu.Unlock()
+	mounts := prepareMounts(c, old)
+	disabled := c
+	disabled.SetIntegration(false)
+	s.RegisterVM(disabled)
+	if _, _, err := s.commitRegistration(key, gen, c, mounts, true); err == nil || s.HasVM(key) || s.Port() != 0 {
+		t.Fatal("obsolete reservation published")
+	}
+}
+
+func TestInstanceReceiptSurvivesRefreshButNotReplacement(t *testing.T) {
+	s := NewTransportServer(nil)
+	defer s.Close(context.Background())
+	c := VMConfig{VMName: "mac", Token: "stable", InstanceGen: 1}
+	_, id, err := s.RegisterWithReceipt(c, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := s.RegistrationGen("mac")
+	c.PreventSleep = true
+	s.RegisterVM(c)
+	if s.RegistrationGen("mac") == first || !s.UnregisterVMIfInstance("mac", id) {
+		t.Fatal("refresh broke instance cleanup")
+	}
+	c.InstanceGen++
+	if _, err := s.ActivateVM(c); err != nil {
+		t.Fatal(err)
+	}
+	if s.UnregisterVMIfInstance("mac", id) || !s.HasVM("mac") {
+		t.Fatal("stale cleanup deleted successor")
+	}
 }

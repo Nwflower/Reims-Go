@@ -224,9 +224,13 @@ func (a *App) restoreVMNetworkChannels(ctx context.Context, c *reims.Client, d r
 	if err := a.preparePacketNetwork(ctx, c, d, record, true); err != nil {
 		return err
 	}
+	defer a.lockGuestToolsVM(d.Name)()
 	cfg, ok := guesttools.ReadVMConfig(d.Directory)
 	hasMgmt := (cfg.ManagementOutSock != "" && cfg.ManagementInSock != "") || (cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0)
-	if ok && hasMgmt && a.guestToolsEnabled() {
+	if choice := guestChoice(a, d.Name); choice != nil && !*choice {
+		return nil
+	}
+	if ok && cfg.IntegrationAllowed() && hasMgmt && a.guestToolsEnabled() {
 		srv, _, err := a.ensureGuestToolsBridge()
 		if err != nil {
 			return err
@@ -236,8 +240,10 @@ func (a *App) restoreVMNetworkChannels(ctx context.Context, c *reims.Client, d r
 		if _, err := srv.EnsureManagementNetwork(cfg); err != nil {
 			return err
 		}
-		validated, _ := a.validatedShareConfig(cfg)
-		srv.RegisterVM(validated)
+		if err := a.registerGuestToolsConfig(srv, d.Directory, cfg); err != nil {
+			srv.StopManagementNetwork(d.Name)
+			return err
+		}
 	}
 	return nil
 }
@@ -254,7 +260,7 @@ func requireExistingUnixNetwork(d reims.VMDetail) error {
 	if err != nil {
 		return networkmsg.Error("management_channel", err)
 	}
-	if ok && (cfg.ManagementOutSock != "" || cfg.ManagementInSock != "" || cfg.ManagementOutPort != 0 || cfg.ManagementInPort != 0) {
+	if ok && cfg.IntegrationAllowed() && (cfg.ManagementOutSock != "" || cfg.ManagementInSock != "" || cfg.ManagementOutPort != 0 || cfg.ManagementInPort != 0) {
 		if err := packetbridge.RequireUnixEndpoint(cfg.ManagementOutSock, cfg.ManagementOutPort); err != nil {
 			return err
 		}

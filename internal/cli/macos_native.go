@@ -22,6 +22,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
@@ -400,6 +401,7 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 	passwordStdin := fs.Bool("password-stdin", false, "Read account password from stdin")
 	appearance := fs.String("appearance", "auto", "macOS appearance (auto|light|dark)")
 	agreeSLA := fs.Bool("agree-sla", false, "Confirm Apple macOS software license agreement")
+	installTools := fs.Bool("install-guest-tools", false, "Include Guest Tools in offline provisioning")
 	noGuestTools := fs.Bool("no-guest-tools", false, "Skip pre-staging Reims Guest Tools")
 	clearImg := fs.Bool("clear", false, "Securely wipe and remove the VM's REIMSPROV image")
 	statusOnly := fs.Bool("status", false, "Print whether the VM currently has a staged REIMSPROV image")
@@ -417,7 +419,7 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 		vmName = strings.TrimSpace(fs.Arg(0))
 	}
 	if vmName == "" {
-		return errors.New("usage: reims-go vm provision <vm> --full-name <ascii> --account <ascii> (--password <ascii> | --password-stdin) --agree-sla [--appearance auto|light|dark] [--no-guest-tools] | --clear | --status")
+		return errors.New("usage: reims-go vm provision <vm> --full-name <ascii> --account <ascii> (--password <ascii> | --password-stdin) --agree-sla [--appearance auto|light|dark] [--install-guest-tools | --no-guest-tools] | --clear | --status")
 	}
 
 	prep, err := startprep.New(*cfg, func(line string) { fmt.Fprintln(os.Stderr, line) })
@@ -490,9 +492,10 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 		Appearance:  *appearance,
 		SLAAccepted: *agreeSLA,
 	}
+	choice := builtin.StoredGuestChoice(cfg.DataRoot, det.Name)
 	imgPath, err := vmsvc.PrepareProvision(vmsvc.ProvisionOptions{
 		Dir: det.Directory, Name: det.Name, SharedDir: filepath.Join(cfg.SharedDir(), det.Name),
-		InstallTools: !*noGuestTools,
+		InstallTools: *installTools && !*noGuestTools && (choice == nil || *choice),
 		Validate:     func() error { return installer.ValidateProvisionConfig(&pCfg) },
 		Log:          func(line string) { fmt.Fprintln(os.Stderr, line) },
 		Build:        func() (string, error) { return installer.BuildProvisionDiskImage(det.Directory, pCfg) },

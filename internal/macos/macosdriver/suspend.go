@@ -5,13 +5,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/qmp"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -95,6 +98,11 @@ func (d *ReimsMacOSDriver) resumeWithHost(ctx context.Context, req driver.Resume
 }
 
 func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, active rt.Installed, cur reims.VMDetail, extraEnv []string, stdout, stderr io.Writer, inspect func(string) host.Report) (driver.StartResult, error) {
+	choice := builtin.StoredGuestChoice(d.getConfig().DataRoot, cur.Name)
+	allowed := (choice == nil || *choice) && builtin.GuestToolsAllowed(cur.Directory, cur.ExtraArgs)
+	if err := checkResumeMedia(c, active, cur, allowed); err != nil {
+		return driver.StartResult{}, err
+	}
 	releaseDevices, err := c.PrepareDevices(ctx, cur)
 	if err != nil {
 		return driver.StartResult{}, err
@@ -190,4 +198,81 @@ func (d *ReimsMacOSDriver) DiscardSuspend(ctx context.Context, name string) erro
 	}
 	defer release()
 	return startprep.DiscardSnapshot(c.Locale, cur)
+}
+
+// Resume must preserve the device graph. Validate the sealed paths, including
+// removable media outside the VM directory, before preparing any devices.
+func checkResumeMedia(c *reims.Client, active rt.Installed, cur reims.VMDetail, allowed bool) error {
+	if !reims.HasSuspendState(cur.Directory) {
+		return nil
+	}
+	files, err := reims.ValidateSuspendFiles(cur, active)
+	if err != nil {
+		return fmt.Errorf("incompatible suspend snapshot: %w", err)
+	}
+	info, err := reims.ReadSuspendInfo(cur.Directory)
+	if err != nil {
+		return err
+	}
+	args, err := reims.ShellArgs(info.ExtraArgs)
+	if err != nil {
+		return err
+	}
+	hasTools := reims.HasGuestToolsArgs(info.ExtraArgs)
+	if !allowed && (hasTools || reims.StripGuestToolsNetworkArgs(info.ExtraArgs) != reims.JoinShellArgs(args)) {
+		return fmt.Errorf("cannot resume: suspended devices require Guest Tools integration, snapshot retained")
+	}
+	sealed := cur
+	sealed.ExtraArgs = info.ExtraArgs
+	found := false
+	for _, path := range files.Paths {
+		tools := hasTools && c.CheckSuspendGuestTools(sealed, path) == nil
+		found = found || tools
+		tools = tools || strings.EqualFold(filepath.Base(path), cur.Name+"-tools.img")
+		if tools || strings.EqualFold(filepath.Base(path), installer.ProvisionImageFilename) {
+			var legacy []byte
+			if _, err := os.Stat(path + ".policy"); os.IsNotExist(err) {
+				legacy, err = readSealedToolsConfig(path, tools)
+				if err != nil {
+					return fmt.Errorf("cannot verify suspended Guest Tools disk, snapshot retained: %w", err)
+				}
+			}
+			if err := builtin.CheckSuspendedMedia(path, cur.Directory, allowed, tools, legacy); err != nil {
+				return fmt.Errorf("cannot resume, snapshot retained: %w", err)
+			}
+		}
+	}
+	if hasTools && !found {
+		return fmt.Errorf("cannot resume: missing sealed Guest Tools media, snapshot retained")
+	}
+	return nil
+}
+
+// Only called for a sealed path after ValidateSuspendFiles has verified its
+// identity. Read the HFS+ root record instead of scanning for token fragments.
+func readSealedToolsConfig(path string, tools bool) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	name := "config"
+	if !tools {
+		name = "gt-config"
+	}
+	offset, size, err := installer.FindFileInHFSPlusImage(f, name)
+	if err != nil && !tools {
+		// A plain REIMSPROV has no gt-config. The normal validator still
+		// rejects credential-bearing media without readable configuration.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if offset <= 0 || size <= 0 || size > 16<<10 {
+		return nil, fmt.Errorf("invalid Guest Tools config extent")
+	}
+	data := make([]byte, size)
+	_, err = f.ReadAt(data, offset)
+	return data, err
 }

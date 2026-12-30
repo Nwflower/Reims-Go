@@ -105,6 +105,9 @@ type vmSnapshot struct {
 }
 
 type registeredVM struct {
+	lifeID uint64
+	life   context.Context
+	cancel context.CancelFunc
 	*vmSnapshot
 	verifyDriveRoot  func(*os.Root, string, string) error
 	verifyFolderRoot func(*os.Root, ResolvedSharedFolder) error
@@ -152,9 +155,11 @@ type vmDrop struct {
 }
 
 type vmTextInput struct {
-	injectMu sync.Mutex
-	textSeq  uint64
-	texts    inputQueue[pendingTextInput]
+	windowTail  chan struct{}
+	windowDepth int
+	injectMu    sync.Mutex
+	textSeq     uint64
+	texts       inputQueue[pendingTextInput]
 }
 
 type vmAgentStatus struct {
@@ -196,8 +201,8 @@ type Server struct {
 	dropPasteSettle  time.Duration
 	onDropPaste      func(ctx context.Context, vmKey, vmName, dropID string, displayIndex int, normX, normY float64, activateClick bool, commandKey string, focusWait time.Duration) error
 	onDropAck        func(vmKey, vmName string, ack DropEventAck)
-	onHostDrop       func(vmKey, vmName string, req HostDropRequest) (HostDropResult, error)
-	onHostText       func(vmKey, vmName, text string)
+	onHostDrop       func(ctx context.Context, vmKey, vmName string, req HostDropRequest) (HostDropResult, error)
+	onHostText       func(ctx context.Context, vmKey, vmName, text string)
 	hostDNSConfig    HostDNSConfig
 	hostDNS          hostDNS
 }
@@ -228,11 +233,10 @@ func NewServer(clip Clipboard) *Server {
 func (s *Server) Start(preferredPort int) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.listener != nil {
-		return s.port, nil
-	}
-	var ln net.Listener
-	var err error
+	return s.startLocked(preferredPort, 0)
+}
+
+func listenAvailable(preferredPort int) (ln net.Listener, err error) {
 	if preferredPort < 0 {
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
 	} else {
@@ -249,6 +253,53 @@ func (s *Server) Start(preferredPort int) (int, error) {
 		if ln == nil {
 			ln, err = net.Listen("tcp", "127.0.0.1:0")
 		}
+	}
+	return ln, err
+}
+
+// InstallationPort probes without leaving an idle transport listening.
+// Once credentials have shipped, only their exact endpoint may be used.
+func InstallationPort(s *Server, c VMConfig, preferred int) (int, error) {
+	if c.InstalledPort != 0 {
+		return c.InstalledPort, nil
+	}
+	if s != nil {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if s.listener != nil {
+			return s.port, nil
+		}
+	}
+	ln, err := listenAvailable(preferred)
+	if err != nil {
+		return 0, err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	return port, ln.Close()
+}
+
+func (s *Server) startLocked(preferredPort, installed int) (int, error) {
+	if s.retired {
+		return 0, net.ErrClosed
+	}
+	if s.listener != nil {
+		if installed != 0 && s.port != installed {
+			return 0, ErrEndpointChanged
+		}
+		return s.port, nil
+	}
+	var ln net.Listener
+	var err error
+	if installed != 0 {
+		if installed < 1 || installed > 65535 {
+			return 0, ErrEndpointChanged
+		}
+		ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", installed))
+		if err != nil {
+			return 0, fmt.Errorf("%w: %v", ErrEndpointChanged, err)
+		}
+	} else {
+		ln, err = listenAvailable(preferredPort)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("listen guest tools server: %w", err)
@@ -284,7 +335,8 @@ func (s *Server) Start(preferredPort int) (int, error) {
 	mux.HandleFunc("/dav/", s.handleWebDAV)
 	mux.HandleFunc("/dav-folders/", s.handleFolderWebDAV)
 	s.httpSrv = &http.Server{
-		Handler:           localSecurityMiddleware(mux),
+		ConnContext:       func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) },
+		Handler:           localSecurityMiddleware(s.withVMLifetime(mux)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	if s.clipboardActive {
@@ -320,36 +372,98 @@ func (s *Server) Port() int {
 	return s.port
 }
 
-func (s *Server) Close(ctx context.Context) error {
+// stopLocked releases the actual bound endpoint (including ephemeral
+// fallbacks) before another registration may choose a port.
+func (s *Server) stopLocked() {
+	if s.watchCancel != nil {
+		s.watchCancel()
+		s.watchCancel = nil
+	}
+	if s.listener != nil {
+		_ = s.listener.Close()
+		_ = s.httpSrv.Close()
+		s.listener = nil
+		s.httpSrv = nil
+		s.port = 0
+	}
+}
+
+func (s *Server) Close(_ context.Context) error {
 	s.mu.Lock()
-	srv := s.httpSrv
-	cancel := s.watchCancel
-	s.httpSrv = nil
-	s.listener = nil
-	s.port = 0
-	s.watchCancel = nil
+	s.retired = true
+	clear(s.preparing)
+	for key := range s.vms {
+		s.unregisterVMLocked(key)
+	}
+	s.stopLocked()
 	relays := s.management
 	s.management = nil
 	s.clearAllClipFilesLocked()
-	for _, vm := range s.vms {
-		vm.updateSnapshot().windowReportGen = 0
-		vm.windowReport = windowReport{}
-		vm.clipboardDelivery = guestClipboardDelivery{}
-		vm.fileClipboardReceipt = fileClipboardReceipt{}
-	}
 	s.mu.Unlock()
-	s.cleanupClipFiles()
 	for _, relay := range relays {
 		relay.close()
 	}
-	if cancel != nil {
-		cancel()
+	s.cleanupClipFiles()
+	return nil
+}
+
+type connKey struct{}
+type requestLife struct{}
+
+// PublishRequest serializes a short filesystem commit with token revocation.
+// The callback must not call back into Server.
+func (s *Server) PublishRequest(ctx context.Context, key string, publish func() error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	vm := s.vms[normalizeVMRegistryKey(key)]
+	if vm == nil || !vm.matchesRequest(ctx) {
+		return context.Canceled
 	}
-	s.broadcastClipChange()
-	if srv == nil {
-		return nil
-	}
-	return srv.Shutdown(ctx)
+	return publish()
+}
+func (vm *registeredVM) matchesRequest(ctx context.Context) bool {
+	life, _ := ctx.Value(requestLife{}).(context.Context)
+	return ctx.Err() == nil && vm.life == life && life.Err() == nil
+}
+
+// Tie HTTP work to both the caller and its VM. Closing the connection also
+// interrupts blocked request-body reads and WebDAV transfers.
+func (s *Server) withVMLifetime(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := bearerToken(r)
+		if tok == "" {
+			_, tok, _ = r.BasicAuth()
+			tok = strings.TrimSpace(tok)
+		}
+		var key string
+		if r.URL.Path == "/v1/host-drop" {
+			key, _ = s.authenticateHostDrop(r)
+		}
+		s.mu.RLock()
+		vm := s.byToken[tok]
+		if key != "" {
+			vm = s.vms[key]
+		}
+		var life context.Context
+		if vm != nil {
+			life = vm.life
+		}
+		s.mu.RUnlock()
+		if life != nil {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			conn, _ := r.Context().Value(connKey{}).(net.Conn)
+			stop := context.AfterFunc(life, func() {
+				cancel()
+				if conn != nil {
+					_ = conn.Close()
+				}
+			})
+			defer stop()
+			r = r.WithContext(context.WithValue(ctx, requestLife{}, life))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // SetPreventSleep updates the desired prevent-sleep state for a registered VM.
@@ -428,13 +542,17 @@ func bearerToken(r *http.Request) string {
 	return strings.TrimSpace(token)
 }
 
-func (s *Server) authenticate(r *http.Request) *vmSnapshot {
+func requestToken(r *http.Request) string {
 	tok := bearerToken(r)
 	if tok == "" {
 		_, pass, _ := r.BasicAuth()
 		tok = strings.TrimSpace(pass)
 	}
-	return s.authenticateToken(tok)
+	return tok
+}
+
+func (s *Server) authenticate(r *http.Request) *vmSnapshot {
+	return s.authenticateToken(requestToken(r))
 }
 
 func (s *Server) authenticateToken(tok string) *vmSnapshot {

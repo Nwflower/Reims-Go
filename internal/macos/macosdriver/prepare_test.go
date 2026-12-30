@@ -19,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
@@ -719,5 +720,168 @@ func TestPrepareWHPXFallbackRetainsPersistedLedgerEntry(t *testing.T) {
 	compat3 := d.prepareWHPXFallback(cfg, active, dir, "", rep, &in3, ledger)
 	if len(in3.Args) != 0 || !slices.Contains(in3.ClearKeys, keyKernelIrqchip) || compat3.WHPXFallbackEnabled {
 		t.Fatalf("disabled switch must clear fallback: args=%+v clear=%v compat=%+v", in3.Args, in3.ClearKeys, compat3)
+	}
+}
+
+func TestGuestToolsDisabledDropsStaleStartIntent(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".reims-go-tools.json"), []byte(`{"integration_enabled":false,"shared_dir":"saved"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	network, err := reims.GuestToolsNetworkUnixArgs(dir, "out.sock", "in.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := reims.VMDetail{Directory: dir, ExtraArgs: reims.MergeGuestToolsArgs("-cpu host "+strings.Join(network, " "), "tools.img")}
+	req := driver.StartRequest{ActivePlugins: map[string]bool{builtin.IDGuestTools: true}, Intents: []plugin.StartIntent{{PluginID: builtin.IDGuestTools, Env: map[string]string{"REIMS_GO_INPUT_TOKEN": "old"}, Args: []plugin.ArgFragment{{Key: "guest-tools-network", Tokens: network}}}}}
+	filterGuestTools(&cur, &req, "")
+	if strings.TrimSpace(cur.ExtraArgs) != "-cpu host" || len(req.Intents) != 1 || len(req.Intents[0].Env) != 0 || len(req.Intents[0].Args) != 0 || len(req.Intents[0].ClearKeys) != 2 {
+		t.Fatalf("stale injection after disable: %q %+v", cur.ExtraArgs, req.Intents)
+	}
+}
+
+func TestGuestToolsPersistedDenialOverridesStaleVMConfig(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	id := builtin.IDGuestTools
+	key := driver.NewVMRef("", "mac").Key()
+	store := plugin.NewStateStore(plugin.NewPluginsLayout(root).Root)
+	if err := store.Save(&plugin.StateFile{Plugins: map[string]*plugin.PluginRecord{id: {ID: id, Enabled: true, VMSettings: map[string]map[string]any{key: {builtin.IntegrationSetting: "false"}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".reims-go-tools.json"), []byte(`{"token":"`+strings.Repeat("x", 64)+`","integration_enabled":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cur := reims.VMDetail{Name: "mac", Directory: dir, ExtraArgs: reims.MergeGuestToolsArgs("", "tools.img")}
+	req := driver.StartRequest{ActivePlugins: map[string]bool{id: true}}
+	if !builtin.GuestToolsAllowed(dir, cur.ExtraArgs) {
+		t.Fatal("stale disk fixture was not enabled")
+	}
+	if filterGuestTools(&cur, &req, root) || reims.HasGuestToolsArgs(cur.ExtraArgs) {
+		t.Fatal("durable denial lost after VM-local save failure")
+	}
+}
+
+func TestGuestToolsProvisionRejectsOldToolMediaAfterDisable(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".reims-go-tools.json"), []byte(`{"integration_enabled":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := installer.BuildProvisionDiskImage(dir, installer.ProvisionConfig{FullName: "Test User", AccountName: "testuser", Password: "example", Appearance: "auto", SLAAccepted: true, GuestTools: []installer.ProvisionGuestToolFile{{Name: "config", Mode: 0100600, Data: []byte("REIMS_HOST_URL=old")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &ReimsMacOSDriver{}
+	var intent plugin.StartIntent
+	if _, err := d.prepareOfflineHelper(t.Context(), config.Config{}, rt.Installed{}, reims.VMDetail{Directory: dir}, &intent); err == nil || !strings.Contains(err.Error(), "REIMSPROV") || len(intent.Args) != 0 {
+		t.Fatal("stale installer admitted", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("provision data lost", err)
+	}
+}
+
+func TestGuestToolsExplicitResumePreservesBlockedSnapshot(t *testing.T) {
+	for _, media := range []string{"normal-vm-tools.img", installer.ProvisionImageFilename} {
+		t.Run(media, func(t *testing.T) {
+			d, dir, commands := newColdDisplayDriver(t, "1234x876", "reims-vgpu")
+			c, active, err := d.startClient()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref := driver.NewVMRef(d.ID(), "normal-vm")
+			detail, err := c.Show(t.Context(), ref.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, media)
+			for _, file := range []string{path, reims.SuspendStatePath(dir) + ".tmp"} {
+				if err := os.WriteFile(file, []byte("REIMS_HOST_URL=old"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if media == installer.ProvisionImageFilename {
+				detail.ExtraArgs = reims.MergeProvisionArgs("", path)
+			} else {
+				detail.ExtraArgs = reims.MergeGuestToolsArgs("", path)
+			}
+			if _, err := reims.SealSuspend(detail, active, []string{path}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, ".reims-go-tools.json"), []byte(`{"integration_enabled":false,"policy_gen":3}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = d.resumeWithHost(t.Context(), driver.ResumeRequest{Ref: ref}, coldDisplayHost)
+			if err == nil || !strings.Contains(err.Error(), "Guest Tools") || !reims.HasSuspendState(dir) || commands() != "" {
+				t.Fatalf("resume did not preserve blocked snapshot: %v, %q", err, commands())
+			}
+		})
+	}
+}
+
+func TestGuestToolsLegacySealedImageMigration(t *testing.T) {
+	for _, label := range []string{"REIMSTOOLS", "REIMSPROV"} {
+		t.Run(label, func(t *testing.T) { checkLegacySealedImage(t, label) })
+	}
+}
+
+func checkLegacySealedImage(t *testing.T, label string) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "legacy-tools.img")
+	token := strings.Repeat("a", 64)
+	body := fmt.Sprintf("REIMS_HOST_URL='http://10.0.2.2:19847'\nREIMS_HOST_PORT='19847'\nREIMS_TOKEN='%s'\nREIMS_VM='legacy'\n", token)
+	if label == "REIMSPROV" {
+		var err error
+		path, err = installer.BuildProvisionDiskImage(dir, installer.ProvisionConfig{FullName: "Test User", AccountName: "testuser", Password: "example", Appearance: "auto", SLAAccepted: true, GuestTools: []installer.ProvisionGuestToolFile{{Name: "config", Mode: 0100600, Data: []byte(body)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		file := installer.HFSFile{Name: "config", Mode: 0100600, Size: int64(len(body)), Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }}
+		if err := installer.BuildHFSPlusDiskImage(path, label, []installer.HFSFile{file}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(path + ".policy"); !os.IsNotExist(err) {
+		t.Fatal("legacy fixture has policy", err)
+	}
+	for _, name := range []string{filepath.Join(dir, "vm.toml"), reims.SuspendStatePath(dir) + ".tmp"} {
+		if err := os.WriteFile(name, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := reims.VMDetail{Name: "legacy", Directory: dir, ExtraArgs: reims.MergeGuestToolsArgs("", path)}
+	if label == "REIMSPROV" {
+		d.ExtraArgs = reims.MergeProvisionArgs("", path)
+	}
+	active := rt.Installed{}
+	if _, err := reims.SealSuspend(d, active, []string{path}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, token   string
+		port          int
+		enabled, want bool
+	}{
+		{"matching", token, 19847, true, true},
+		{"disabled", token, 19847, false, false},
+		{"changed token", strings.Repeat("b", 64), 19847, true, false},
+		{"changed port", token, 19848, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fmt.Sprintf(`{"vm_name":"legacy","token":"%s","port":%d}`, tc.token, tc.port)
+			if err := os.WriteFile(filepath.Join(dir, ".reims-go-tools.json"), []byte(cfg), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := checkResumeMedia(&reims.Client{}, active, d, tc.enabled)
+			if (err == nil) != tc.want || !reims.HasSuspendState(dir) {
+				t.Fatalf("legacy resume: %v", err)
+			}
+		})
+	}
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkResumeMedia(&reims.Client{}, active, d, true); err == nil || !reims.HasSuspendState(dir) {
+		t.Fatal("changed fingerprint accepted")
 	}
 }

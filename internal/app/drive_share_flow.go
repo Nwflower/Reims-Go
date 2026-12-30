@@ -186,7 +186,7 @@ func (a *App) SetVMDriveShareSettings(name string, enabled bool, drives []string
 	if err != nil {
 		return DriveShareSettings{}, err
 	}
-	srv, port, err := a.ensureGuestToolsBridge()
+	srv, _, err := a.ensureGuestToolsBridge()
 	if err != nil {
 		return DriveShareSettings{}, err
 	}
@@ -198,7 +198,7 @@ func (a *App) SetVMDriveShareSettings(name string, enabled bool, drives []string
 	if err := requireGuestToolsVM(detail.Directory); err != nil {
 		return DriveShareSettings{}, err
 	}
-	cfg, err := guesttools.LoadOrCreateVMConfig(detail.Directory, name, a.vmSharedDir(name), port)
+	cfg, err := guesttools.Preferences(detail.Directory, name)
 	if err != nil {
 		return DriveShareSettings{}, err
 	}
@@ -208,10 +208,12 @@ func (a *App) SetVMDriveShareSettings(name string, enabled bool, drives []string
 	if err := guesttools.SaveVMConfig(detail.Directory, cfg); err != nil {
 		return DriveShareSettings{}, err
 	}
-	if err := a.registerGuestToolsConfig(srv, detail.Directory, cfg); err != nil {
-		return DriveShareSettings{}, err
+	if cfg.IntegrationAllowed() {
+		if err := a.registerGuestToolsConfig(srv, detail.Directory, cfg); err != nil {
+			return DriveShareSettings{}, err
+		}
+		a.emitVMLog(name, fmt.Sprintf("Read-only Windows drive sharing enabled=%v drives=%v", enabled, normalized))
 	}
-	a.emitVMLog(name, fmt.Sprintf("Read-only Windows drive sharing enabled=%v drives=%v", enabled, normalized))
 	a.emitStateChangedScope("vm")
 	return makeDriveShareSettings(cfg, available), nil
 }

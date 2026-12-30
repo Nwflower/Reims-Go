@@ -6,26 +6,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/guesttools"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/internal/service/guestlink"
 )
-
-const MaxHostDropFileBytes int64 = 2 << 30
-const MaxHostDropTotalBytes int64 = 4 << 30
-
-const MaxHostDropFolderFiles = 256
-
-func dropSegment(s string) bool {
-	return filepath.IsLocal(s) && !strings.HasPrefix(s, ".") &&
-		!strings.ContainsAny(s, "/\\\x00:\u003c\u003e|\"?*\r\n")
-}
-
-var errDropSize = errors.New("host drop size limit exceeded")
 
 func validateHostDropPath(raw string) (string, error) {
 	if strings.TrimSpace(raw) == "" || strings.ContainsRune(raw, 0) ||
@@ -43,27 +32,8 @@ func validateHostDropPath(raw string) (string, error) {
 	return clean, nil
 }
 
-func allocUniqueDropName(base string, splitExt bool, claim func(string) (bool, error)) (string, error) {
-	var ext string
-	if splitExt {
-		ext = filepath.Ext(base)
-	}
-	stem := strings.TrimSuffix(base, ext)
-	candidate := base
-	for n := 1; ; n++ {
-		claimed, err := claim(candidate)
-		if err != nil {
-			return "", err
-		}
-		if claimed {
-			return candidate, nil
-		}
-		candidate = fmt.Sprintf("%s (%d)%s", stem, n, ext)
-	}
-}
-
 func uniqueDropEntryName(used map[string]struct{}, base string, isDir bool) string {
-	name, _ := allocUniqueDropName(base, !isDir, func(candidate string) (bool, error) {
+	name, _ := guestlink.AllocUniqueDropName(base, !isDir, func(candidate string) (bool, error) {
 		if _, exists := used[candidate]; exists {
 			return false, nil
 		}
@@ -73,13 +43,76 @@ func uniqueDropEntryName(used map[string]struct{}, base string, isDir bool) stri
 	return name
 }
 
-func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest) (guesttools.HostDropResult, error) {
+// A nonempty delivery mode means the guest may already have consumed
+// the text. Never type it a second time on timeout or cancellation.
+func windowTextFallback(ctx context.Context, mode string, err error) bool {
+	return mode == "" && ctx.Err() == nil && errors.Is(err, guesttools.ErrGuestToolsNotConnected)
+}
+
+func (a *App) bindGuestCallbacks(srv *guesttools.Server, root guestRoot) {
+	srv.SetHostDropHandler(func(ctx context.Context, key, name string, req guesttools.HostDropRequest) (guesttools.HostDropResult, error) {
+		return a.receiveDrop(ctx, guestRegistration{root, srv}, key, name, req)
+	})
+	srv.SetHostTextHandler(func(ctx context.Context, key, name, text string) {
+		if mgr := a.currentPlugins().pluginMgr; mgr != nil && !mgr.Registry().IsActive(builtin.IDInput) {
+			return
+		}
+		if _, ok := root.snapshot(a, srv); !ok || ctx.Err() != nil {
+			return
+		}
+		vm, err := a.resolveVMInfoContext(ctx, builtin.IDDriverReimsMacOS, name)
+		if err != nil || vm.State != "running" || vm.Directory == "" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		defer cancel()
+		valid := func() bool {
+			_, ok := root.snapshot(a, srv)
+			return ok && srv.PublishRequest(ctx, key, func() error { return ctx.Err() }) == nil
+		}
+		if !valid() {
+			return
+		}
+		use := a.computerUseInternalService()
+		text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+		if !isControlOnlyText(text) {
+			mode, err := srv.InjectText(ctx, key, text, func(c context.Context) error {
+				if !valid() || c.Err() != nil {
+					return context.Canceled
+				}
+				return use.SendPasteShortcutCombo(c, vm.Directory, "")
+			})
+			if !windowTextFallback(ctx, mode, err) {
+				return
+			}
+		}
+		if valid() {
+			_, _ = use.TypeText(ctx, vm.Directory, text, nil)
+		}
+	})
+}
+
+func (a *App) receiveDrop(ctx context.Context, reg guestRegistration, vmKey, name string, req guesttools.HostDropRequest) (guesttools.HostDropResult, error) {
 	var id [16]byte
 	rand.Read(id[:])
 	result := guesttools.HostDropResult{
 		DropID: hex.EncodeToString(id[:]), Delivered: []string{},
 	}
-	srv := a.currentGuestToolsServer()
+	srv := reg.srv
+	delivery := guestlink.Delivery{Ctx: ctx, Lock: &a.net.hostDropPublishMu, Publish: func(fn func() error) error {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.cfg == nil || a.shell.shuttingDown || a.shell.dataRootGen != reg.gen || a.cfg.DataRoot != reg.path || a.guestTools != srv {
+			return context.Canceled
+		}
+		if srv == nil {
+			return context.Canceled
+		}
+		return srv.PublishRequest(ctx, vmKey, fn)
+	}}
+	if _, ok := reg.snapshot(a, srv); !ok {
+		return result, context.Canceled
+	}
 	hasListener := srv != nil && srv.HasDropEventListener(vmKey)
 	event := guesttools.DropEvent{
 		DropID: result.DropID, DisplayIndex: req.DisplayIndex, NormX: req.NormX,
@@ -88,7 +121,7 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 	if req.Text != "" {
 		result.Mode = "text_ignored"
 		event.Kind, event.Text = "text", req.Text
-		if hasListener && srv.EnqueueDropEvent(vmKey, event) {
+		if hasListener && srv.EnqueueRequestDrop(ctx, vmKey, event) {
 			result.Mode = "l2_text"
 		}
 		return result, nil
@@ -110,7 +143,7 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 				return result, err
 			}
 			base := filepath.Base(path)
-			if !dropSegment(base) || guesttools.IsDropSymlink(st) || (!st.IsDir() && !st.Mode().IsRegular()) {
+			if !guestlink.DropSegment(base) || guesttools.IsDropSymlink(st) || (!st.IsDir() && !st.Mode().IsRegular()) {
 				result.Skipped = append(result.Skipped, base)
 				continue
 			}
@@ -119,13 +152,13 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 			result.Delivered = append(result.Delivered, alias)
 		}
 		if len(entries) > 0 {
-			if !srv.RegisterDropShare(vmKey, result.DropID, entries) {
+			if !srv.RegisterRequestShare(ctx, vmKey, result.DropID, entries) {
 				result.Delivered = []string{}
 				return result, errors.New("could not register drop share")
 			}
 			event.Kind, event.WebDAVDrop = "files", true
 			event.Items, event.TargetPaths = result.Delivered, result.Delivered
-			if !srv.EnqueueDropEvent(vmKey, event) {
+			if !srv.EnqueueRequestDrop(ctx, vmKey, event) {
 				srv.RevokeDropShare(vmKey, result.DropID)
 				result.Delivered = []string{}
 				return result, errors.New("could not enqueue file drop")
@@ -138,19 +171,19 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 	result.Mode = "l1_share"
 	var total int64
 	var fileCount int
-	sharedDir := a.vmSharedDir(name)
+	sharedDir := reg.sharedDir(name)
 	for _, path := range paths {
 		st, err := os.Lstat(path)
 		if err != nil {
 			return result, err
 		}
 		base := filepath.Base(path)
-		if !dropSegment(base) || guesttools.IsDropSymlink(st) || fileCount >= MaxHostDropFolderFiles {
+		if !guestlink.DropSegment(base) || guesttools.IsDropSymlink(st) || fileCount >= guestlink.MaxHostDropFolderFiles {
 			result.Skipped = append(result.Skipped, base)
 			continue
 		}
 		if st.IsDir() {
-			folder, nested, size, err := a.net.stageDropFolder(sharedDir, path, MaxHostDropFolderFiles-fileCount, MaxHostDropTotalBytes-total)
+			folder, nested, size, err := delivery.StageFolder(sharedDir, path, guestlink.MaxHostDropFolderFiles-fileCount, guestlink.MaxHostDropTotalBytes-total)
 			if err != nil {
 				return result, err
 			}
@@ -167,8 +200,8 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 			result.Skipped = append(result.Skipped, base)
 			continue
 		}
-		delivered, size, err := a.deliverHostFileLimited(name, path, st, min(MaxHostDropFileBytes, MaxHostDropTotalBytes-total))
-		if errors.Is(err, errDropSize) {
+		delivered, size, err := delivery.DeliverFile(sharedDir, path, st, min(guestlink.MaxHostDropFileBytes, guestlink.MaxHostDropTotalBytes-total))
+		if errors.Is(err, guestlink.ErrDropSize) {
 			a.emitVMLog(name, fmt.Sprintf("Skipped %s: host drop size limit exceeded", base))
 			result.Skipped = append(result.Skipped, base)
 			continue
@@ -218,136 +251,4 @@ func (a *App) handleHostDropAck(vmKey, name string, ack guesttools.DropEventAck)
 			"target_label": ack.TargetLabel, "placed_names": ack.PlacedNames, "error": ack.Error,
 		})
 	}
-}
-
-func (n *vmNetworkController) allocUniqueDir(parent, base string) (string, error) {
-	n.hostDropPublishMu.Lock()
-	defer n.hostDropPublishMu.Unlock()
-	return allocUniqueDropName(base, false, func(candidate string) (bool, error) {
-		err := os.Mkdir(filepath.Join(parent, candidate), 0o755)
-		if errors.Is(err, os.ErrExist) {
-			return false, nil
-		}
-		return err == nil, err
-	})
-}
-
-func (n *vmNetworkController) stageDropFolder(shared, src string, count int, limit int64) (string, []string, int64, error) {
-	type entry struct {
-		rel string
-		st  os.FileInfo
-	}
-	var files []entry
-	var estimated int64
-	var walk func(string, int) error
-	walk = func(rel string, depth int) error {
-		dir := filepath.Join(src, rel)
-		children, err := os.ReadDir(dir)
-		if err != nil {
-			return err
-		}
-		for _, child := range children {
-			if len(files) == count {
-				break
-			}
-			if !dropSegment(child.Name()) {
-				continue
-			}
-			next := filepath.Join(rel, child.Name())
-			st, err := os.Lstat(filepath.Join(src, next))
-			if err != nil {
-				return err
-			}
-			if guesttools.IsDropSymlink(st) {
-				continue
-			}
-			if st.IsDir() && depth < guesttools.MaxSharedDepth {
-				if err := walk(next, depth+1); err != nil {
-					return err
-				}
-			}
-			if st.Mode().IsRegular() && st.Size() <= min(MaxHostDropFileBytes, limit-estimated) {
-				files = append(files, entry{next, st})
-				estimated += st.Size()
-			}
-		}
-		return nil
-	}
-	if err := walk("", 2); err != nil || len(files) == 0 {
-		return "", nil, 0, err
-	}
-	if err := os.MkdirAll(shared, 0o755); err != nil {
-		return "", nil, 0, err
-	}
-	folder, err := n.allocUniqueDir(shared, filepath.Base(src))
-	if err != nil {
-		return "", nil, 0, err
-	}
-	dest := filepath.Join(shared, folder)
-	var items []string
-	var total int64
-	for _, f := range files {
-		parent := filepath.Dir(filepath.Join(dest, f.rel))
-		base, size, err := n.deliverHostFileLimited(parent, filepath.Join(src, f.rel), f.st, min(MaxHostDropFileBytes, limit-total))
-		if err != nil {
-			return "", nil, 0, errors.Join(err, os.RemoveAll(dest))
-		}
-		items = append(items, filepath.ToSlash(filepath.Join(folder, filepath.Dir(f.rel), base)))
-		total += size
-	}
-	return folder, items, total, nil
-}
-
-func (a *App) deliverHostFileLimited(name, path string, expected os.FileInfo, limit int64) (string, int64, error) {
-	return a.net.deliverHostFileLimited(a.vmSharedDir(name), path, expected, limit)
-}
-
-func (n *vmNetworkController) deliverHostFileLimited(dir, path string, expected os.FileInfo, limit int64) (string, int64, error) {
-	if expected.Size() > limit {
-		return "", 0, errDropSize
-	}
-	src, err := os.Open(path)
-	if err != nil {
-		return "", 0, err
-	}
-	defer src.Close()
-	st, err := src.Stat()
-	if err != nil {
-		return "", 0, err
-	}
-	if !st.Mode().IsRegular() || !os.SameFile(expected, st) {
-		return "", 0, fmt.Errorf("%w: source changed", guesttools.ErrInvalidHostDrop)
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", 0, err
-	}
-	tmp, err := os.CreateTemp(dir, ".reims-deliver-*")
-	if err != nil {
-		return "", 0, err
-	}
-	defer os.Remove(tmp.Name())
-	size, copyErr := io.Copy(tmp, io.LimitReader(src, limit+1))
-	closeErr := tmp.Close()
-	if err := errors.Join(copyErr, closeErr); err != nil {
-		return "", 0, err
-	}
-	if size > limit {
-		return "", 0, errDropSize
-	}
-	base, err := n.deliverHostFileUnique(dir, filepath.Base(path), tmp.Name())
-	return base, size, err
-}
-
-// Link publishes the completed file atomically and fails if another writer
-// already owns the name, including writers outside this process.
-func (n *vmNetworkController) deliverHostFileUnique(dir, base, tmp string) (string, error) {
-	n.hostDropPublishMu.Lock()
-	defer n.hostDropPublishMu.Unlock()
-	return allocUniqueDropName(base, true, func(candidate string) (bool, error) {
-		err := os.Link(tmp, filepath.Join(dir, candidate))
-		if errors.Is(err, os.ErrExist) {
-			return false, nil
-		}
-		return err == nil, err
-	})
 }

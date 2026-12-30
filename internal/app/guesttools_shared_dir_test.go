@@ -62,6 +62,7 @@ func TestGuestToolsRepairsMovedSharedDir(t *testing.T) {
 
 			epoch := a.vmDeleteEpoch(vm.Name)
 			if scenario.detail {
+				vm.State = "running"
 				a.populateGuestToolsDetail(captureGuestRoot(a), &vm, epoch)
 				if !vm.GuestToolsConfigured || vm.SharedDir != wantDir {
 					t.Fatalf("configured = %v, detail SharedDir = %q, want %q", vm.GuestToolsConfigured, vm.SharedDir, wantDir)
@@ -70,6 +71,12 @@ func TestGuestToolsRepairsMovedSharedDir(t *testing.T) {
 				a.registerSavedGuestToolsConfig(captureGuestRoot(a), srv, port, vm.Name, vm.Directory, epoch)
 			}
 			saved, ok, err := guesttools.ReadVMConfigStrict(vm.Directory)
+			if scenario.changePort {
+				if err != nil || !ok || !saved.NeedsReinstall || saved.Token != "" || srv.HasVM(vm.Name) {
+					t.Fatal("stale endpoint was reused")
+				}
+				return
+			}
 			if err != nil || !ok || saved.SharedDir != wantDir || saved.Port != port || saved.Token != cfg.Token {
 				t.Fatalf("saved config present = %v, SharedDir = %q, port = %d, token preserved = %v, err = %v",
 					ok, saved.SharedDir, saved.Port, saved.Token == cfg.Token, err)
@@ -103,7 +110,9 @@ func TestRootSwitchRetiresFallbackGuestTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer old.Close(context.Background())
-	old.RegisterVM(guesttools.VMConfig{VMName: "only-in-a", Token: strings.Repeat("a", 64)})
+	if _, err := old.ActivateVM(guesttools.VMConfig{VMName: "only-in-a", Token: strings.Repeat("a", 64)}); err != nil {
+		t.Fatal(err)
+	}
 	if !old.HasVM("only-in-a") || a.pluginMgr != nil {
 		t.Fatal("expected fallback registration in A")
 	}
@@ -253,6 +262,7 @@ func TestGuestRegistrationDiscardedDuringRootSwitch(t *testing.T) {
 			go func() {
 				defer close(done)
 				if path == "detail" {
+					vm.State = "running"
 					a.populateGuestToolsDetail(root, &vm, 0)
 				} else if path == "bridge" {
 					a.registerSavedGuestToolsConfig(root, old, port, vm.Name, vm.Directory, 0, "bridge")

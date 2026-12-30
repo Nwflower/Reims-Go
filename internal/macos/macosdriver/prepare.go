@@ -68,11 +68,19 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 	}
 	defer release()
 	cfg := d.getConfig()
+	originalArgs := cur.ExtraArgs
 	suspended, err := prepareColdStart(ctx, cur, cfg.TempDir(), stdout, stderr)
 	if err != nil {
 		return driver.StartResult{}, err
 	}
+	allowed := filterGuestTools(&cur, &req, cfg.DataRoot)
 	if suspended {
+		cur.ExtraArgs = originalArgs
+		if !allowed {
+			if err := checkResumeMedia(c, active, cur, false); err != nil {
+				return driver.StartResult{}, err
+			}
+		}
 		var intentEnv []string
 		for _, in := range req.Intents {
 			for k, v := range in.Env {
@@ -80,6 +88,11 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 			}
 		}
 		return d.resumeLocked(ctx, c, active, cur, intentEnv, stdout, stderr, inspect)
+	}
+	if !allowed && pendingProvision(cur) {
+		if err := builtin.CheckProvision(installer.ProvisionImagePath(cur.Directory), false); err != nil {
+			return driver.StartResult{}, err
+		}
 	}
 	if cur.State == "running" {
 		return driver.StartResult{}, errors.New(i18n.T(cfg.Locale, "vm.already_running", ref.Name))
@@ -132,7 +145,7 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 	compat.Headless = headless
 	intents := append(append([]plugin.StartIntent(nil), req.Intents...), ownerIntent)
 	reconciled := plugin.ReconcileStartIntentsForDriver(baseArgs, ledger, req.ActivePlugins, d.opts.OwnerID, intents)
-	reconciled.Changed = strings.TrimSpace(cur.ExtraArgs) != reconciled.ExtraArgs
+	reconciled.Changed = strings.TrimSpace(originalArgs) != reconciled.ExtraArgs
 	for _, warning := range reconciled.Warnings {
 		startLog(stderr, "[plugin] "+warning)
 	}
@@ -170,6 +183,27 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 		installer.ClearProvisionStagedMarker(cur.Directory)
 	}
 	return driver.StartResult{PostStart: reconciled.PostStart, NativeWindowAspectLock: nativeAspectLock}, nil
+}
+
+// Check again after acquiring the VM lock. A policy change can overtake
+// before-start hooks, including the environment used on resume.
+func filterGuestTools(cur *reims.VMDetail, req *driver.StartRequest, root string) bool {
+	choice := builtin.StoredGuestChoice(root, cur.Name)
+	if (choice == nil || *choice) && (req.ActivePlugins == nil || req.ActivePlugins[builtin.IDGuestTools]) && builtin.GuestToolsAllowed(cur.Directory, cur.ExtraArgs) {
+		return true
+	}
+	cur.ExtraArgs = reims.StripGuestToolsNetworkArgs(reims.StripGuestToolsArgs(cur.ExtraArgs))
+	clear := plugin.StartIntent{PluginID: builtin.IDGuestTools, ClearKeys: []string{"guest-tools-network", "reimstools"}}
+	intents := make([]plugin.StartIntent, 0, len(req.Intents))
+	for _, in := range req.Intents {
+		if in.PluginID != builtin.IDGuestTools {
+			intents = append(intents, in)
+		} else {
+			clear.Warnings = append(clear.Warnings, in.Warnings...)
+		}
+	}
+	req.Intents = append(intents, clear)
+	return false
 }
 
 func recordNativeAspectLock(vmDir string, stderr io.Writer) {
@@ -290,6 +324,10 @@ func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, 
 	return in, consumeProvisionStaged, nil
 }
 
+func pendingProvision(cur reims.VMDetail) bool {
+	return !installer.HasProvisionWipePending(cur.Directory) && installer.HasProvisionImage(cur.Directory) && (cur.HasInstaller || startprep.IsRecoveryMarkerActive(cur.Directory) || installer.HasProvisionStagedMarker(cur.Directory))
+}
+
 func (d *ReimsMacOSDriver) prepareOfflineHelper(ctx context.Context, cfg config.Config, active rt.Installed, cur reims.VMDetail, in *plugin.StartIntent) (bool, error) {
 	// Per-VM REIMSPROV disk stays attached while installer, active recovery mode,
 	// or a freshly staged pre-boot provisioning marker is present, and is securely
@@ -298,7 +336,10 @@ func (d *ReimsMacOSDriver) prepareOfflineHelper(ctx context.Context, cfg config.
 	wipePending := installer.HasProvisionWipePending(cur.Directory)
 	staged := installer.HasProvisionStagedMarker(cur.Directory)
 	consumeStaged := false
-	if !wipePending && installer.HasProvisionImage(cur.Directory) && (cur.HasInstaller || inRecovery || staged) {
+	if pendingProvision(cur) {
+		if err := builtin.CheckProvision(installer.ProvisionImagePath(cur.Directory), builtin.GuestToolsAllowed(cur.Directory, cur.ExtraArgs)); err != nil {
+			return false, err
+		}
 		in.Args = append(in.Args, plugin.ArgFragment{
 			PluginID: d.opts.OwnerID,
 			Key:      keyProvisionDisk,

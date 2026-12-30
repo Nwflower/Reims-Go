@@ -106,11 +106,14 @@ func (a *App) watchWin10ColdRebootWithMode(name, qmpAddr string, headless bool) 
 			}
 			return
 		}
+		// Watching a running VM must not block its first registration.
+		retire := guestExit(a, vmKey(name))
+		defer retire(false)
 		a.mu.Lock()
 		tr := a.vm.transitions[vmKey(name)]
 		stopping := a.vm.stoppingVMs[vmKey(name)] > 0
 		a.mu.Unlock()
-		if stopping || tr == "stopping" || tr == "suspending" {
+		if watchCtx.Err() != nil || stopping || tr == "stopping" || tr == "suspending" {
 			return
 		}
 
@@ -157,6 +160,7 @@ func (a *App) watchWin10ColdRebootWithMode(name, qmpAddr string, headless bool) 
 					break
 				}
 				if stopped {
+					retire(true)
 					break
 				}
 				if oldPID > 0 && oldPID != waitedPID {

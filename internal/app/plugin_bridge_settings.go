@@ -133,7 +133,7 @@ func (a *App) panelSettingsCall(mgr *plugin.Manager, pluginID, method string, pa
 				return nil, fmt.Errorf("setting %q: %w", key, err)
 			}
 		}
-		if err := mgr.SetDeclaredSettings(pluginID, vm, values); err != nil {
+		if err := setDeclaredSettings(a, mgr, pluginID, vm, values); err != nil {
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil

@@ -434,6 +434,17 @@ DROP_EVENTS_PID=$!
 clipboard_loop &
 CLIPBOARD_PID=$!
 
+# An Intel Tahoe guest can lose its icon cache just after login. Only
+# watch an existing cache, once. The alarm bounds even a stalled service
+# call. A single child reads its program from the quoted here-document.
+if [ -f /Library/Caches/com.apple.iconservices.store/store-info.plist ] &&
+   [ -x /usr/bin/osascript ] && [ -x /usr/bin/perl ] &&
+   [ "$(/usr/bin/uname -m)" = x86_64 ]; then
+    /usr/bin/perl -e 'alarm 22; exec @ARGV' /usr/bin/osascript -l JavaScript - >/dev/null 2>&1 <<'REIMS_ICONS' &
+__REIMS_PREPARE_ICONS__
+REIMS_ICONS
+fi
+
 while :; do
     reap_file_sync
     if [ $((tick % 5)) -eq 0 ]; then

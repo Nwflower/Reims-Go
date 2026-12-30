@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 20,
+  "authors": ["Reksa23"],
+  "zh": "新增共享 QMP usb-redir 基础层（设备热插拔与断开校验、防瞬态错误缓存的运行时探测、Windows 回环目标 VM PID 校验及按虚拟机串行化的挂载/挂起生命周期锁），为后续 USB 重定向与摄像头 L3 插件提供统一底座。",
+  "en": "Add shared QMP usb-redir foundation with verified QEMU detach, transient-safe runtime capability probing, Windows loopback target-VM PID verification, and per-VM attach/suspend lifecycle coordination for USB redirection and future L3 webcam plugins."
+}

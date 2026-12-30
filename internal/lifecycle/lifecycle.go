@@ -9,6 +9,8 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/qmp"
+	"github.com/Nwflower/reims-go/internal/usbredir"
 )
 
 type PayloadFn func(context.Context, driver.Driver, driver.VMInfo, plugin.BeforeStartPayload) (plugin.BeforeStartPayload, error)
@@ -17,10 +19,25 @@ type Service struct {
 	reg       *plugin.Registry
 	router    *driver.Router
 	payloadFn PayloadFn
+	usbRedir  *usbredir.Coordinator
 }
 
 func New(reg *plugin.Registry, router *driver.Router, payloadFn PayloadFn) *Service {
-	return &Service{reg: reg, router: router, payloadFn: payloadFn}
+	return &Service{
+		reg:       reg,
+		router:    router,
+		payloadFn: payloadFn,
+		usbRedir:  usbredir.NewCoordinator(nil),
+	}
+}
+
+// USBRedir returns the shared per-VM USB redirection coordinator serialized
+// with Stop and Suspend lifecycle transitions.
+func (s *Service) USBRedir() *usbredir.Coordinator {
+	if s == nil {
+		return nil
+	}
+	return s.usbRedir
 }
 
 func (s *Service) List(ctx context.Context) ([]driver.VMInfo, error) { return s.router.ListAllVMs(ctx) }
@@ -193,6 +210,9 @@ func (s *Service) Stop(ctx context.Context, ref driver.VMRef, force bool, stdout
 	if s.reg != nil {
 		s.reg.Hooks().DispatchBeforeStop(ctx, plugin.VMEventPayload{VMName: vm.Name, VMDir: vm.Directory, DriverID: d.ID()})
 	}
+	if s.usbRedir != nil {
+		s.usbRedir.StopLocal(vm.Ref().Key())
+	}
 	if err := d.Stop(ctx, ref.Name, force, stdout, stderr); err != nil {
 		return err
 	}
@@ -215,6 +235,16 @@ func (s *Service) Suspend(ctx context.Context, ref driver.VMRef, progress func(d
 	ev := plugin.VMEventPayload{VMName: ref.Name, VMDir: vm.Directory, DriverID: ref.DriverID}
 	if s.reg != nil {
 		s.reg.Hooks().DispatchBeforeStop(ctx, ev)
+	}
+	if s.usbRedir != nil {
+		releaseUSB, uerr := s.usbRedir.BeginSuspend(ctx, ref.Key(), qmp.SocketLocation{
+			Directory: vm.Directory,
+			Name:      vm.Name,
+		})
+		if uerr != nil {
+			return driver.SuspendResult{}, fmt.Errorf("detach USB redirection before suspend: %w", uerr)
+		}
+		defer releaseUSB()
 	}
 	res, err := sd.Suspend(ctx, driver.SuspendRequest{Ref: ref, Progress: progress, Stdout: stdout, Stderr: stderr})
 	if err != nil {

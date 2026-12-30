@@ -59,6 +59,7 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/syncutil") ||
 		isSubtree(dir, "internal/thumb") ||
 		isSubtree(dir, "internal/tray") ||
+		isSubtree(dir, "internal/usbredir") ||
 		isSubtree(dir, "internal/version") ||
 		isSubtree(dir, "internal/vmstart") ||
 		isSubtree(dir, "locales"):

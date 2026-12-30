@@ -93,7 +93,7 @@ func admitMutation(a *App, guard *controlResumeGuard, create bool) (context.Cont
 		return nil, nil, err
 	}
 	if create && a.vm.createCtx == nil {
-		a.vm.createCtx, a.vm.cancelCreates = context.WithCancel(a.baseCtx())
+		a.vm.createCtx, a.vm.cancelCreates = context.WithCancel(a.baseCtxLocked())
 	}
 	ctx := a.vm.createCtx
 	a.mu.Unlock()
@@ -205,7 +205,7 @@ func (a *App) quitApp(mode string, prepare func(context.Context) error) error {
 		return nil
 	}
 	a.shell.quitMode = mode
-	drained, ctx := a.vm.drained, a.baseCtx()
+	drained, ctx := a.vm.drained, a.baseCtxLocked()
 	if mode == nativeHandoff {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)

@@ -134,6 +134,11 @@ func (b *Bridge) listen(token coreipc.Token, expected coreipc.Peer, a bindings, 
 		if fn == nil {
 			return nil, coreipc.ErrMethodNotFound
 		}
+		// Hold ordinary bindings until the folder is known. Transport, close
+		// and renderer events above must remain responsive during migration.
+		if hooks.WaitRoot != nil && !hooks.WaitRoot(ctx) {
+			return nil, ctx.Err()
+		}
 		return fn(a, raw)
 	}
 	return cfg.Listen()

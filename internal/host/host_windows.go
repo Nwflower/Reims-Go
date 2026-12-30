@@ -117,6 +117,12 @@ func windowsHostArch(machine uint16, fallback string) string {
 	}
 }
 
+// PrewarmStartup shares the first hardware probes with subsequent reports.
+func PrewarmStartup() {
+	getStaticHostSnapshot()
+	getGPUSnapshot()
+}
+
 func getStaticHostSnapshot() staticHostSnapshot {
 	staticHostOnce.Do(func() {
 		topo, ok := probeHybridTopology()

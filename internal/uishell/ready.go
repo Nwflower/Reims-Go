@@ -64,10 +64,19 @@ func (s *Shell) probe(ctx context.Context, p *page) error {
 	if err := s.conn.Call(ctx, protocol.Loading, p.id, nil); err != nil {
 		return err
 	}
+	if err := s.handshake(ctx, p, s.conn.Closed()); err != nil || s.page.Load() != p {
+		return err
+	}
+	p.ready.Store(true)
+	return s.conn.Call(ctx, protocol.Ready, p.id, nil)
+}
+
+func (s *Shell) handshake(ctx context.Context, p *page, closed <-chan struct{}) error {
 	// useHostStreams emits one unsolicited pong before installing its listeners.
 	// Require another round trip to the renderer after that first signal.
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
+	delay := 10 * time.Millisecond
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	for round := 0; round < 2; {
 		select {
 		case <-p.pong:
@@ -77,18 +86,16 @@ func (s *Shell) probe(ctx context.Context, p *page) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-s.conn.Closed():
+		case <-closed:
 			return uihost.ErrDetached
 		case <-p.replaced:
 			return nil
-		case <-ticker.C:
+		case <-timer.C:
+			delay = min(2*delay, 100*time.Millisecond)
+			timer.Reset(delay)
 		case <-p.pong:
 			round++
 		}
 	}
-	if s.page.Load() != p {
-		return nil
-	}
-	p.ready.Store(true)
-	return s.conn.Call(ctx, protocol.Ready, p.id, nil)
+	return nil
 }

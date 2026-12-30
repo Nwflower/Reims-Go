@@ -45,7 +45,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	// chosen folder, and a read-only folder must not be written; the app runs
 	// without a plugin manager then (see startup).
 	a.mu.Lock()
-	if a.shell.shuttingDown || a.shell.migratingData || a.needsSetup || a.root.ReadOnly || a.cfg == nil {
+	if a.shell.shuttingDown || !a.dataRootUsableLocked() || a.cfg == nil {
 		a.mu.Unlock()
 		return
 	}
@@ -56,7 +56,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	dataRoot := a.cfg.DataRoot
 	safeMode := a.shell.launch.SafeMode
 	rootGen := a.shell.dataRootGen
-	initLifeCtx, initCancel := context.WithCancel(a.baseCtx())
+	initLifeCtx, initCancel := context.WithCancel(a.baseCtxLocked())
 	next := &pluginGeneration{lifetime: initLifeCtx, cancelPlugins: initCancel}
 	a.shell.initializing = next
 	a.mu.Unlock()
@@ -214,10 +214,10 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	defer reconcileCancel()
 
 	a.mu.Lock()
-	if reason := a.pluginInitAbortReasonLocked(rootGen, reconcileCtx.Err()); reason != "" {
+	if reason, canceledByCaller := a.pluginInitAbortLocked(rootGen, reconcileCtx.Err(), initLifeCtx.Err()); reason != "" {
 		a.mu.Unlock()
 		a.emitLog("plugin", "Plugin initialization aborted before reconcile ("+reason+")")
-		mgr.Close()
+		closeAbortedPlugins(mgr, canceledByCaller)
 		return
 	}
 	next.pluginMgr = mgr
@@ -228,10 +228,10 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	mgr.Registry().Reconcile(reconcileCtx)
 
 	a.mu.Lock()
-	if reason := a.pluginInitAbortReasonLocked(rootGen, reconcileCtx.Err()); reason != "" {
+	if reason, canceledByCaller := a.pluginInitAbortLocked(rootGen, reconcileCtx.Err(), initLifeCtx.Err()); reason != "" {
 		a.mu.Unlock()
 		a.emitLog("plugin", "Plugin initialization aborted after reconcile ("+reason+")")
-		mgr.Close()
+		closeAbortedPlugins(mgr, canceledByCaller)
 		return
 	}
 	previous := a.pluginGeneration
@@ -256,13 +256,17 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	restoreCancel()
 
 	a.mu.Lock()
-	abortedReason := a.pluginInitAbortReasonLocked(rootGen, initLifeCtx.Err())
+	lifeErr := initLifeCtx.Err()
+	abortedReason, canceledByCaller := a.pluginInitAbortLocked(rootGen, lifeErr, lifeErr)
 	if abortedReason == "" && a.pluginMgr != mgr {
 		abortedReason = "superseded"
 	}
 	a.mu.Unlock()
 	if abortedReason != "" {
 		a.emitLog("plugin", "Plugin post-init skipped ("+abortedReason+")")
+		if canceledByCaller {
+			mgr.CancelBoot()
+		}
 		return
 	}
 	mgr.MarkBootComplete()
@@ -272,22 +276,36 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	a.startPluginControlServer()
 }
 
-func (a *App) pluginInitAbortReasonLocked(rootGen uint64, ctxErr error) string {
+func closeAbortedPlugins(mgr *plugin.Manager, canceledByCaller bool) {
+	if canceledByCaller {
+		mgr.CancelBoot()
+	}
+	mgr.Close()
+}
+
+func (a *App) pluginInitAbortLocked(rootGen uint64, ctxErr, lifeErr error) (string, bool) {
+	// Freeze the cause before Close runs disposal callbacks that can cancel the lifetime.
+	if errors.Is(ctxErr, context.DeadlineExceeded) || errors.Is(lifeErr, context.DeadlineExceeded) {
+		return context.DeadlineExceeded.Error(), false
+	}
+	canceledByCaller := errors.Is(lifeErr, context.Canceled)
 	switch {
 	case a.shell.shuttingDown:
-		return "shutting_down"
+		return "shutting_down", true
 	case a.shell.migratingData:
-		return "migrating"
+		return "migrating", canceledByCaller
 	case a.needsSetup:
-		return "setup_required"
+		return "setup_required", canceledByCaller
 	case a.root.ReadOnly:
-		return "read_only"
+		return "read_only", canceledByCaller
 	case a.shell.dataRootGen != rootGen:
-		return "data_root_changed"
+		return "data_root_changed", canceledByCaller
+	case lifeErr != nil:
+		return lifeErr.Error(), canceledByCaller
 	case ctxErr != nil:
-		return ctxErr.Error()
+		return ctxErr.Error(), false
 	default:
-		return ""
+		return "", false
 	}
 }
 

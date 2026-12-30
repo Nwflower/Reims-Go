@@ -233,9 +233,6 @@ func TestFocusImmediatelyAfterEnsureUI(t *testing.T) {
 
 func TestBackgroundTrayAndCrash(t *testing.T) {
 	m, attached := fixture(t)
-	if err := m.start(true); err != nil || m.current != nil || m.attached() {
-		t.Fatal("background created UI", err)
-	}
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Go(func() {
@@ -294,6 +291,116 @@ func TestBackgroundTrayAndCrash(t *testing.T) {
 	receive(t, m.current.done)
 }
 
+func TestBackgroundStartupDoesNotLaunchView(t *testing.T) {
+	m, attached := fixture(t)
+	m.hooks.OnStartup = func(context.Context) {}
+	if err := m.run(true, nil, m.quit, nil); err != nil || len(attached) != 0 {
+		t.Fatalf("background launched UI: %v", err)
+	}
+}
+
+func TestPrelaunchDuringStartupAndConcurrentFocus(t *testing.T) {
+	m, attached := fixture(t)
+	installed, focusing := make(chan struct{}), make(chan struct{})
+	attach := m.hooks.AttachUI
+	m.hooks.AttachUI = func(host uihost.UIHost) *uihost.Session {
+		session := attach(host)
+		close(installed)
+		select {
+		case <-focusing:
+		case <-m.ctx.Done():
+		}
+		return session
+	}
+	m.hooks.Core.EnsureUI = func() error {
+		close(focusing)
+		return m.EnsureUI()
+	}
+	// Hold startup as a slow plugin would, until a second launch has
+	// focused the very same view that is still attaching.
+	m.hooks.OnStartup = func(ctx context.Context) {
+		receive(t, installed)
+		if err := m.hooks.OnSecondInstanceLaunch(uihost.SecondInstanceEvent{}); err != nil {
+			t.Fatal(err)
+		}
+		if !m.attached() || len(attached) != 1 || readEvent(t, m) != "ready" {
+			t.Fatal("expected one ready renderer before startup completed")
+		}
+	}
+	if err := m.run(false, nil, m.quit, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrelaunchReapedBeforeShutdown(t *testing.T) {
+	for _, cancelEarly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancel=%t", cancelEarly), func(t *testing.T) {
+			m, attached := fixture(t)
+			var view *generation
+			m.hooks.OnStartup = func(context.Context) {
+				receive(t, attached)
+				m.mu.Lock()
+				view = m.current
+				m.mu.Unlock()
+				if view == nil {
+					t.Fatal("prelaunch failed")
+				}
+				if cancelEarly {
+					m.quit()
+				}
+			}
+			shutdown := false
+			m.hooks.OnShutdown = func(ctx context.Context) {
+				shutdown = true
+				if ctx.Err() == nil || m.current != nil || m.attached() {
+					t.Error("shutdown before cancellation and UI cleanup")
+				}
+				select {
+				case <-view.done:
+				default:
+					t.Error("shutdown before job and child were reaped")
+				}
+			}
+			failure := errors.New("start lock failed")
+			err := m.run(false, func(corectl.Options) error { return failure }, func() {
+				t.Fatal("published a failed startup")
+			}, nil)
+			if !shutdown || cancelEarly && err != nil || !cancelEarly && !errors.Is(err, failure) {
+				t.Fatalf("shutdown=%t, err=%v", shutdown, err)
+			}
+		})
+	}
+}
+
+func TestLockFailureDuringUIBootstrap(t *testing.T) {
+	m, attached := fixture(t)
+	attach := m.hooks.AttachUI
+	returned := make(chan struct{})
+	m.hooks.AttachUI = func(host uihost.UIHost) *uihost.Session {
+		defer close(returned)
+		session := attach(host)
+		<-m.ctx.Done()
+		return session
+	}
+	m.hooks.OnStartup = func(context.Context) { receive(t, attached) }
+	m.hooks.OnShutdown = func(context.Context) {
+		select {
+		case <-returned:
+		default:
+			t.Error("shutdown raced a blocked AttachUI")
+		}
+		if m.attached() || m.current != nil {
+			t.Error("bootstrap outlived failed startup")
+		}
+	}
+	failure := errors.New("lock failed during attach")
+	if err := m.run(false, func(corectl.Options) error { return failure }, func() {
+		t.Fatal("released startup after lock failure")
+	}, nil); !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+}
+
 func TestRetiredCloseCannotQuitReplacement(t *testing.T) {
 	for _, mode := range []string{"titlebar", "window"} {
 		t.Run(mode, func(t *testing.T) {
@@ -335,7 +442,7 @@ func TestRetiredCloseCannotQuitReplacement(t *testing.T) {
 func TestJobContainsRenderer(t *testing.T) {
 	t.Setenv("TEST_RENDERER", "1")
 	m, _ := fixture(t)
-	if err := m.start(false); err != nil {
+	if err := m.EnsureUI(); err != nil {
 		t.Fatal(err)
 	}
 	pid, err := strconv.Atoi(readEvent(t, m))

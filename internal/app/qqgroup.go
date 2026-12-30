@@ -4,6 +4,8 @@ const qqGroupShortURL = "https://qm.qq.com/q/TBmRJlVbSo"
 
 // CanOpenQQGroup reports whether the window can open the invitation in a browser.
 func (a *App) CanOpenQQGroup() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	return a.ctx != nil
 }
 

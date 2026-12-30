@@ -142,6 +142,8 @@ type CoreCallbacks struct {
 
 type Lifecycle struct {
 	Core                   *CoreCallbacks
+	BindContext            func(context.Context)
+	WaitRoot               func(context.Context) bool
 	AttachUI               func(uihost.UIHost) *uihost.Session
 	DataRoot               func() string
 	NativeActive           func() bool
@@ -189,7 +191,6 @@ func New(trayIcon []byte, launch appwindow.WindowArgs, hosts ...uihost.UIHost) (
 			launch:             launch,
 			launchPrevDataRoot: launchPrevDataRoot,
 			trayIcon:           trayIcon,
-			startup:            hostsvc.NewStartup(),
 			uiHealth:           uiHealthState{windowHidden: launch.Background},
 		},
 	}
@@ -197,25 +198,53 @@ func New(trayIcon []byte, launch appwindow.WindowArgs, hosts ...uihost.UIHost) (
 	a.hostAPI.app = a
 	a.hostAPI.pluginFiles = make(map[string]pluginFileGrant)
 	a.syncGitHubMirrorLocked()
+	// Only a bound desktop promises to open a root. Standalone callers of
+	// New can inspect state without ever starting a desktop.
+	bind := func(ctx context.Context) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.ctx = ctx
+		if a.shell.startup == nil {
+			a.shell.startup = hostsvc.NewStartup()
+		}
+	}
+	shutdown := a.shutdown
+	if len(hosts) > 0 {
+		// Wails may dispatch bindings before its asynchronous OnStartup.
+		// The real Wails context replaces this provisional one on startup.
+		ctx, cancel := context.WithCancel(context.Background())
+		bind(ctx)
+		shutdown = func(ctx context.Context) { cancel(); a.shutdown(ctx) }
+	}
+	attach := func(h uihost.UIHost) *uihost.Session {
+		ctx := a.baseCtx()
+		attachUI(a, ctx, h)
+		a.bindGuideEvents()
+		a.startUIHealthWatchdog(ctx)
+		return a.ui.Current()
+	}
 	return a, Lifecycle{
 		Core: &a.shell.core, DataRoot: a.currentDataRoot,
+		BindContext: bind,
+		WaitRoot: func(ctx context.Context) bool {
+			a.mu.Lock()
+			startup := a.shell.startup
+			a.mu.Unlock()
+			return startup.WaitRoot(ctx)
+		},
 		NativeActive:   func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.shell.quitMode == nativeHandoff },
 		DrainForUpdate: a.drainForUpdate, ResumeAfterUpdate: a.resumeAfterUpdate,
 		OnStartup: func(ctx context.Context) {
+			bind(ctx)
 			if len(hosts) > 0 {
-				attachUI(a, ctx, hosts[0])
+				attach(hosts[0])
 			}
 			a.startup(ctx)
 		},
-		AttachUI: func(h uihost.UIHost) *uihost.Session {
-			attachUI(a, a.baseCtx(), h)
-			a.bindGuideEvents()
-			a.startUIHealthWatchdog(a.baseCtx())
-			return a.ui.Current()
-		},
+		AttachUI:               attach,
 		DetachUI:               a.ui.DetachUI,
 		OnBeforeClose:          a.beforeClose,
-		OnShutdown:             a.shutdown,
+		OnShutdown:             shutdown,
 		OnSecondInstanceLaunch: a.onSecondInstance,
 		OnSuspend:              a.onSystemSuspend,
 		OnResume:               a.onSystemResume,
@@ -223,22 +252,27 @@ func New(trayIcon []byte, launch appwindow.WindowArgs, hosts ...uihost.UIHost) (
 }
 
 func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
 	pollCtx, cancel := context.WithCancel(ctx)
 	a.mu.Lock()
 	a.vm.stopPoll = cancel
 	needsSetup := a.needsSetup
 	a.mu.Unlock()
-	a.bindGuideEvents()
-	a.startTray()
 	// Before first-run setup there is no chosen folder to open; CompleteSetup
 	// opens the one the user picks and starts plugins then.
 	if !needsSetup {
 		a.openDataRoot()
 	}
 	a.shell.startup.RootOpened()
+	if ctx.Err() != nil {
+		a.shell.startup.Finish()
+		return
+	}
+	a.startTray()
 	a.initPlugins()
 	a.shell.startup.Finish()
+	if ctx.Err() != nil {
+		return
+	}
 	a.emitStateChanged() // the poller stays silent when there are no VMs
 	a.syncFullscreenHotkeyTargets()
 	a.syncAspectLockTargets()
@@ -255,7 +289,6 @@ func (a *App) startup(ctx context.Context) {
 		}
 	}
 	go a.finishAppUpdate()
-	a.startUIHealthWatchdog(pollCtx)
 	go a.pollVMs(pollCtx)
 	a.afterStartup()
 }
@@ -427,6 +460,12 @@ func (a *App) emitLog(source, line string) {
 func (a *App) GetState() AppState { return a.stateWith(a.inspectHost) }
 
 func (a *App) stateWith(inspect hostInspector) AppState {
+	a.mu.Lock()
+	startup, ctx := a.shell.startup, a.baseCtxLocked()
+	a.mu.Unlock()
+	if !startup.WaitRoot(ctx) {
+		return AppState{Config: &config.Config{}, DataRoot: dataroot.Status{ReadOnly: true, Reason: dataroot.ReasonBusy}}
+	}
 	a.ui.Current().NoteAlive()
 	cfgCopy := a.runtimeConfig()
 	a.mu.Lock()

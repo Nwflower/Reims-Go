@@ -135,7 +135,7 @@ func (c *MarketClient) LoadIndex(ctx context.Context, forceRefresh bool) (idx Ma
 			c.storeMem(disk, false, false, nil)
 			return disk, "cache", false, nil
 		}
-		return cloneMarketIndex(EmbeddedFallbackMarketIndex), "fallback", false, nil
+		return cloneMarketIndex(embeddedFallback()), "fallback", false, nil
 	}
 
 	var errs []string
@@ -169,7 +169,7 @@ func (c *MarketClient) LoadIndex(ctx context.Context, forceRefresh bool) (idx Ma
 		c.storeMem(disk, false, true, fetchErr)
 		return disk, "cache", true, fetchErr
 	}
-	return cloneMarketIndex(EmbeddedFallbackMarketIndex), "fallback", true, fetchErr
+	return cloneMarketIndex(embeddedFallback()), "fallback", true, fetchErr
 }
 
 // CachedIndex returns the index from memory, the disk cache or the embedded
@@ -206,7 +206,7 @@ func (c *MarketClient) cachedSnapshot() (idx MarketIndex, source string, stale b
 		c.mu.Unlock()
 		return disk, "cache", st, fe
 	}
-	return cloneMarketIndex(EmbeddedFallbackMarketIndex), "fallback", st, fe
+	return cloneMarketIndex(embeddedFallback()), "fallback", st, fe
 }
 
 // Peek is Browse over CachedIndex: no network I/O.

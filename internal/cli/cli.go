@@ -59,10 +59,12 @@ func run(args []string) (i18n.Locale, error) {
 	}
 
 	rest := fs.Args()
-	if *versionFlag {
-		rest = []string{"version"}
+	help := *helpFlag || *hFlag
+	usage := len(rest) == 0 || help
+	if !help && (*versionFlag || len(rest) > 0 && rest[0] == "version") {
+		fmt.Printf("reims-go %s\n", version.Version)
+		return "", nil
 	}
-	usage := len(rest) == 0 || *helpFlag || *hFlag
 	loc := i18n.EffectiveLocale(i18n.ParsePreference(*langFlag))
 	if !usage && rest[0] == "adb-shell" {
 		if len(rest) != 2 {
@@ -145,9 +147,6 @@ func run(args []string) (i18n.Locale, error) {
 		return loc, cmdPlugin(cfg, loc, rest[1:])
 	case "host":
 		return loc, cmdHost(cfg, rest[1:])
-	case "version":
-		fmt.Printf("reims-go %s\n", version.Version)
-		return loc, nil
 	case "help", "-h", "--help":
 		printUsage(loc)
 		return loc, nil

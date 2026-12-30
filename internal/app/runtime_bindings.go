@@ -19,6 +19,12 @@ import (
 )
 
 func (a *App) baseCtx() context.Context {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.baseCtxLocked()
+}
+
+func (a *App) baseCtxLocked() context.Context {
 	if a.ctx != nil {
 		return a.ctx
 	}

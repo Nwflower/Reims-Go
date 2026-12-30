@@ -76,12 +76,9 @@ func (a *App) startUIHealthWatchdog(ctx context.Context) {
 func (a *App) appendUICrashLog(msg string) {
 	// The message already went to the log panel; the file copy waits until a
 	// data folder is chosen and writable (internal/dataroot).
-	if !a.dataRootUsable() {
-		return
-	}
 	a.mu.Lock()
 	root := ""
-	if a.cfg != nil {
+	if a.cfg != nil && a.dataRootUsableLocked() {
 		root = a.cfg.DataRoot
 	}
 	a.mu.Unlock()

@@ -116,11 +116,7 @@ func superviseInstall(a *App, vm driver.VMInfo, headless bool, idle *vmsvc.IdleP
 		return
 	}
 
-	baseCtx := a.ctx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-	supCtx, cancel := context.WithCancel(baseCtx)
+	supCtx, cancel := context.WithCancel(a.baseCtx())
 
 	a.mu.Lock()
 	_, exists = a.vm.installSupervisors[key]

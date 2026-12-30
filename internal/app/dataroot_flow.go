@@ -49,7 +49,7 @@ func (a *App) openDataRoot() dataroot.Status {
 	prevRoot := a.shell.launchPrevDataRoot
 	a.shell.launchPrevDataRoot = ""
 	a.mu.Unlock()
-	st := dataroot.Open(dir, version.Version)
+	st := dataroot.OpenContext(a.baseCtx(), dir, version.Version)
 	a.mu.Lock()
 	a.root = st
 	a.syncClipboardStagingLocked()
@@ -85,7 +85,11 @@ func (a *App) logDataRoot(st dataroot.Status) {
 func (a *App) dataRootUsable() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return !a.needsSetup && !a.root.ReadOnly && !a.shell.migratingData
+	return a.dataRootUsableLocked()
+}
+
+func (a *App) dataRootUsableLocked() bool {
+	return a.shell.startup.RootReady() && !a.needsSetup && !a.root.ReadOnly && !a.shell.migratingData
 }
 
 // requireWritableDataRoot is the guard for bindings that change the data
@@ -98,7 +102,7 @@ func (a *App) requireWritableDataRoot() error {
 }
 
 func (a *App) requireWritableDataRootLocked() error {
-	if a.shell.migratingData {
+	if !a.shell.startup.RootReady() || a.shell.migratingData {
 		return config.MigrationBusy(a.cfg.Locale)
 	}
 	if a.needsSetup {
@@ -223,7 +227,7 @@ func (a *App) runtimeConfig() config.Config {
 		return config.Config{}
 	}
 	cfg := *a.cfg
-	usable := !a.needsSetup && !a.root.ReadOnly
+	usable := a.dataRootUsableLocked()
 	a.mu.Unlock()
 	if usable {
 		if err := rt.RefreshSelection(&cfg); err != nil {
@@ -238,16 +242,20 @@ func (a *App) runtimeConfig() config.Config {
 // a damaged version record on the user's request. When the folder becomes
 // writable, the parts that were held back start.
 func (a *App) ReopenDataRoot(repair bool) (dataroot.Status, error) {
-	st, needReload := func() (dataroot.Status, bool) {
+	st, needReload, err := func() (dataroot.Status, bool, error) {
 		a.selectionMu.Lock()
 		defer a.selectionMu.Unlock()
 		a.configMu.Lock()
 		defer a.configMu.Unlock()
 		a.mu.Lock()
+		if !a.shell.startup.RootReady() || a.shell.migratingData {
+			defer a.mu.Unlock()
+			return dataroot.Status{ReadOnly: true, Reason: dataroot.ReasonBusy}, false, config.MigrationBusy(a.cfg.Locale)
+		}
 		if a.needsSetup {
 			st := a.root
 			a.mu.Unlock()
-			return st, false
+			return st, false, nil
 		}
 		dir := a.cfg.DataRoot
 		wasReadOnly := a.root.ReadOnly
@@ -269,10 +277,13 @@ func (a *App) ReopenDataRoot(repair bool) (dataroot.Status, error) {
 
 		if wasReadOnly && st.Writable() {
 			a.resetDataRootCaches()
-			return st, true
+			return st, true, nil
 		}
-		return st, false
+		return st, false, nil
 	}()
+	if err != nil {
+		return st, err
+	}
 
 	// Reload plugins and notify listeners only after selectionMu and configMu
 	// are released so plugin activation callbacks can never deadlock on them.
@@ -369,7 +380,7 @@ func selectDataRoot(a *App, dir string, syncPolicy func(context.Context, string,
 		defer a.selectionMu.Unlock()
 		a.mu.Lock()
 		prev := *a.cfg
-		wasReadOnly, setup, moving := a.root.ReadOnly, a.needsSetup, a.shell.migratingData
+		wasReadOnly, setup, moving := a.root.ReadOnly, a.needsSetup, !a.shell.startup.RootReady() || a.shell.migratingData
 		a.mu.Unlock()
 		if moving {
 			return false, config.MigrationBusy(prev.Locale)

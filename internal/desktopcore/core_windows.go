@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/app"
 	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/corectl"
 	"github.com/Nwflower/reims-go/internal/dataroot"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/tray"
 	"github.com/Nwflower/reims-go/internal/uihost"
 	"github.com/Nwflower/reims-go/internal/version"
@@ -137,20 +139,45 @@ func Run(id string, icon []byte, launch appwindow.WindowArgs, isolated bool, rel
 	}
 	a, h := app.New(icon, launch)
 	m := newManager(ctx, a, h)
-	h.OnStartup(ctx)
-	defer h.OnShutdown(ctx)
-	defer m.Close()
+	if !launch.Background {
+		// Native driver probes have process lifetime. They cannot be canceled
+		// and must never hold up the UI job, tray or instance lock on exit.
+		go host.PrewarmStartup()
+	}
+	var start func(corectl.Options) error
 	if lock != nil {
-		if err := lock.Start(m.options()); err != nil {
+		start = lock.Start
+	}
+	return m.run(launch.Background, start, releaseStartup, focus)
+}
+
+func (m *manager) run(background bool, start func(corectl.Options) error, releaseStartup func(), focus <-chan struct{}) error {
+	h := m.hooks
+	var workers sync.WaitGroup
+	defer func() {
+		m.Close() // Cancel first, including any in-flight bootstrap.
+		workers.Wait()
+		h.OnShutdown(m.ctx)
+	}()
+	h.BindContext(m.ctx)
+	if !background {
+		workers.Go(func() {
+			// A failed renderer is retryable from the tray or a second launch.
+			if err := m.EnsureUI(); err != nil && m.ctx.Err() == nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		})
+	}
+	h.OnStartup(m.ctx)
+	if m.ctx.Err() != nil {
+		return nil
+	}
+	if start != nil {
+		if err := start(m.options()); err != nil {
 			return err
 		}
 	}
 	releaseStartup()
-	if err := m.start(launch.Background); err != nil {
-		// A failed first renderer must not take down an already running Core.
-		// The tray and another foreground launch can both retry.
-		fmt.Fprintln(os.Stderr, err)
-	}
 	for {
 		select {
 		case <-m.ctx.Done():

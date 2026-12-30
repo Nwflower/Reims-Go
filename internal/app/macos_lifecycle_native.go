@@ -75,11 +75,7 @@ func (a *App) watchWin10ColdRebootWithMode(name, qmpAddr string, headless bool) 
 		return
 	}
 	a.cancelRebootWatcher(name)
-	baseCtx := a.ctx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-	watchCtx, cancel := context.WithCancel(baseCtx)
+	watchCtx, cancel := context.WithCancel(a.baseCtx())
 	a.mu.Lock()
 	a.vm.nextWatcherID++
 	myID := a.vm.nextWatcherID

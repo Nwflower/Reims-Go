@@ -1,14 +1,122 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/dataroot"
+	"github.com/Nwflower/reims-go/internal/filelock"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 )
+
+func TestPendingRootDropsUIErrorsDuringOpenAndCancels(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("REIMS_GO_DATA_ROOT", root)
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(root, "location.json"))
+	release, err := filelock.Acquire(t.Context(), filepath.Join(root, dataroot.LockFile), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		a, h := New(nil, appwindow.WindowArgs{DataRoot: root})
+		h.BindContext(ctx)
+		defer h.OnShutdown(ctx)
+		var report func(...any)
+		h.AttachUI(contractUI{
+			emit: func(string, ...any) {},
+			on: func(name string, f func(...any)) func() {
+				if name == "reims:ui-error" {
+					report = f
+				}
+				return func() {}
+			},
+		})
+		done := make(chan struct{})
+		go func() { h.OnStartup(ctx); close(done) }()
+		synctest.Wait()
+		if report == nil || a.dataRootUsable() || a.requireWritableDataRoot() == nil || a.shell.startup.RootReady() {
+			t.Fatal("UI not attached or data folder exposed while locked")
+		}
+		start := time.Now()
+		report("early error")
+		if _, err := os.Stat(filepath.Join(root, "logs")); !os.IsNotExist(err) {
+			t.Fatalf("UI created logs before open: %v", err)
+		}
+		cancel()
+		<-done
+		if time.Since(start) != 0 || !a.root.ReadOnly || a.root.Reason != dataroot.ReasonBusy {
+			t.Fatalf("event or cancellation blocked on migration: %+v", a.root)
+		}
+	})
+}
+
+func TestStateWaitCanceledBeforeStartup(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("REIMS_GO_DATA_ROOT", root)
+	for _, single := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var a *App
+			var h Lifecycle
+			if single {
+				a, h = New(nil, appwindow.WindowArgs{DataRoot: root}, contractUI{})
+			} else {
+				a, h = New(nil, appwindow.WindowArgs{DataRoot: root})
+				h.BindContext(ctx)
+			}
+			got := make(chan AppState, 1)
+			go func() { got <- a.GetStartupState() }()
+			synctest.Wait()
+			if len(got) != 0 {
+				t.Fatal("unopened workspace published before startup")
+			}
+			cancel()
+			h.OnShutdown(ctx)
+			if state := <-got; !state.DataRoot.ReadOnly || state.DataRoot.Reason != dataroot.ReasonBusy {
+				t.Fatalf("unsafe canceled state: %+v", state.DataRoot)
+			}
+		})
+	}
+}
+
+func TestBoundStateWaitsForReadOnlyRoot(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("REIMS_GO_DATA_ROOT", root)
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(root, "location.json"))
+	a, hooks := New(nil, appwindow.WindowArgs{DataRoot: root})
+	// An unbound App is also useful without a desktop startup.
+	_ = a.GetState()
+	synctest.Test(t, func(t *testing.T) {
+		hooks.BindContext(t.Context())
+		got := make(chan AppState, 2)
+		go func() { got <- a.GetState() }()
+		go func() { got <- a.GetStartupState() }()
+		synctest.Wait()
+		if len(got) != 0 {
+			t.Fatal("state returned before root was opened")
+		}
+		a.mu.Lock()
+		a.root = dataroot.Status{Dir: root, ReadOnly: true}
+		a.mu.Unlock()
+		a.shell.startup.RootOpened()
+		for range 2 {
+			if state := <-got; !state.DataRoot.ReadOnly || state.DataRoot.Dir != root {
+				t.Fatalf("workspace exposed before read-only status: %+v", state.DataRoot)
+			}
+		}
+	})
+}
 
 func TestStartupStateReportsLoadingInsteadOfMissingDrivers(t *testing.T) {
 	root := t.TempDir()

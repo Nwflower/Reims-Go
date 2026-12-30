@@ -43,11 +43,8 @@ type PluginUIContributions struct {
 func (a *App) getPluginMarket() *market.MarketClient {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.needsSetup {
-		// The first-run screen has not chosen a data folder yet (a.cfg holds
-		// only the default suggestion), so nothing may be cached or
-		// downloaded into it. A throwaway client keeps the index in memory;
-		// the first call after setup builds the real one.
+	if !a.dataRootUsableLocked() {
+		// Keep the index in memory until the data folder is writable.
 		return market.NewMarketClient(market.MarketClientOptions{HostVersion: version.Version})
 	}
 	if a.shell.pluginMarket != nil {

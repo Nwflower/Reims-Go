@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 36,
+  "authors": ["Nwflower"],
+  "zh": "Windows 前台启动时，窗口与后台服务并行初始化，缩短首屏等待。命令行查询版本时跳过配置和插件扫描，即使配置损坏也能显示版本。",
+  "en": "On Windows, the desktop window now starts alongside background services to shorten the wait for the first screen. CLI version queries skip configuration and plugin scans and work even with a damaged configuration."
+}

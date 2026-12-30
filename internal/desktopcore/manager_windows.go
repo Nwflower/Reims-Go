@@ -59,13 +59,6 @@ func newManager(parent context.Context, a *app.App, h app.Lifecycle) *manager {
 	return m
 }
 
-func (m *manager) start(background bool) error {
-	if background {
-		return nil
-	}
-	return m.EnsureUI()
-}
-
 func (m *manager) Close() {
 	m.quit()
 	m.mu.Lock()

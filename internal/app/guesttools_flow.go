@@ -230,7 +230,7 @@ func (a *App) syncClipboardStagingLocked() {
 		return
 	}
 	dir := ""
-	if a.cfg != nil && a.cfg.DataRoot != "" && !a.needsSetup && !a.root.ReadOnly {
+	if a.cfg != nil && a.cfg.DataRoot != "" && a.shell.startup.RootReady() && !a.needsSetup && !a.root.ReadOnly {
 		dir = filepath.Join(a.cfg.TempDir(), "clip-files")
 	}
 	a.guestTools.SetClipStagingDir(dir)

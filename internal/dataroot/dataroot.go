@@ -62,24 +62,28 @@ func (s Status) Writable() bool { return !s.ReadOnly }
 // not exist yet is writable: there is nothing to migrate, and the caller
 // creates it.
 func Open(dir, appVersion string) Status {
-	return open(dir, appVersion, false)
+	return OpenContext(context.Background(), dir, appVersion)
+}
+
+// OpenContext lets desktop shutdown interrupt a wait for the migration lock.
+// Once acquired, a migration still runs to completion.
+func OpenContext(ctx context.Context, dir, appVersion string) Status {
+	return open(ctx, dir, appVersion, false)
 }
 
 // Repair is Open for a folder whose version stamp is damaged: it rebuilds the
 // stamp by running every upgrade step from version 0. Only on the user's
 // explicit request.
 func Repair(dir, appVersion string) Status {
-	return open(dir, appVersion, true)
+	return open(context.Background(), dir, appVersion, true)
 }
 
-func open(dir, appVersion string, repair bool) Status {
+func open(ctx context.Context, dir, appVersion string, repair bool) Status {
 	st, upgrade := inspect(dir, repair)
 	if !upgrade {
 		return recoverRuntimeIfWritable(st)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
-	defer cancel()
-	release, err := filelock.Acquire(ctx, filepath.Join(dir, LockFile), 100*time.Millisecond)
+	release, err := filelock.AcquireTimeout(ctx, filepath.Join(dir, LockFile), lockWait, 100*time.Millisecond)
 	if err != nil {
 		return readOnly(st, ReasonBusy, err.Error())
 	}

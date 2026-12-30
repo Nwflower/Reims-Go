@@ -21,7 +21,8 @@ const (
 	assetHeader       = "X-Reims-Asset-Internal-Token"
 	maxActiveRequests = 16
 	transferTimeout   = 30 * time.Second
-	maxAssetBodyBytes = 16 << 20
+	// MaxAssetBodyBytes applies to both the streaming proxy and the Wails buffer.
+	MaxAssetBodyBytes = 16 << 20
 )
 
 // Each side owns its own budget. Rotating endpoints must not reset it.
@@ -41,7 +42,7 @@ func (l *assetLimits) init() {
 			l.timeout = transferTimeout
 		}
 		if l.bodyBytes == 0 {
-			l.bodyBytes = maxAssetBodyBytes
+			l.bodyBytes = MaxAssetBodyBytes
 		}
 	})
 }

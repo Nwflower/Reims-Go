@@ -400,6 +400,7 @@ func (m *Manager) Close() {
 	if m == nil {
 		return
 	}
+	m.registry.Hooks().Close()
 	m.registry.DisposeAll()
 	m.StopSupervisors()
 	m.mu.Lock()

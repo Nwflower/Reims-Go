@@ -513,6 +513,7 @@ func TestL1RuleHooks(t *testing.T) {
 
 func TestLogLineBatchDelivery(t *testing.T) {
 	reg := NewRegistry(nil)
+	t.Cleanup(reg.Hooks().Close)
 	received := make(chan []LogLineEvent, 1)
 	_ = reg.Register(PluginDef{
 		Manifest: Manifest{ID: "log.sub", Version: "1.0.0"},

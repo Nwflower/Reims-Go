@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"sort"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 // handlePluginPermissionDeniedForVM immediately aborts any active Agent or
@@ -16,10 +18,10 @@ import (
 // wipes temporary credentials, unlocks VM input, notifies the plugin to stop,
 // and falls back to showing the original manual installation guide.
 func (a *App) handlePluginPermissionDeniedForVM(mgr *plugin.Manager, pluginID, vmKey, vmName, reason string) {
-	a.handlePluginPermissionDeniedForVMGuarded(mgr, pluginID, vmKey, vmName, reason, nil)
+	a.handlePluginPermissionDeniedForVMGuarded(mgr, pluginID, vmKey, vmName, reason, nil, 0)
 }
 
-func (a *App) handlePluginPermissionDeniedForVMGuarded(mgr *plugin.Manager, pluginID, vmKey, vmName, reason string, guard *controlResumeGuard) {
+func (a *App) handlePluginPermissionDeniedForVMGuarded(mgr *plugin.Manager, pluginID, vmKey, vmName, reason string, guard *controlResumeGuard, tok uint64) {
 	if mgr == nil && guard == nil {
 		mgr = a.currentPlugins().pluginMgr
 	}
@@ -32,9 +34,16 @@ func (a *App) handlePluginPermissionDeniedForVMGuarded(mgr *plugin.Manager, plug
 		ov             interface{ Remove(string) }
 	)
 	a.sessions.mu.Lock()
+	a.confirm.mu.Lock()
+	if !a.confirm.acceptsReplyLocked(phaseGrantKey{pluginID: pluginID, vmKey: vmKey}, tok) {
+		a.confirm.mu.Unlock()
+		a.sessions.mu.Unlock()
+		return
+	}
 	gerr := a.withControlGuardLocked(guard, func() {
 		sess, otherActive, otherCompleted, ov = a.detachDeniedSessionLocked(pluginID, vmKey)
 	})
+	a.confirm.mu.Unlock()
 	a.sessions.mu.Unlock()
 	if gerr != nil {
 		return
@@ -247,7 +256,7 @@ func (a *App) finalizeEndedAgentSession(mgr *plugin.Manager, sess *agentSession,
 	if handOffToGuide || isMacOSDriverID(sess.driverID) {
 		a.wakePoll()
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("session")
 }
 
 // stopAgentSessionsForInactivePlugins tears down any live Agent/auto-install
@@ -316,7 +325,7 @@ func (a *App) stopAgentSessionsForInactivePlugins(mgr *plugin.Manager) {
 	if restoreGuides {
 		a.wakePoll()
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("session")
 }
 
 // StopAgentSession immediately cancels the active Agent/auto-install session on
@@ -357,7 +366,7 @@ func (a *App) PauseAgentSession(driverID, name string) error {
 		}
 	}
 	a.refreshAgentSessionVisuals(key)
-	a.emitStateChanged()
+	a.emitStateChangedScope("session")
 	return nil
 }
 
@@ -407,7 +416,7 @@ func (a *App) handlePhysicalUserTakeover(vmKey, reason string) {
 		}
 	}
 	a.refreshAgentSessionVisuals(vmKey)
-	a.emitStateChanged()
+	a.emitStateChangedScope("session")
 }
 
 func (a *App) checkUserTakeover(vmKey, vmName string) error {
@@ -501,36 +510,76 @@ func (a *App) syncTakeoverTargets() {
 	if !hasWindow {
 		return
 	}
+	order := a.vm.scanner.Next()
 	sessions := a.activeAgentSessions()
-	targets := make(map[uint32]host.TakeoverTarget, len(sessions))
-	for _, s := range sessions {
-		var pid uint32
-		if polled, ok := a.polledVMForDriver(s.DriverID, s.VMName); ok && polled.State == "running" && polled.PID != nil && *polled.PID > 0 {
-			pid = uint32(*polled.PID)
-		} else {
-			a.sessions.mu.Lock()
-			if live := a.sessions.active[s.VMKey]; live != nil {
-				pid = live.lastOverlayPID
+	var live map[string]driver.VMListItem
+	var source vmsvc.Observation
+	if len(sessions) > 0 {
+		scan := readSnapshot(a, context.Background())
+		if scan.Err == nil {
+			live, source = scan.Live, scan.Observation
+			if live == nil {
+				live = vmsvc.Index(scan.Rows)
 			}
-			a.sessions.mu.Unlock()
 		}
-		if pid == 0 {
-			continue
-		}
-		if s.TakeoverPolicy == "lock" {
-			// Locked sessions only intercept input while actively running; pausing
-			// removes the PID immediately so the user can interact freely.
-			if s.InputLocked {
-				targets[pid] = host.TakeoverTarget{VMKey: s.VMKey, LockInput: true}
-			}
-			continue
-		}
-		targets[pid] = host.TakeoverTarget{VMKey: s.VMKey, LockInput: false}
 	}
+	applyTakeoverTargets(a, sessions, live, source, order)
+}
+
+// Serialize the native write as well as its version check. Never hold the
+// session or inventory lock while the hook starts or stops.
+func applyTakeoverTargets(a *App, sessions []AgentSessionView, live map[string]driver.VMListItem, source vmsvc.Observation, order uint64) {
+	a.sessions.publishMu.Lock()
+	defer a.sessions.publishMu.Unlock()
+	if order < a.sessions.rulesOrder {
+		return
+	}
+	a.mu.Lock()
+	if source.Key != inventoryKeyLocked(a) || source.Order < max(a.vm.observed.Order, a.vm.preview.Order) {
+		if source.Order == order {
+			a.mu.Unlock()
+			return
+		}
+		live = nil
+		if a.vm.pollFresh() && a.vm.lastVMListErr == nil && a.vm.observed.Key == inventoryKeyLocked(a) {
+			live, source = a.vm.live, a.vm.observed
+		}
+	}
+	a.mu.Unlock()
+	a.sessions.rulesOrder = order
+	targets := make(map[uint32]host.TakeoverTarget, len(sessions))
 	a.sessions.mu.Lock()
 	if a.sessions.shuttingDown {
 		a.sessions.mu.Unlock()
 		return
+	}
+	for _, s := range sessions {
+		session := a.sessions.active[s.VMKey]
+		if session == nil || session.pluginID != s.PluginID || session.takeoverPolicy != s.TakeoverPolicy {
+			continue
+		}
+		pid := uint32(live[s.VMKey].RunningPID())
+		// A successful empty inventory or a row without a running PID
+		// positively removes the previous target. Only an unavailable scan
+		// or an even newer direct binding can fall back to the session.
+		if live == nil || source.Order < session.lastPIDOrder {
+			pid = session.lastOverlayPID
+		} else if pid == 0 {
+			// Do not resurrect this PID if the next scan fails before render.
+			if session.lastOverlayPID != 0 {
+				session.unboundSince = time.Now()
+			}
+			session.lastOverlayPID, session.lastPIDOrder = 0, source.Order
+		}
+		if pid == 0 {
+			continue
+		}
+		// Overlay refresh can race a pause or end. Never restore a released input lock.
+		locked := s.TakeoverPolicy == "lock"
+		if locked && (!s.InputLocked || session.pausedForUser || session.takeoverPaused) {
+			continue
+		}
+		targets[pid] = host.TakeoverTarget{VMKey: s.VMKey, LockInput: locked}
 	}
 	if a.sessions.takeoverMon == nil && len(targets) > 0 {
 		mon := host.NewTakeoverMonitor(a.handlePhysicalUserTakeover)
@@ -547,6 +596,8 @@ func (a *App) syncTakeoverTargets() {
 }
 
 func (a *App) closeAgentSessions(shutdown bool) {
+	a.sessions.publishMu.Lock()
+	a.sessions.rulesOrder = a.vm.scanner.Next()
 	a.sessions.mu.Lock()
 	a.sessions.shuttingDown = a.sessions.shuttingDown || shutdown
 	mon := a.sessions.takeoverMon
@@ -558,6 +609,7 @@ func (a *App) closeAgentSessions(shutdown bool) {
 	a.sessions.completedOverlays = nil
 	a.sessions.ephemeralVMAccess = nil
 	a.sessions.mu.Unlock()
+	a.sessions.publishMu.Unlock()
 	for _, s := range sessions {
 		s.cancel()
 	}

@@ -76,7 +76,7 @@ func (a *App) EnterRecovery(name string) error {
 		a.emitVMLog(name, "Recovery mode enabled for "+name+" (pick Recovery in OpenCore boot menu)")
 	}
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }
 
@@ -132,7 +132,7 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 		})
 		a.mu.Unlock()
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return base, nil
 }
 
@@ -254,7 +254,7 @@ func (a *App) FinishInstall(name string) error {
 	result, _ := raw.(map[string]any)
 	a.applyFinishInstallResult(vm.DriverID, name, result)
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }
 
@@ -294,6 +294,6 @@ func (a *App) UpgradeDiskToNVMe(name string) error {
 		})
 		a.mu.Unlock()
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }

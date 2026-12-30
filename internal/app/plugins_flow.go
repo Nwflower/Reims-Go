@@ -121,7 +121,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 				epoch := a.vmDeleteEpoch(name)
 				// The start hook can receive a directory read before the VM was deleted.
 				if epoch != 0 {
-					vms, err := a.listVMsInternal(initLifeCtx)
+					vms, err := recheckVMs(a, initLifeCtx)
 					if err != nil {
 						return guesttools.VMConfig{}, err
 					}
@@ -157,7 +157,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 			},
 			StopPacketBridges: a.closePacketBridges,
 			OnInstallGuidesChanged: func() {
-				a.emitStateChanged()
+				a.emitStateChangedScope("vm")
 			},
 			SyncInstallGuides: func() {
 				a.wakePoll()
@@ -180,8 +180,8 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		if err := stateTable.Report(driver.ReportedStateFromPlugin(rep)); err != nil {
 			return err
 		}
-		a.wakePoll()
-		a.emitStateChanged()
+		signalPoll(a)
+		a.emitStateChangedScope("vm")
 		return nil
 	})
 	mgr.Broker().SetVMExitHandler(func(string, string) { a.wakePoll() })
@@ -207,7 +207,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		a.syncLocales()
 		a.stopAgentSessionsForInactivePlugins(mgr)
 		a.wakePoll()
-		a.emitStateChanged()
+		a.emitStateChangedScope("plugins")
 	})
 
 	reconcileCtx, reconcileCancel := context.WithTimeout(initLifeCtx, pluginInitTimeout)
@@ -580,7 +580,7 @@ func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 			}
 		}
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("plugins")
 }
 
 func clipboardPolicyFromMap(vals map[string]any) guesttools.ClipboardPolicy {
@@ -689,7 +689,7 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 		return err
 	}
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }
 
@@ -709,7 +709,7 @@ func (a *App) restoreAppleVM(ctx context.Context, router *driver.Router, drv dri
 	a.selectionMu.Unlock()
 	defer func() {
 		a.wakePoll()
-		a.emitStateChanged()
+		a.emitStateChangedScope("vm")
 	}()
 	err := drv.Create(ctx, req, w, w)
 	a.tasks.mgr.finish(id, req.Name, err)

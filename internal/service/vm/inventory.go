@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
 )
 
@@ -69,4 +70,74 @@ func endpointSignature(eps []driver.VMEndpoint) string {
 		fmt.Fprintf(&b, "%s/%t,", ep.Kind, ep.Ready)
 	}
 	return b.String()
+}
+
+// TransitionDone reports whether a VM now in state has finished transition.
+func TransitionDone(transition, state string) bool {
+	switch transition {
+	case "starting", "resuming":
+		return state == "running"
+	case "stopping":
+		return state == "stopped"
+	case "suspending":
+		return state == "suspended" || state == "stopped"
+	}
+	return false
+}
+
+func TrayTooltip(loc i18n.Locale, vms []driver.VMListItem) string {
+	running := 0
+	for _, vm := range vms {
+		if vm.State == "running" {
+			running++
+		}
+	}
+	if running == 0 {
+		return "Reims-Go"
+	}
+	return i18n.M(i18n.EffectiveLocale(loc), "tray.running", i18n.Vars{"count": running})
+}
+
+// PhaseChanges indexes the current inventory independently of prior observations.
+// A missing key also covers grants issued before the very first inventory.
+type PhaseChanges struct {
+	Current  map[string]string
+	Events   []map[string]any
+	reasons  map[string]string
+	starting map[string]bool
+}
+
+func ComparePhases(rows []driver.VMListItem, previous, transitions map[string]string) PhaseChanges {
+	p := PhaseChanges{Current: make(map[string]string, len(rows)), reasons: map[string]string{}, starting: map[string]bool{}}
+	for key, tr := range transitions {
+		if tr == "starting" || tr == "resuming" {
+			p.starting[key] = true
+		}
+	}
+	for _, vm := range rows {
+		key := driver.NewVMRef(vm.DriverID, vm.Name).Key()
+		phase := strings.TrimSpace(vm.Phase)
+		if phase == "" {
+			phase = driver.PhaseNormal
+		}
+		p.Current[key] = phase
+		prev, known := previous[key]
+		if known && prev != phase {
+			p.Events = append(p.Events, map[string]any{"vm": key, "driver_id": vm.DriverID, "name": vm.Name, "from": prev, "to": phase})
+			if prev == driver.PhaseInstaller || prev == driver.PhaseRecovery {
+				p.reasons[key] = "left_protected_phase"
+			}
+		}
+		if !p.starting[key] && (vm.State == "stopped" || vm.State == "suspended" || vm.State == "broken" || known && prev != phase && vm.State != "running") {
+			p.reasons[key] = "vm_stopped"
+		}
+	}
+	return p
+}
+
+func (p PhaseChanges) RevokeReason(key string) string {
+	if _, ok := p.Current[key]; !ok && !p.starting[key] {
+		return "vm_removed"
+	}
+	return p.reasons[key]
 }

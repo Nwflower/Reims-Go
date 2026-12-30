@@ -53,6 +53,12 @@ type vmInventoryController struct {
 	drained                    chan struct{}
 	createCtx                  context.Context
 	cancelCreates              context.CancelFunc
+	live                       map[string]driver.VMListItem
+	details                    vmsvc.DetailCache
+	scanner                    vmsvc.Scanner
+	revision                   uint64
+	preview                    vmsvc.Scan
+	observed                   vmsvc.Observation
 	lastVMs                    []driver.VMListItem
 	lastVMsAt                  time.Time // when pollVMs last refreshed lastVMs; zero = stale
 	pollInterval               time.Duration
@@ -150,6 +156,12 @@ type ephemeralAccessGrant struct {
 	controlGen uint64
 }
 
+type sessionOverlay interface {
+	Upsert(sessionoverlay.State)
+	Remove(string)
+	Close()
+}
+
 // agentSessionController owns active AI agent sessions, physical input takeover
 // monitoring, and the Win32 session overlay (agent_session_flow.go).
 // Zero-value safe.
@@ -160,9 +172,14 @@ type agentSessionController struct {
 	nextWatchID       uint64
 	ephemeralSeq      uint64
 	ephemeralVMAccess map[string]map[string]ephemeralAccessGrant
-	takeoverMon       *host.TakeoverMonitor
-	overlay           *sessionoverlay.Manager
-	shuttingDown      bool
+	publishMu         sync.Mutex
+	rulesOrder        uint64
+	takeoverMon       interface {
+		SetTargetRules(map[uint32]host.TakeoverTarget)
+		Close()
+	}
+	overlay      sessionOverlay
+	shuttingDown bool
 }
 
 // observabilityController owns read-only VM telemetry snapshots, background VM

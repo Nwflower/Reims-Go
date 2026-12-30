@@ -126,7 +126,7 @@ func (a *App) ApplyVMSMBIOS(name string, id opencore.SMBIOSIdentity) (opencore.S
 		}
 		// Never log Serial, MLB, UUID, or ROM into VM/app logs.
 		a.emitVMLog(name, fmt.Sprintf("Updated OpenCore SMBIOS identity (%s)", modelLabel))
-		a.emitStateChanged()
+		a.emitStateChangedScope("vm")
 	}
 	return updated, nil
 }

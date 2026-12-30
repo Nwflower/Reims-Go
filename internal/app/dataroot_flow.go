@@ -113,6 +113,9 @@ func advanceDataRootLocked(a *App, changed bool) *guesttools.Server {
 		return nil
 	}
 	a.shell.dataRootGen++
+	a.vm.lastVMsAt = time.Time{}
+	a.vm.live = nil
+	a.vm.details = nil
 	a.beginPluginReloadLocked()
 	old := a.guestTools
 	a.guestTools = nil
@@ -294,6 +297,9 @@ func dataRootMessage(loc i18n.Locale, st dataroot.Status) string {
 func (a *App) resetDataRootCaches() {
 	a.mu.Lock()
 	a.vm.lastVMs = nil
+	a.vm.live = nil
+	a.vm.details = nil
+	a.vm.revision++
 	a.display.nativeAspectLocks = nil
 	a.display.aspectLockResolutions = nil
 	a.vm.lastVMsAt = time.Time{}

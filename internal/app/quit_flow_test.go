@@ -37,7 +37,9 @@ func TestStopListedVMs(t *testing.T) {
 					{Name: "two", State: "running"}, {Name: "saved", State: "suspended"}, {Name: "three", State: "running"},
 				}
 				var calls []string
+				lists := 0
 				err := vmsvc.StopListedVMs(t.Context(), i18n.ZhCN, func(context.Context) ([]driver.VMListItem, error) {
+					lists++
 					return vms, nil
 				}, func(ctx context.Context, vm driver.VMListItem) error {
 					name := vm.Name
@@ -66,12 +68,17 @@ func TestStopListedVMs(t *testing.T) {
 				})
 				want := []string{"one", "two", "three"}
 				if tc.wantErr != "" {
-					want = want[:2]
+					if tc.name != "still running" {
+						want = want[:2]
+					}
 					if err == nil || err.Error() != tc.wantErr {
 						t.Fatalf("error = %v, want %q", err, tc.wantErr)
 					}
 				} else if err != nil {
 					t.Fatal(err)
+				}
+				if (tc.name == "all stopped" || tc.name == "still running") && lists != 2 {
+					t.Fatalf("got %d enumerations, want 2", lists)
 				}
 				if !slices.Equal(calls, want) {
 					t.Fatalf("stop calls = %v, want %v", calls, want)

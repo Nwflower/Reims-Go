@@ -50,6 +50,6 @@ func (a *App) SetDriverOptions(driverID, name string, changes map[string]any) er
 	}
 	a.recordVMSettingsApplied(vm.Ref().Key(), vm.Name, 0)
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }

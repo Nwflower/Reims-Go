@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"sync"
 	"time"
@@ -430,9 +431,7 @@ func (a *App) stateWith(inspect hostInspector) AppState {
 	cfgCopy := a.runtimeConfig()
 	a.mu.Lock()
 	trCopy := make(map[string]string, len(a.vm.transitions))
-	for k, v := range a.vm.transitions {
-		trCopy[k] = v
-	}
+	maps.Copy(trCopy, a.vm.transitions)
 	pcCopy := make(map[string][]PendingChange, len(a.vm.pendingChanges))
 	for k, v := range a.vm.pendingChanges {
 		pcCopy[k] = append([]PendingChange(nil), v...)
@@ -451,7 +450,7 @@ func (a *App) stateWith(inspect hostInspector) AppState {
 	if rep.Capabilities.HypervisorBoot && (needsSetup || rootStatus.ReadOnly) {
 		rep.PendingHypervisorBoot = host.ReadPendingHypervisorBoot("", rep.WHPX)
 	}
-	runtimes, _ := rt.List(&cfgCopy)
+	runtimes := snapshot.Runtimes
 	active := snapshot.ActiveRuntime
 	// Reuse the poller's list instead of running another `reims-ctl list` per refresh.
 	var listError string

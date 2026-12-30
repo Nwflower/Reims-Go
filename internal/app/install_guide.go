@@ -202,7 +202,7 @@ func (a *App) restoreManualInstallGuideFallback(driverID, vmName string) bool {
 		}
 	}
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return a.installGuideEnabled()
 }
 
@@ -421,7 +421,7 @@ func (a *App) buildInstallGuide(ctx context.Context, g installguide.Guide, d rei
 	// The panel may have been open across a shutdown. Re-list instead of
 	// using the poll cache before acting on a VM addressed by name.
 	checkBoot := func() error {
-		vms, err := a.listVMsInternal(ctx)
+		vms, err := recheckVMs(a, ctx)
 		if err != nil {
 			return err
 		}

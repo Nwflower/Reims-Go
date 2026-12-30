@@ -605,7 +605,7 @@ func (a *App) resumeAutoInstall(ctx context.Context, pluginID, driverID, vmName 
 	driverID, vmName = resumeVM.DriverID, resumeVM.Name
 	vmKeyStr := resumeVM.Ref().Key()
 	if perr := authorizeAutoInstall(mgr.Broker(), provider.PluginID); perr != nil {
-		a.handlePluginPermissionDeniedForVMGuarded(mgr, provider.PluginID, vmKeyStr, vmName, "permission_denied", guard)
+		a.handlePluginPermissionDeniedForVMGuarded(mgr, provider.PluginID, vmKeyStr, vmName, "permission_denied", guard, 0)
 		return nil, perr
 	}
 	hadSession := a.hasActiveAgentSessionOwnedBy(vmKeyStr, provider.PluginID)

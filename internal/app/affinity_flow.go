@@ -167,6 +167,6 @@ func (a *App) SetVMAffinity(driverID, name string, req VMAffinityUpdate) (VMAffi
 			return buildVMAffinityStatus(detail, rep, globalAutoPin, pid), applyErr
 		}
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return buildVMAffinityStatus(detail, rep, globalAutoPin, pid), nil
 }

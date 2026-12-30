@@ -25,6 +25,6 @@ func (a *App) cloneVM(svc *lifecycle.Service, driverID, sourceName, cloneName st
 		return driver.VMInfo{}, err
 	}
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return cloned, nil
 }

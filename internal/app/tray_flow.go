@@ -2,12 +2,13 @@ package app
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 
-	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/tray"
 )
 
@@ -31,18 +32,15 @@ func (a *App) startTray() {
 			cfgCopy := a.runtimeConfig()
 			a.mu.Lock()
 			loc := cfgCopy.Locale
-			cached := append([]driver.VMListItem(nil), a.vm.lastVMs...)
-			transitions := make(map[string]string, len(a.vm.transitions))
-			for k, v := range a.vm.transitions {
-				transitions[k] = v
-			}
+			cached, invalid := a.vm.lastVMs, a.vm.lastVMsAt.IsZero()
+			transitions := maps.Clone(a.vm.transitions)
 			a.mu.Unlock()
 			canSuspend := false
 			if active, err := rt.ResolveActive(&cfgCopy); err == nil && active != nil {
 				canSuspend = active.Manifest.HasCapability("vm-suspend")
 			}
-			if len(cached) == 0 {
-				if vms, err := a.listVMsInternal(context.Background()); err == nil {
+			if cached == nil || invalid {
+				if vms, err := readInventory(a, context.Background()); err == nil {
 					cached = vms
 				}
 			}
@@ -69,7 +67,7 @@ func (a *App) startTray() {
 				item := tray.VMItem{DriverID: vm.DriverID, Name: vm.Name, Label: label, State: state, Headless: vm.Headless}
 				if sess, ok := activeSessions[key]; ok {
 					item.HasRemoteControl = true
-					item.RemoteControlLabel = a.sessionBannerText(effLoc, sess)
+					item.RemoteControlLabel = vmsvc.SessionView(sess).BannerText(effLoc)
 				}
 				items = append(items, item)
 			}

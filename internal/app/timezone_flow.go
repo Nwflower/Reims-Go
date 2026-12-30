@@ -84,7 +84,7 @@ func (a *App) SetVMTimezone(driverID, name, setting string) (VMTimezoneStatus, e
 	if srv != nil {
 		srv.SetTimezone(vm.Ref().Key(), cfg.Token, setting)
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return a.timezoneStatus(vm, setting), nil
 }
 

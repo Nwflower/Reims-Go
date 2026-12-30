@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/privsock"
 )
 
 func TestGuestToolsRepairsMovedSharedDir(t *testing.T) {
@@ -205,7 +207,7 @@ func TestDelayedGuestToolsWritesRejectedAfterRootSwitch(t *testing.T) {
 }
 
 func TestGuestRegistrationDiscardedDuringRootSwitch(t *testing.T) {
-	for _, path := range []string{"detail", "saved"} {
+	for _, path := range []string{"detail", "saved", "bridge"} {
 		t.Run(path, func(t *testing.T) {
 			dirA, dirB := t.TempDir(), t.TempDir()
 			vm := folderTestVM(t, dirA)
@@ -222,6 +224,12 @@ func TestGuestRegistrationDiscardedDuringRootSwitch(t *testing.T) {
 				SharedFolders: []guesttools.SharedFolderConfig{{
 					ID: "work", Name: "Work", HostPath: t.TempDir(), VolumeGUID: "vol", Enabled: true,
 				}},
+			}
+			if path == "bridge" {
+				installDummyRuntime(t, dirA)
+				a.cfg.ActiveRuntime = "test-rt"
+				cfg.ManagementOutSock = privsock.VMSocketPath(vm.Directory, a.tempDir(), vm.Name, "gt-out.sock")
+				cfg.ManagementInSock = privsock.VMSocketPath(vm.Directory, a.tempDir(), vm.Name, "gt-in.sock")
 			}
 			if err := guesttools.SaveVMConfig(vm.Directory, cfg); err != nil {
 				t.Fatal(err)
@@ -246,6 +254,8 @@ func TestGuestRegistrationDiscardedDuringRootSwitch(t *testing.T) {
 				defer close(done)
 				if path == "detail" {
 					a.populateGuestToolsDetail(root, &vm, 0)
+				} else if path == "bridge" {
+					a.registerSavedGuestToolsConfig(root, old, port, vm.Name, vm.Directory, 0, "bridge")
 				} else {
 					a.registerSavedGuestToolsConfig(root, old, port, vm.Name, vm.Directory, 0)
 				}
@@ -258,12 +268,28 @@ func TestGuestRegistrationDiscardedDuringRootSwitch(t *testing.T) {
 				close(resume)
 				t.Fatal("registration did not reach barrier")
 			}
+			checkListeners := func(want bool) {
+				if path != "bridge" {
+					return
+				}
+				for _, sock := range []string{cfg.ManagementOutSock, cfg.ManagementInSock} {
+					c, err := net.DialTimeout("unix", sock, time.Second)
+					if err == nil {
+						c.Close()
+					}
+					if (err == nil) != want {
+						t.Errorf("management listener %q: want reachable=%t, err=%v", sock, want, err)
+					}
+				}
+			}
+			checkListeners(true)
 			a.mu.Lock()
 			a.shell.dataRootGen++
 			a.cfg, a.guestTools = &config.Config{DataRoot: dirB}, next
 			a.mu.Unlock()
 			close(resume)
 			<-done
+			checkListeners(false)
 			if old.HasVM(vm.Name) || next.RegistrationGen(vm.Name) != before {
 				t.Fatal("stale configuration published after root switch")
 			}

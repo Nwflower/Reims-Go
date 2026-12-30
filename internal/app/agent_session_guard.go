@@ -58,7 +58,7 @@ func (a *App) resumeAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, nam
 		}
 	}
 	a.refreshAgentSessionVisuals(key)
-	a.emitStateChanged()
+	a.emitStateChangedScope("session")
 	return nil
 }
 
@@ -152,7 +152,7 @@ func (a *App) stopAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, name 
 	if restoreGuide {
 		a.wakePoll()
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("session")
 	return nil
 }
 
@@ -362,6 +362,6 @@ func (a *App) beginAgentSessionGuarded(mgr *plugin.Manager, pluginID string, vm 
 	if unbound {
 		a.wakePoll()
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("session")
 	return watchCtx, watchGen, watchCtx != nil, nil
 }

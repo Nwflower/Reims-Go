@@ -23,6 +23,9 @@ func (a *App) InstallRuntimeArchive(archivePath string) (*rt.Installed, error) {
 	inst, active, err := a.updates.remote.InstallArchive(a.baseCtx(), &cfg, loc, archivePath, func(_ context.Context, cfg *config.Config, commit string) (string, error) {
 		return a.activateInstalledRuntime(cfg, commit)
 	})
+	if inst != nil {
+		a.emitStateChangedScope("runtime")
+	}
 	if err != nil {
 		if inst == nil {
 			a.emitLog("runtime", "Install failed: "+err.Error())
@@ -41,6 +44,13 @@ func (a *App) InstallRuntimeArchive(archivePath string) (*rt.Installed, error) {
 
 func (a *App) UseRuntime(commit string) error {
 	_, err := a.activateRuntime("", commit)
+	return runtimeChanged(a, err)
+}
+
+func runtimeChanged(a *App, err error) error {
+	if err == nil {
+		a.emitStateChangedScope("runtime")
+	}
 	return err
 }
 
@@ -75,9 +85,9 @@ func (a *App) warnRuntime(warning error) {
 }
 
 func (a *App) SetQEMUASLR(enabled bool) error {
-	return a.updateSelection(func(cfg *config.Config) error {
+	return runtimeChanged(a, a.updateSelection(func(cfg *config.Config) error {
 		return rt.SetQEMUASLR(a.baseCtx(), cfg, enabled)
-	})
+	}))
 }
 
 func (a *App) RemoveRuntime(commit string) error {
@@ -95,6 +105,6 @@ func (a *App) RemoveRuntime(commit string) error {
 		return err
 	}
 	a.emitLog("runtime", fmt.Sprintf("Removed runtime %s (%s)", inst.Commit, inst.Dir))
-	a.emitStateChanged()
+	a.emitStateChangedScope("runtime")
 	return nil
 }

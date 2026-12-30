@@ -44,6 +44,6 @@ func (a *App) runSnapshotOp(driverID, name, operation, snapName, verb string) er
 	}
 	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("%s %q", verb, cleanSnap))
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }

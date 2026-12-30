@@ -26,4 +26,7 @@ func (a *App) emit(name string, data ...any) {
 }
 
 // emitStateChanged asks the frontend to read the application state again.
-func (a *App) emitStateChanged() { a.emit("reims:state-changed", true) }
+func (a *App) emitStateChanged() { a.emitStateChangedScope("all") }
+func (a *App) emitStateChangedScope(scope string) {
+	a.emit("reims:state-changed", map[string]string{"scope": scope})
+}

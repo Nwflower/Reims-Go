@@ -338,7 +338,7 @@ func TestUIHostCommitAfterDetach(t *testing.T) {
 		t.Fatalf("result %v runs %d", err, e.runs.Load())
 	}
 	attachUI(a, t.Context(), contractUI{emit: func(string, ...any) {}})
-	if _, err = a.grantProtectedPhaseForUI(nil, e.plugin, "vm", driver.PhaseInstaller, 30, false, nil, res.uiGen); !errors.Is(err, uihost.ErrDetached) {
+	if _, err = a.grantProtectedPhaseForUI(nil, e.plugin, "vm", driver.PhaseInstaller, 30, false, nil, res.uiGen, 0); !errors.Is(err, uihost.ErrDetached) {
 		t.Fatalf("stale grant: %v", err)
 	}
 	if len(a.confirm.protectedPhaseGrants) != 0 {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -50,6 +51,7 @@ type agentSession struct {
 	sawSetupAssistant      bool
 	suppressedInstallGuide bool
 	lastOverlayPID         uint32
+	lastPIDOrder           uint64
 	lastPIDProbeAt         time.Time
 
 	ctx         context.Context
@@ -60,28 +62,7 @@ type agentSession struct {
 
 // AgentSessionView is the read-only session snapshot exposed to the frontend,
 // CLI, tray menu, and Win32 VM overlay.
-type AgentSessionView struct {
-	VMKey              string `json:"vm_key"`
-	DriverID           string `json:"driver_id"`
-	VMName             string `json:"vm_name"`
-	PluginID           string `json:"plugin_id"`
-	PluginName         string `json:"plugin_name"`
-	Label              string `json:"label,omitempty"`
-	Stage              string `json:"stage,omitempty"`
-	StageLabel         string `json:"stage_label,omitempty"`
-	Status             string `json:"status,omitempty"`
-	Message            string `json:"message,omitempty"`
-	Phase              string `json:"phase,omitempty"`
-	AuthUntilPhaseExit bool   `json:"auth_until_phase_exit,omitempty"`
-	AuthRemainingSec   int    `json:"auth_remaining_sec,omitempty"`
-	TakeoverPolicy     string `json:"takeover_policy,omitempty"`
-	InputLocked        bool   `json:"input_locked,omitempty"`
-	PausedForUser      bool   `json:"paused_for_user,omitempty"`
-	TakeoverPaused     bool   `json:"takeover_paused,omitempty"`
-	TakeoverManualWait bool   `json:"takeover_manual_wait,omitempty"`
-	TakeoverRemainSec  int    `json:"takeover_remaining_sec,omitempty"`
-	StartedAt          string `json:"started_at"`
-}
+type AgentSessionView vmsvc.SessionView
 
 func (a *App) sessionHostHandlers(mgr *plugin.Manager, pluginID string) map[string]plugin.RPCRequestHandler {
 	if mgr == nil || mgr.Broker() == nil {
@@ -237,7 +218,7 @@ func (a *App) handleSessionUpdate(_ context.Context, raw json.RawMessage, mgr *p
 	a.sessions.mu.Unlock()
 	a.syncTakeoverTargets()
 	a.refreshAgentSessionVisuals(key)
-	a.emitStateChanged()
+	a.emitStateChangedScope("session")
 	return map[string]any{"ok": true}, nil
 }
 

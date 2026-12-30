@@ -258,7 +258,7 @@ func (a *App) DiscardSuspend(driverID, name string) error {
 	}
 	a.emitVMLogForDriver(ref.DriverID, ref.Name, "Discarded suspend state for "+ref.Name)
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }
 
@@ -271,12 +271,12 @@ func (a *App) beginSuspendTransition(key, displayName, state string) (func(), er
 	}
 	a.vm.setTransition(key, state)
 	a.mu.Unlock()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return func() {
 		a.mu.Lock()
 		delete(a.vm.transitions, key)
 		a.mu.Unlock()
 		a.wakePoll()
-		a.emitStateChanged()
+		a.emitStateChangedScope("vm")
 	}, nil
 }

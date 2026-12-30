@@ -391,6 +391,6 @@ func (a *App) changeVMSharedFolder(vmName, vmDir, folderID, action, hostPath str
 	}
 	srv.RegisterVM(validated)
 	a.emitVMLog(vmName, fmt.Sprintf("Shared folder id=%s mode=%s count=%d", id, logMode, len(cfg.SharedFolders)))
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return settings, nil
 }

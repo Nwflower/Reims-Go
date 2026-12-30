@@ -72,7 +72,7 @@ func (a *App) ChangeVMExtraDevice(name, action, value string) ([]reims.ExtraDevi
 	devices, err := c.ChangeExtraDevice(ctx, vm, action, value)
 	if err == nil {
 		a.wakePoll()
-		a.emitStateChanged()
+		a.emitStateChangedScope("vm")
 	}
 	return devices, err
 }
@@ -106,7 +106,7 @@ func (a *App) SetVMUSB(name, id string, selected bool) (reims.USBStatus, error) 
 	defer release()
 	status, err := c.SetUSB(ctx, name, id, selected)
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return status, err
 }
 

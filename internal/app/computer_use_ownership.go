@@ -49,7 +49,8 @@ func (a *App) resolveComputerUseVM(ctx context.Context, mgr *plugin.Manager, plu
 	if err != nil {
 		return driver.VMInfo{}, consoleRoute{}, err
 	}
-	current, ok := a.polledVMForDriver(vm.DriverID, vm.Name)
+	scan := readSnapshot(a, ctx)
+	current, ok := scan.Lookup(vm.DriverID, vm.Name)
 	if !ok || current.State != "running" {
 		// A powered-off guest holds nothing, so the record is dropped rather
 		// than retried: a later release could lift a key the user is pressing.
@@ -63,7 +64,7 @@ func (a *App) resolveComputerUseVM(ctx context.Context, mgr *plugin.Manager, plu
 	livePID := uint32(0)
 	if current.PID != nil && *current.PID > 0 {
 		livePID = uint32(*current.PID)
-		a.bindAgentSessionPID(vm.Ref().Key(), livePID)
+		a.bindAgentSessionPID(vm.Ref().Key(), livePID, scan.Observation)
 	}
 	if vm.Phase == "" {
 		if pr, ok := a.driverFor(vm).(driver.PhaseReporter); ok {
@@ -88,7 +89,7 @@ func (a *App) resolveComputerUseVM(ctx context.Context, mgr *plugin.Manager, plu
 	if isWrite {
 		a.ensureAgentSessionForWrite(mgr, pluginID, vm)
 		if livePID > 0 {
-			a.bindAgentSessionPID(vm.Ref().Key(), livePID)
+			a.bindAgentSessionPID(vm.Ref().Key(), livePID, scan.Observation)
 		}
 		if err := a.checkUserTakeover(vm.Ref().Key(), vm.Name); err != nil {
 			return driver.VMInfo{}, consoleRoute{}, err
@@ -240,7 +241,7 @@ func readComputerUseOwnership(vm driver.VMInfo) (computerUseOwnership, bool) {
 }
 
 func (a *App) restoreComputerUseOwnedVMs(ctx context.Context) error {
-	vms, err := a.listVMsInternal(ctx)
+	vms, err := recheckVMs(a, ctx)
 	if err != nil {
 		return err
 	}

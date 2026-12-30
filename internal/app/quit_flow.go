@@ -35,56 +35,42 @@ func (a *App) beginVMStart() (func(), error) {
 }
 
 func (a *App) beginVMStartGuarded(guard *controlResumeGuard) (func(), error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if guard != nil {
-		if err := a.verifyControlResumeGuardLocked(guard); err != nil {
-			return nil, err
-		}
-	}
-	return a.beginVMStartLocked()
+	_, release, err := admitMutation(a, guard, false)
+	return release, err
 }
 
 func (a *App) beginVMCreate() (context.Context, func(), error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	release, err := a.beginVMStartLocked()
-	if err != nil {
-		return nil, nil, err
-	}
-	// Register before unlocking so quit can cancel even a create still in validation.
-	if a.vm.createCtx == nil {
-		a.vm.createCtx, a.vm.cancelCreates = context.WithCancel(a.baseCtx())
-	}
-	return a.vm.createCtx, release, nil
+	return admitMutation(a, nil, true)
 }
 
-func (a *App) beginVMStartLocked() (func(), error) {
-	if a.shell.quitMode != "" || a.shell.allowQuit {
-		return nil, errors.New(i18n.T(a.cfg.Locale, "quitInProgress"))
-	}
-	if err := a.requireWritableDataRootLocked(); err != nil {
-		return nil, err
-	}
-	release, err := config.LockForUse(a.cfg.Locale)
-	if err != nil {
-		return nil, err
-	}
-	if admit := a.shell.core.AcquireVMMutation; admit != nil {
-		leave, err := admit(a.cfg.DataRoot, "desktop")
-		if err != nil {
-			release()
-			return nil, err
+// Count the reservation before doing I/O so quit and migration see it.
+// Revalidate and publish the create context in one critical section.
+func admitMutation(a *App, guard *controlResumeGuard, create bool) (context.Context, func(), error) {
+	check := func() error {
+		if err := a.verifyControlResumeGuardLocked(guard); err != nil {
+			return err
 		}
-		unlock := release
-		release = func() { leave(); unlock() }
+		if a.shell.quitMode != "" || a.shell.allowQuit || a.shell.shuttingDown {
+			return errors.New(i18n.T(a.cfg.Locale, "quitInProgress"))
+		}
+		return a.requireWritableDataRootLocked()
 	}
+	a.mu.Lock()
+	if err := check(); err != nil {
+		a.mu.Unlock()
+		return nil, nil, err
+	}
+	root, gen, loc, admit := a.cfg.DataRoot, a.shell.dataRootGen, a.cfg.Locale, a.shell.core.AcquireVMMutation
 	if a.vm.mutations == 0 {
 		a.vm.drained = make(chan struct{})
 	}
 	a.vm.mutations++
-	return func() {
-		release()
+	a.mu.Unlock()
+	unlock, err := vmsvc.AcquireMutation(root, loc, admit)
+	release := func() {
+		if unlock != nil {
+			unlock()
+		}
 		a.mu.Lock()
 		a.vm.mutations--
 		if a.vm.mutations == 0 {
@@ -92,7 +78,26 @@ func (a *App) beginVMStartLocked() (func(), error) {
 			a.vm.drained = nil
 		}
 		a.mu.Unlock()
-	}, nil
+	}
+	a.mu.Lock()
+	if err == nil {
+		if root != a.cfg.DataRoot || gen != a.shell.dataRootGen {
+			err = config.ErrVMAdmissionFrozen
+		} else {
+			err = check()
+		}
+	}
+	if err != nil {
+		a.mu.Unlock()
+		release()
+		return nil, nil, err
+	}
+	if create && a.vm.createCtx == nil {
+		a.vm.createCtx, a.vm.cancelCreates = context.WithCancel(a.baseCtx())
+	}
+	ctx := a.vm.createCtx
+	a.mu.Unlock()
+	return ctx, release, nil
 }
 
 // QuitApp exits the desktop app and leaves its guests running.

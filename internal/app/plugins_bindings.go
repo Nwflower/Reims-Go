@@ -125,7 +125,7 @@ func (a *App) InstallPluginArchive(archivePath string) (*plugin.PluginInfo, erro
 	}
 	info, err := mgr.InstallLocalArchive(context.Background(), archivePath, plugin.PackageInstallOptions{})
 	if err == nil {
-		a.emitStateChanged()
+		a.emitStateChangedScope("plugins")
 	}
 	return info, err
 }
@@ -137,7 +137,7 @@ func (a *App) LinkPluginDev(dir string) (*plugin.PluginInfo, error) {
 	}
 	info, err := mgr.LinkDev(context.Background(), dir)
 	if err == nil {
-		a.emitStateChanged()
+		a.emitStateChangedScope("plugins")
 	}
 	return info, err
 }
@@ -271,7 +271,7 @@ func (a *App) SetActiveTheme(themeID, schemeID string) error {
 	}
 	err := mgr.SetActiveTheme(themeID, schemeID)
 	if err == nil {
-		a.emitStateChanged()
+		a.emitStateChangedScope("plugins")
 	}
 	return err
 }
@@ -281,7 +281,11 @@ func (a *App) SaveCustomThemeScheme(scheme plugin.CustomThemeScheme) error {
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
-	return mgr.SaveCustomThemeScheme(scheme)
+	err := mgr.SaveCustomThemeScheme(scheme)
+	if err == nil {
+		a.emitStateChangedScope("plugins")
+	}
+	return err
 }
 
 func (a *App) DeleteCustomThemeScheme(schemeID string) error {
@@ -289,7 +293,11 @@ func (a *App) DeleteCustomThemeScheme(schemeID string) error {
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
-	return mgr.DeleteCustomThemeScheme(schemeID)
+	err := mgr.DeleteCustomThemeScheme(schemeID)
+	if err == nil {
+		a.emitStateChangedScope("plugins")
+	}
+	return err
 }
 
 // InspectPluginArchive runs the unified static security scanner on a local .zip
@@ -468,7 +476,7 @@ func (a *App) installMarketPlugin(pluginID, ver string, includeAlpha bool) (*plu
 		},
 	})
 	if err == nil {
-		a.emitStateChanged()
+		a.emitStateChangedScope("plugins")
 	}
 	return info, err
 }

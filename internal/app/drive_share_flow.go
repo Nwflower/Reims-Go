@@ -212,6 +212,6 @@ func (a *App) SetVMDriveShareSettings(name string, enabled bool, drives []string
 		return DriveShareSettings{}, err
 	}
 	a.emitVMLog(name, fmt.Sprintf("Read-only Windows drive sharing enabled=%v drives=%v", enabled, normalized))
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return makeDriveShareSettings(cfg, available), nil
 }

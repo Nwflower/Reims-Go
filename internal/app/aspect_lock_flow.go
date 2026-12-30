@@ -8,6 +8,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -18,6 +19,8 @@ type nativeAspectLock struct {
 }
 
 type cachedAspectLockResolution struct {
+	stamp      vmsvc.FileStamp
+	enabled    bool
 	pid        int
 	ratioW     int
 	ratioH     int
@@ -242,38 +245,35 @@ func (a *App) aspectLockTarget(vm driver.VMListItem) (host.AspectLockTarget, boo
 	suppressed := a.aspectLockSuppressedLocked(key, pid)
 	cached, hasCached := a.display.aspectLockResolutions[key]
 	a.mu.Unlock()
-	if suppressed || !vmstart.ReadVMDisplay(vm.Dir).LockAspectRatio {
+	if suppressed {
 		return host.AspectLockTarget{}, false
 	}
-	if hasCached && cached.pid == pid && cached.errMessage == "" {
-		if !cached.ok {
-			return host.AspectLockTarget{}, false
+	stamp, enabled := vmsvc.AspectSetting(vm.Dir, pid, cached.stamp, cached.enabled)
+	if !hasCached || cached.pid != pid || cached.stamp != stamp || cached.enabled != enabled || cached.errMessage != "" {
+		next := cachedAspectLockResolution{pid: pid, stamp: stamp, enabled: enabled}
+		if enabled {
+			resolution, err := a.macOSAspectLockResolution(vm.Name)
+			if err != nil {
+				next.errMessage = err.Error()
+				if cached.pid != pid || cached.errMessage != next.errMessage {
+					log.Printf("[app] read %s display settings for aspect lock: %v", vm.Name, err)
+				}
+			} else {
+				next.ratioW, next.ratioH, next.ok = host.ParseResolution(resolution)
+			}
 		}
-		return host.AspectLockTarget{PID: uint32(pid), RatioW: cached.ratioW, RatioH: cached.ratioH}, true
-	}
-	resolution, err := a.macOSAspectLockResolution(vm.Name)
-	if err != nil {
-		msg := err.Error()
 		a.mu.Lock()
-		prev := a.display.aspectLockResolutions[key]
 		if a.display.aspectLockResolutions == nil {
 			a.display.aspectLockResolutions = make(map[string]cachedAspectLockResolution)
 		}
-		a.display.aspectLockResolutions[key] = cachedAspectLockResolution{pid: pid, errMessage: msg}
+		a.display.aspectLockResolutions[key] = next
 		a.mu.Unlock()
-		if prev.pid != pid || prev.errMessage != msg {
-			log.Printf("[app] read %s display settings for aspect lock: %v", vm.Name, err)
-		}
+		cached = next
+	}
+	if !cached.ok {
 		return host.AspectLockTarget{}, false
 	}
-	w, h, ok := host.ParseResolution(resolution)
-	a.mu.Lock()
-	if a.display.aspectLockResolutions == nil {
-		a.display.aspectLockResolutions = make(map[string]cachedAspectLockResolution)
-	}
-	a.display.aspectLockResolutions[key] = cachedAspectLockResolution{pid: pid, ratioW: w, ratioH: h, ok: ok}
-	a.mu.Unlock()
-	return host.AspectLockTarget{PID: uint32(pid), RatioW: w, RatioH: h}, ok
+	return host.AspectLockTarget{PID: uint32(pid), RatioW: cached.ratioW, RatioH: cached.ratioH}, true
 }
 
 func (a *App) aspectLockSuppressedLocked(key string, pid int) bool {

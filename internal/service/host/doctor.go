@@ -5,6 +5,7 @@ package host
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/dataroot"
@@ -18,6 +19,7 @@ import (
 type DoctorSnapshot struct {
 	Host          host.Report     `json:"host"`
 	Config        *config.Config  `json:"config,omitempty"`
+	Runtimes      []rt.Installed  `json:"-"`
 	ActiveRuntime *rt.Installed   `json:"runtime,omitempty"`
 	DataRoot      dataroot.Status `json:"data_root"`
 }
@@ -53,11 +55,15 @@ func InspectDoctorStartup(cfg *config.Config, root dataroot.Status) DoctorSnapsh
 
 func withActiveRuntime(rep host.Report, cfg *config.Config, root dataroot.Status) DoctorSnapshot {
 	var active *rt.Installed
+	var list []rt.Installed
 	// Keep the selected runtime visible for read-only and migrated folders.
 	// Portable-runtime hosts depend on its readiness for their default driver.
 	var err error
 	if cfg != nil {
-		active, err = rt.ResolveActive(cfg)
+		list, err = rt.List(cfg)
+		if err == nil {
+			active, err = activeFromInventory(cfg, list)
+		}
 	}
 	if rep.Capabilities.PortableRuntime || rep.Capabilities.WindowsRuntime {
 		switch {
@@ -73,8 +79,57 @@ func withActiveRuntime(rep host.Report, cfg *config.Config, root dataroot.Status
 		Host:          rep,
 		Config:        cfg,
 		ActiveRuntime: active,
+		Runtimes:      list,
 		DataRoot:      root,
 	}
+}
+
+// Resolve ordinary physical installations from the same inventory the UI
+// displays. Only runtime owns verification of bundled and stock wire-2 trees.
+func activeFromInventory(cfg *config.Config, list []rt.Installed) (*rt.Installed, error) {
+	state, _ := rt.LoadMultiKindState(cfg)
+	selected := state.ActiveForKind(rt.DefaultKind)
+	if selected == "" {
+		selected = cfg.ActiveRuntime
+	}
+	id := strings.TrimPrefix(selected, rt.DefaultKind+"/")
+	if strings.HasSuffix(id, "-wire2") || id == "2df30ff" {
+		return rt.ResolveActive(cfg)
+	}
+	var match, only *rt.Installed
+	count := 0
+	for i := range list {
+		r := &list[i]
+		kind := r.Kind
+		if kind == "" {
+			kind = r.Manifest.EffectiveKind()
+		}
+		if !strings.EqualFold(kind, rt.DefaultKind) {
+			continue
+		}
+		if selected == r.Kind+"/"+r.Commit {
+			match = r
+			break
+		}
+		if selected == r.Commit && (match == nil || r.Kind == rt.DefaultKind) {
+			match = r
+		}
+		if r.BundledWith == "" {
+			count++
+			only = r
+		}
+	}
+	if match == nil && count == 1 {
+		match = only
+	}
+	if match == nil {
+		return nil, rt.ErrNoActiveRuntime
+	}
+	if match.BundledWith != "" {
+		return rt.ResolveActive(cfg)
+	}
+	result := *match
+	return &result, nil
 }
 
 // EvaluateOptimizations merges core host optimizations with any driver-provided

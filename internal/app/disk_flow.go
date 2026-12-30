@@ -29,7 +29,7 @@ func (a *App) ResizeVMDisk(driverID, name, newSize string) (driver.DiskResizeRes
 	finishTask(nil)
 	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Expanded disk for %s: %.0f GB -> %.0f GB", name, float64(res.OldVirtualBytes)/float64(1<<30), float64(res.NewVirtualBytes)/float64(1<<30)))
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return res, nil
 }
 
@@ -74,6 +74,6 @@ func (a *App) runCompactVMDisk(driverID, name string, optimize bool) (driver.Dis
 	finishTask(nil)
 	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Rewrote disk for %s: %.2f GB -> %.2f GB (reclaimed %.2f GB, extended L2: %t)", name, float64(res.BeforeBytes)/float64(1<<30), float64(res.AfterBytes)/float64(1<<30), float64(res.ReclaimedBytes)/float64(1<<30), res.ExtendedL2Enabled))
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return res, nil
 }

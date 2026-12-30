@@ -209,7 +209,7 @@ func (a *App) ToggleVMFullscreen(driverID, name string) (bool, error) {
 		return false, i18n.NewCodedError(loc, "E_FULLSCREEN_FAILED", "err.fullscreen_failed", vars, toggleErr)
 	}
 	a.emitVMLogForDriver(vm.DriverID, name, fmt.Sprintf("VM window full screen: %t", fullscreen))
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return fullscreen, nil
 }
 

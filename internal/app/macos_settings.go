@@ -42,7 +42,7 @@ func (a *App) validateCreate(ctx context.Context, opts reims.CreateOpts) []reims
 	// reims-ctl refuses a name already registered; say so before the create runs.
 	var registered []reims.VMListItem
 	nameTaken := false
-	if vms, err := a.listVMsInternal(ctx); err == nil {
+	if vms, err := recheckVMs(a, ctx); err == nil {
 		for _, vm := range vms {
 			registered = append(registered, reims.VMListItem{Name: vm.Name, Dir: vm.Dir})
 			if !nameTaken && strings.EqualFold(vm.Name, strings.TrimSpace(opts.Name)) {
@@ -180,7 +180,7 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 	a.wakePoll()
 	a.recordVMSettingsApplied(key, opts.Name, pendingCount)
 	a.emitVMLog(opts.Name, "Updated VM settings for "+opts.Name)
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }
 
@@ -473,7 +473,7 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 		return VMNetworkSettings{}, err
 	}
 	a.recordVMNetworkChanged(vmKey(name), name, mode, selected.Name)
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	settings, err := a.GetVMNetworkSettings(name)
 	if err != nil {
 		a.emitVMLog(name, networkmsg.Text(a.locale(), "log.refresh_failed"))

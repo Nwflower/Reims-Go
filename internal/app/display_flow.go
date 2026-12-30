@@ -100,7 +100,7 @@ func (a *App) SetVMDisplay(driverID, name, targetDisplay string) (VMDisplayStatu
 	if err != nil {
 		return VMDisplayStatus{}, err
 	}
-	defer a.emitStateChanged()
+	defer a.emitStateChangedScope("vm")
 	if !status.Running || len(status.Displays) == 0 {
 		return status, nil
 	}
@@ -207,7 +207,7 @@ func (a *App) liveDisplayVMPID(ctx context.Context, ref driver.VMRef) (int, erro
 	router := a.driverRouter
 	a.mu.Unlock()
 	if router == nil {
-		vms, err := a.listVMsInternal(ctx)
+		vms, err := recheckVMs(a, ctx)
 		return runningDisplayPID(vms, ref), err
 	}
 	d, err := router.DriverByID(ref.DriverID)

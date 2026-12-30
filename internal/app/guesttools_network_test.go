@@ -146,3 +146,39 @@ func TestBridgeResumeMACLocalOnly(t *testing.T) {
 		t.Fatalf("failed bridge resume changed configuration or snapshot: %v", err)
 	}
 }
+
+func TestSavedConfigFailurePreservesLiveManagementRelay(t *testing.T) {
+	root := t.TempDir()
+	installDummyRuntime(t, root)
+	vm := folderTestVM(t, root)
+	srv := guesttools.NewTransportServer(nil)
+	defer srv.Close(context.Background())
+	a := &App{cfg: &config.Config{DataRoot: root, ActiveRuntime: "test-rt"}, guestTools: srv}
+	cfg, err := a.loadAndRegisterGuestTools(srv, 19847, vm.Directory, vm.Name, 0, "bridge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := srv.RegistrationGen(vm.Name)
+	// Force a real atomic save failure after ReadVMConfigStrict has succeeded.
+	a.shell.core.AcquireVMMutation = func(string, string) (func(), error) {
+		path := filepath.Join(vm.Directory, guesttools.ConfigFileName)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return func() {}, nil
+	}
+	a.registerSavedGuestToolsConfig(captureGuestRoot(a), srv, 19848, vm.Name, vm.Directory, 0, "bridge")
+	if !strings.Contains(strings.Join(a.obs.recentLogs, " "), "could not save Guest Tools config") || gen == 0 || srv.RegistrationGen(vm.Name) != gen {
+		t.Fatalf("expected failed save with registration intact: %v", a.obs.recentLogs)
+	}
+	for _, sock := range []string{cfg.ManagementOutSock, cfg.ManagementInSock} {
+		c, err := net.DialTimeout("unix", sock, time.Second)
+		if err != nil {
+			t.Fatalf("existing management relay lost: %v", err)
+		}
+		c.Close()
+	}
+}

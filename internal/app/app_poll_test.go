@@ -155,7 +155,7 @@ func TestCompletedOverlaysUseCurrentPollIndex(t *testing.T) {
 	change := a.recordVMList(rows)
 	// A wake can invalidate the cache between recording and overlay cleanup.
 	a.wakePoll()
-	a.syncAgentSessionsOnPoll(change.live, time.Now())
+	a.syncAgentSessionsOnPoll(change.live, time.Now(), a.vm.observed)
 	if len(a.sessions.completedOverlays) != len(keep) {
 		t.Fatalf("retained %d overlays, want %d", len(a.sessions.completedOverlays), len(keep))
 	}
@@ -186,14 +186,14 @@ func TestStalePollDoesNotDismissNewerCompletedOverlay(t *testing.T) {
 			completedAt: pollSampledAt.Add(10 * time.Millisecond),
 		},
 	}
-	a.syncAgentSessionsOnPoll(change.live, pollSampledAt)
+	a.syncAgentSessionsOnPoll(change.live, pollSampledAt, a.vm.observed)
 	if !a.isCompletedOverlay(key) {
 		t.Fatal("stale poll dismissed a completed overlay created after the poll sample")
 	}
 
 	// A newer poll that observes the VM stopped clears the overlay as expected.
 	stopped := a.recordVMList([]driver.VMListItem{{DriverID: drvID, Name: vmName, State: "stopped"}})
-	a.syncAgentSessionsOnPoll(stopped.live, pollSampledAt.Add(time.Second))
+	a.syncAgentSessionsOnPoll(stopped.live, pollSampledAt.Add(time.Second), a.vm.observed)
 	if a.isCompletedOverlay(key) {
 		t.Fatal("newer poll did not clear completed overlay for stopped VM")
 	}

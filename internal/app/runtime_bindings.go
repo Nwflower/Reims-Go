@@ -45,7 +45,7 @@ func (a *App) SetRuntimeChannel(channel string) error {
 	if err != nil {
 		return err
 	}
-	return a.setPreference(func(cfg *config.Config) { cfg.RuntimeChannel = normalized })
+	return runtimeChanged(a, a.setPreference(func(cfg *config.Config) { cfg.RuntimeChannel = normalized }))
 }
 
 // InstallRuntimeOnline downloads, verifies and installs a published runtime
@@ -86,7 +86,7 @@ func (a *App) InstallRuntimeOnline(commit string) (string, error) {
 			a.emitLog("runtime", "Runtime install error: "+err.Error())
 			a.tasks.mgr.finish(id, "", err)
 		}
-		a.emitStateChanged()
+		a.emitStateChangedScope("runtime")
 	}()
 	return id, nil
 }

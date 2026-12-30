@@ -210,7 +210,7 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 		TitleKey: "vmActivityStartRequested",
 		Params:   map[string]string{"name": ref.Name},
 	})
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	startAt := time.Now()
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		rep := host.Inspect(a.currentDataRoot())
@@ -240,7 +240,7 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 			Actions:   []string{"export_diagnostics"},
 		})
 		a.emitVMLogForDriver(ref.DriverID, ref.Name, "Start error: "+err.Error())
-		a.emitStateChanged()
+		a.emitStateChangedScope("vm")
 		return err
 	}
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
@@ -256,7 +256,7 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 	if a.hasActiveAgentSession(key) {
 		go a.refreshActiveAgentSessionAfterStart(key)
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }
 
@@ -297,13 +297,13 @@ func (a *App) stopVMWithService(ctx context.Context, svc *vmlifecycle.Service, d
 			}
 			a.mu.Unlock()
 		}()
-		a.emitStateChanged()
+		a.emitStateChangedScope("vm")
 		w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
 		if err := svc.Stop(operationCtx, ref, force, w, w); err != nil {
 			a.mu.Lock()
 			delete(a.vm.transitions, key)
 			a.mu.Unlock()
-			a.emitStateChanged()
+			a.emitStateChangedScope("vm")
 			return err
 		}
 		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
@@ -316,7 +316,7 @@ func (a *App) stopVMWithService(ctx context.Context, svc *vmlifecycle.Service, d
 		delete(a.vm.pendingChanges, key)
 		a.mu.Unlock()
 		a.wakePoll()
-		a.emitStateChanged()
+		a.emitStateChangedScope("vm")
 		return nil
 	})
 }
@@ -336,7 +336,7 @@ func (a *App) EjectInstaller(driverID, name string) error {
 	})
 	if err == nil {
 		a.wakePoll()
-		a.emitStateChanged()
+		a.emitStateChangedScope("vm")
 	}
 	return err
 }
@@ -407,7 +407,7 @@ func (a *App) deleteVMContext(ctx context.Context, driverID, name string, keepFi
 			removed, delErr := a.deleteVMWithGuestTools(ref.Name, func() error {
 				return svc.DeleteResolved(opCtx, d, vm, keepFiles, w, w)
 			}, func() (bool, error) {
-				vms, lerr := a.listVMsInternal(opCtx)
+				vms, lerr := recheckVMs(a, opCtx)
 				if lerr != nil {
 					return false, lerr
 				}
@@ -448,7 +448,7 @@ func (a *App) deleteVMContext(ctx context.Context, driverID, name string, keepFi
 			gt.UnregisterVM(key)
 		}
 		a.wakePoll()
-		a.emitStateChanged()
+		a.emitStateChangedScope("vm")
 		return deleteErr
 	})
 	if removedVM {

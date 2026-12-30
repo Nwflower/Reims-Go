@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -284,7 +285,7 @@ type guestRegistration struct {
 func (root guestRoot) snapshot(a *App, expected *guesttools.Server) (guestRegistration, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.shell.dataRootGen != root.gen || a.cfg == nil || a.cfg.DataRoot != root.path || a.guestTools != expected {
+	if a.shell.shuttingDown || a.shell.dataRootGen != root.gen || a.cfg == nil || a.cfg.DataRoot != root.path || a.guestTools != expected {
 		return guestRegistration{}, false
 	}
 	return guestRegistration{root, a.guestTools}, true
@@ -296,12 +297,20 @@ func (r guestRegistration) register(a *App, vmDir string, cfg guesttools.VMConfi
 		return false
 	}
 	validated, _ := r.validatedShareConfig(a, cfg)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.shell.dataRootGen != r.gen || a.guestTools != r.srv {
+	// Both callers hold the per-VM lock and an admitted root lease. The
+	// transport reserves its own generation before probing shared roots.
+	if _, ok := r.snapshot(a, r.srv); !ok {
 		return false
 	}
 	r.srv.RegisterVM(validated)
+	gen := r.srv.RegistrationGen(cfg.VMName)
+	if gen == 0 {
+		return false
+	}
+	if _, ok := r.snapshot(a, r.srv); !ok {
+		r.srv.UnregisterVMIfGen(cfg.VMName, gen)
+		return false
+	}
 	return true
 }
 
@@ -374,16 +383,10 @@ func (a *App) registerSavedGuestToolsConfig(root guestRoot, srv *guesttools.Serv
 	}
 	defer end()
 	cfg.VMName = name
-	hasMgmt := (cfg.ManagementOutSock != "" && cfg.ManagementInSock != "") || (cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0)
-	if len(networkMode) > 0 && networkMode[0] == "bridge" && hasMgmt && a.npcapPluginEnabled() {
-		cfg.VMDir = vmDir
-		cfg.QEMUPath = a.activeQemuPath()
-		if _, err := reg.srv.EnsureManagementNetwork(cfg); err != nil {
-			a.emitVMLog(name, networkmsg.Text(a.locale(), "log.management_restore_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
-			return
-		}
-	} else if len(networkMode) > 0 {
-		reg.srv.StopManagementNetwork(name)
+	// Persist first. EnsureManagementNetwork may reuse a live relay and
+	// exposes no ownership flag, so a failed save must never touch it.
+	if _, valid := reg.snapshot(a, srv); !valid {
+		return
 	}
 	sharedDir := reg.sharedDir(name)
 	sharedDirChanged := sharedDir != "" && cfg.SharedDir != sharedDir
@@ -397,7 +400,30 @@ func (a *App) registerSavedGuestToolsConfig(root guestRoot, srv *guesttools.Serv
 			return
 		}
 	}
-	reg.register(a, vmDir, cfg)
+	registered := false
+	hasMgmt := (cfg.ManagementOutSock != "" && cfg.ManagementInSock != "") || (cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0)
+	if len(networkMode) > 0 && networkMode[0] == "bridge" && hasMgmt && a.npcapPluginEnabled() {
+		cfg.VMDir = vmDir
+		cfg.QEMUPath = a.activeQemuPath()
+		if _, valid := reg.snapshot(a, srv); !valid {
+			return
+		}
+		if _, err := reg.srv.EnsureManagementNetwork(cfg); err != nil {
+			a.emitVMLog(name, networkmsg.Text(a.locale(), "log.management_restore_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
+			return
+		}
+		defer func() {
+			if !registered {
+				reg.srv.StopManagementNetwork(driver.NewVMRef(cfg.DriverID, name).Key())
+			}
+		}()
+		if _, valid := reg.snapshot(a, srv); !valid {
+			return
+		}
+	} else if len(networkMode) > 0 {
+		reg.srv.StopManagementNetwork(name)
+	}
+	registered = reg.register(a, vmDir, cfg)
 }
 
 func (a *App) populateGuestToolsDetail(root guestRoot, d *reims.VMDetail, epoch uint64) {
@@ -512,7 +538,7 @@ func (a *App) AttachGuestTools(name string) error {
 	} else {
 		a.emitVMLog(name, fmt.Sprintf("Guest Tools disk (REIMSTOOLS) attached on 127.0.0.1:%d; shared folder: %s", port, sharedDir))
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }
 
@@ -553,7 +579,7 @@ func (a *App) DetachGuestTools(name string) error {
 			a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) ejected; clipboard & shared folder bridge remains active")
 		}
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }
 

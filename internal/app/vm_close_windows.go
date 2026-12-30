@@ -51,7 +51,7 @@ func (a *App) confirmVMWindowClose(name string) {
 	if choice == host.VMCloseCancel {
 		return
 	}
-	vms, err := a.listVMsInternal(ctx)
+	vms, err := recheckVMs(a, ctx)
 	if err != nil {
 		a.emitVMLogForDriver(ref.DriverID, ref.Name, err.Error())
 		return

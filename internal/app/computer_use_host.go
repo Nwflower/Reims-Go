@@ -296,7 +296,7 @@ func (a *App) handleComputerUseVMFinishInstall(ctx context.Context, raw json.Raw
 	if a.hasActiveAgentSession(vm.Ref().Key()) {
 		go a.refreshActiveAgentSessionAfterStart(vm.Ref().Key())
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return result, nil
 }
 
@@ -398,7 +398,7 @@ func (a *App) handleComputerUseVMClone(ctx context.Context, raw json.RawMessage,
 	}
 	a.hostAPI.computerUseCloneMu.Lock()
 	defer a.hostAPI.computerUseCloneMu.Unlock()
-	if existing, listErr := a.listVMsInternal(ctx); listErr != nil {
+	if existing, listErr := recheckVMs(a, ctx); listErr != nil {
 		return nil, listErr
 	} else if slices.ContainsFunc(existing, func(item driver.VMListItem) bool {
 		return strings.EqualFold(item.Name, cloneName) && driver.CanonicalDriverID(item.DriverID) == driver.CanonicalDriverID(vm.DriverID)

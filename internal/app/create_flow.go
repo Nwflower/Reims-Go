@@ -228,14 +228,14 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 			finishTask(err)
 			a.emitVMLog(opts.Name, networkmsg.Text(a.locale(), "log.create_bridge_failed")+" "+networkmsg.Localize(networkErr, a.locale()).Error())
 			a.wakePoll()
-			a.emitStateChanged()
+			a.emitStateChangedScope("vm")
 			return err
 		}
 	}
 	finishTask(nil)
 	a.emitVMLog(opts.Name, "VM "+opts.Name+" ready.")
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	if startAfterCreate && ctx.Err() == nil {
 		return a.StartVM(driver.BuiltinReimsMacOSDriverID, opts.Name)
 	}
@@ -385,7 +385,7 @@ func (a *App) prepareVMProvisionForDirLocked(vmName, vmDir string, req Provision
 		return err
 	}
 	a.emitVMLog(vmName, "Prepared offline macOS provisioning disk (REIMSPROV) for "+vmName+".")
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }
 

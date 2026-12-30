@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/control/vmtrace"
 	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/qmp"
 	"github.com/Nwflower/reims-go/internal/syncutil"
@@ -477,7 +478,9 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 	}
 	defer release()
 	if !nested {
+		wait := vmtrace.StartSpan(ctx, vmtrace.ConsoleFileLockWait)
 		unlockFile, err := filelock.Acquire(ctx, filepath.Join(vmDir, vmLifecycleLockFile), 25*time.Millisecond)
+		wait.End()
 		if err != nil {
 			return err
 		}
@@ -507,7 +510,9 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 			// Redial once for a failed read-only operation or an unsent input.
 		}
 	}
+	dialSpan := vmtrace.StartSpan(ctx, vmtrace.ConsoleQMPDial)
 	conn, err := dial(ctx, vmDir)
+	dialSpan.End()
 	if err != nil {
 		return err
 	}
@@ -587,7 +592,9 @@ func runSession(ctx context.Context, conn qmpSession, cancelIO, cacheable bool, 
 			closeConn()
 		}
 	}()
+	execSpan := vmtrace.StartSpan(ctx, vmtrace.ConsoleQMPExec)
 	err = operation(tracked)
+	execSpan.End()
 	completed = true
 	return tracked, false, err
 }
@@ -644,6 +651,7 @@ func (m *Manager) acquire(ctx context.Context, vmDir string) (func(), error) {
 	if m.hasLockScope(ctx, key) {
 		return func() {}, nil
 	}
+	defer vmtrace.StartSpan(ctx, vmtrace.ConsoleLockWait).End()
 	return m.locks.Acquire(ctx, key)
 }
 

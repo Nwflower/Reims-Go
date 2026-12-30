@@ -2,11 +2,9 @@ package app
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
 	"strings"
 	"unicode/utf8"
 
@@ -14,7 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	"github.com/Nwflower/reims-go/internal/thumb"
+	"github.com/Nwflower/reims-go/internal/service/vmuse"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -45,7 +43,7 @@ func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessa
 	if mgr == nil {
 		return nil, errors.New("plugin manager is unavailable")
 	}
-	secret, err := a.computerUseSecretSetting(mgr, pluginID, vm, settingName)
+	secret, err := a.computerUseSecretSetting(ctx, mgr, pluginID, vm, settingName)
 	if err != nil {
 		if errors.Is(err, plugin.ErrSecretEmpty) {
 			return nil, a.computerUseHostError("secret_missing", "err.computer_use.secret_missing", i18n.Vars{"name": vm.Name})
@@ -82,46 +80,6 @@ func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessa
 		mgr.Broker().Audit(pluginID, "TYPE_SECRET", fmt.Sprintf("setting=%s len=%d", settingName, runeCount))
 	}
 	return pluginproto.CharactersResult{Characters: count}, nil
-}
-
-// computerUseRegion is a rectangle in source-frame pixels.
-type computerUseRegion struct {
-	X      int `json:"x"`
-	Y      int `json:"y"`
-	Width  int `json:"width"`
-	Height int `json:"height"`
-}
-
-// computerUseRegionFrame cuts region from a full-resolution frame, clipped to
-// the screen, and shrinks the cut to at most maxWidth pixels wide. It returns
-// the region that was actually used.
-func computerUseRegionFrame(full image.Image, region computerUseRegion, maxWidth int) (image.Image, computerUseRegion, error) {
-	area := image.Rect(region.X, region.Y, region.X+region.Width, region.Y+region.Height).Intersect(full.Bounds())
-	if area.Empty() {
-		return nil, computerUseRegion{}, errors.New("region does not intersect the screen")
-	}
-	sub, ok := full.(interface {
-		SubImage(image.Rectangle) image.Image
-	})
-	if !ok {
-		return nil, computerUseRegion{}, errors.New("screen frame cannot be cropped")
-	}
-	applied := computerUseRegion{X: area.Min.X, Y: area.Min.Y, Width: area.Dx(), Height: area.Dy()}
-	return thumb.Scale(sub.SubImage(area), maxWidth), applied, nil
-}
-
-// computerUseRegionToSource maps a region given in a refW x refH image of the
-// screen onto the source frame, widening it outward so no selected pixel is
-// lost to rounding.
-func computerUseRegionToSource(region computerUseRegion, refW, refH int, source image.Point) computerUseRegion {
-	if refW <= 0 || refH <= 0 {
-		return region
-	}
-	x0 := region.X * source.X / refW
-	y0 := region.Y * source.Y / refH
-	x1 := ((region.X+region.Width)*source.X + refW - 1) / refW
-	y1 := ((region.Y+region.Height)*source.Y + refH - 1) / refH
-	return computerUseRegion{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0}
 }
 
 // computerUseScreenshotWidth returns the width the returned image is scaled
@@ -176,95 +134,7 @@ func (a *App) handleComputerUseScreenshot(ctx context.Context, raw json.RawMessa
 		return nil, err
 	}
 	defer cleanup()
-	sourceSize, err := thumb.Size(path, frameFormat)
-	if err != nil {
-		return nil, err
-	}
-
-	var (
-		frame image.Image
-		blank bool
-	)
-	mimeType := "image/jpeg"
-	if outFormat == "png" {
-		mimeType = "image/png"
-	}
-	result := pluginproto.ScreenshotResult{
-		MIMEType: mimeType, SourceWidth: sourceSize.X, SourceHeight: sourceSize.Y,
-	}
-	if req.MaxEdge != nil {
-		var cropRect *image.Rectangle
-		if req.Region != nil {
-			mapped := computerUseRegionToSource(computerUseRegion{
-				X: req.Region.X, Y: req.Region.Y, Width: req.Region.Width, Height: req.Region.Height,
-			}, req.Width, req.Height, sourceSize)
-			r := image.Rect(mapped.X, mapped.Y, mapped.X+mapped.Width, mapped.Y+mapped.Height)
-			cropRect = &r
-		}
-		var actualCrop image.Rectangle
-		frame, actualCrop, blank, err = thumb.LoadRegionFrame(path, frameFormat, cropRect, *req.MaxEdge)
-		if err != nil {
-			return nil, err
-		}
-		if cropRect != nil {
-			result.Region = &pluginproto.Region{
-				X: actualCrop.Min.X, Y: actualCrop.Min.Y,
-				Width: actualCrop.Dx(), Height: actualCrop.Dy(),
-			}
-		}
-	} else if req.Region == nil {
-		// A blank frame is a normal screen state during boot, login and display
-		// switches. Return it with a flag so pollers can keep waiting through it.
-		frame, blank, err = thumb.LoadPreviewFrame(path, frameFormat, maxWidth)
-		if err != nil {
-			return nil, err
-		}
-	} else if req.MaxWidth == 0 && outFormat == "png" {
-		mapped := computerUseRegionToSource(computerUseRegion{
-			X: req.Region.X, Y: req.Region.Y, Width: req.Region.Width, Height: req.Region.Height,
-		}, req.Width, req.Height, sourceSize)
-		r := image.Rect(mapped.X, mapped.Y, mapped.X+mapped.Width, mapped.Y+mapped.Height)
-		var actualCrop image.Rectangle
-		frame, actualCrop, blank, err = thumb.LoadRegionFrame(path, frameFormat, &r, 0)
-		if err != nil {
-			return nil, err
-		}
-		result.Region = &pluginproto.Region{
-			X: actualCrop.Min.X, Y: actualCrop.Min.Y,
-			Width: actualCrop.Dx(), Height: actualCrop.Dy(),
-		}
-	} else {
-		full, err := thumb.Load(path, frameFormat)
-		if err != nil {
-			return nil, err
-		}
-		var applied computerUseRegion
-		region := computerUseRegionToSource(computerUseRegion{
-			X: req.Region.X, Y: req.Region.Y, Width: req.Region.Width, Height: req.Region.Height,
-		}, req.Width, req.Height, full.Bounds().Size())
-		result.SourceWidth, result.SourceHeight = full.Bounds().Dx(), full.Bounds().Dy()
-		frame, applied, err = computerUseRegionFrame(full, region, maxWidth)
-		if err != nil {
-			return nil, err
-		}
-		blank = thumb.Blank(full)
-		result.Region = &pluginproto.Region{X: applied.X, Y: applied.Y, Width: applied.Width, Height: applied.Height}
-	}
-	var encoded []byte
-	if outFormat == "png" {
-		encoded, err = thumb.PNG(frame)
-	} else {
-		encoded, err = thumb.JPEG(frame, 84)
-	}
-	if err != nil {
-		return nil, err
-	}
-	bounds := frame.Bounds()
-	result.Width = bounds.Dx()
-	result.Height = bounds.Dy()
-	result.Blank = blank
-	result.Data = base64.StdEncoding.EncodeToString(encoded)
-	return result, nil
+	return vmuse.Screenshot(ctx, req, path, frameFormat, outFormat, maxWidth)
 }
 
 // computerUseHeldButtons normalizes the pointer buttons of a held gesture the
@@ -414,7 +284,7 @@ func (a *App) handleComputerUseType(ctx context.Context, raw json.RawMessage, mg
 	if err := callCtx.Err(); err != nil {
 		return nil, err
 	}
-	n, err := a.injectTextIntoVMForDriver(vm.DriverID, vm.Name, vm.Directory, req.Text, false, true)
+	n, err := a.injectTextIntoVMForDriver(callCtx, vm.DriverID, vm.Name, vm.Directory, req.Text, false, true)
 	if err != nil {
 		return nil, err
 	}

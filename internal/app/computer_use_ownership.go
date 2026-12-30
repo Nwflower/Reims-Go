@@ -13,6 +13,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/service/vmuse"
 )
 
 const computerUseOwnershipFile = ".reims-go-computer-use"
@@ -37,7 +38,7 @@ func (a *App) resolveComputerUseVM(ctx context.Context, mgr *plugin.Manager, plu
 	if ref == "" {
 		return driver.VMInfo{}, consoleRoute{}, errors.New("VM reference is required")
 	}
-	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, ref)
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(ctx, mgr, pluginID, ref)
 	if err != nil {
 		if strings.Contains(err.Error(), "not_authorized") {
 			a.abortAgentSessionForVMRef(mgr, pluginID, ref, "permission_denied", false)
@@ -49,7 +50,9 @@ func (a *App) resolveComputerUseVM(ctx context.Context, mgr *plugin.Manager, plu
 	if err != nil {
 		return driver.VMInfo{}, consoleRoute{}, err
 	}
+	snapshot := vmuse.StartSpan(ctx, vmuse.HostSnapshot)
 	scan := readSnapshot(a, ctx)
+	snapshot.End()
 	current, ok := scan.Lookup(vm.DriverID, vm.Name)
 	if !ok || current.State != "running" {
 		// A powered-off guest holds nothing, so the record is dropped rather
@@ -105,11 +108,12 @@ func (a *App) resolveComputerUseVM(ctx context.Context, mgr *plugin.Manager, plu
 	return vm, route, nil
 }
 
-func (a *App) resolveAuthorizedComputerUseVMInfo(mgr *plugin.Manager, pluginID, ref string) (driver.VMInfo, error) {
-	vm, err := a.resolveComputerUseVMInfo(ref)
+func (a *App) resolveAuthorizedComputerUseVMInfo(ctx context.Context, mgr *plugin.Manager, pluginID, ref string) (driver.VMInfo, error) {
+	vm, err := a.resolveComputerUseVMInfoContext(vmuse.Background(ctx), ref)
 	if err != nil {
 		return driver.VMInfo{}, err
 	}
+	defer vmuse.StartSpan(ctx, vmuse.HostAuth).End()
 	if !a.computerUseVMAccessForVM(mgr, pluginID, vm) {
 		return driver.VMInfo{}, a.computerUseHostError("not_authorized", "err.computer_use.access_disabled", i18n.Vars{"name": vm.Name})
 	}
@@ -437,7 +441,7 @@ func (a *App) computerUseSourceVM(vm driver.VMInfo) string {
 // stored secret instead of copying it, so revoking access to the source also
 // revokes it for its clones and no secret is left behind when a clone is
 // disposed. A source that no longer exists resolves to nothing.
-func (a *App) computerUseSecretSetting(mgr *plugin.Manager, pluginID string, vm driver.VMInfo, key string) (string, error) {
+func (a *App) computerUseSecretSetting(ctx context.Context, mgr *plugin.Manager, pluginID string, vm driver.VMInfo, key string) (string, error) {
 	value, err := mgr.SecretSetting(pluginID, vm.Ref().Key(), key)
 	if err == nil {
 		return value, nil
@@ -445,7 +449,7 @@ func (a *App) computerUseSecretSetting(mgr *plugin.Manager, pluginID string, vm 
 	if !errors.Is(err, plugin.ErrSecretEmpty) {
 		return "", err
 	}
-	sourceVM, ok := a.computerUseAuthorizedSource(mgr, pluginID, vm)
+	sourceVM, ok := a.computerUseAuthorizedSource(ctx, mgr, pluginID, vm)
 	if !ok {
 		return "", err
 	}
@@ -454,7 +458,7 @@ func (a *App) computerUseSecretSetting(mgr *plugin.Manager, pluginID string, vm 
 		return "", err
 	}
 	// A system credential prompt can outlive the clone's grant or source.
-	if latest, ok := a.computerUseAuthorizedSource(mgr, pluginID, vm); !ok || latest.Ref() != sourceVM.Ref() || latest.Directory != sourceVM.Directory {
+	if latest, ok := a.computerUseAuthorizedSource(ctx, mgr, pluginID, vm); !ok || latest.Ref() != sourceVM.Ref() || latest.Directory != sourceVM.Directory {
 		return "", plugin.ErrSecretEmpty
 	}
 	return value, nil
@@ -463,7 +467,7 @@ func (a *App) computerUseSecretSetting(mgr *plugin.Manager, pluginID string, vm 
 // computerUseAuthorizedSource resolves a clone's source VM and confirms the
 // source still grants MCP access. It reports false when the clone has no
 // recorded source, the source is gone, or access to the source was revoked.
-func (a *App) computerUseAuthorizedSource(mgr *plugin.Manager, pluginID string, vm driver.VMInfo) (driver.VMInfo, bool) {
+func (a *App) computerUseAuthorizedSource(ctx context.Context, mgr *plugin.Manager, pluginID string, vm driver.VMInfo) (driver.VMInfo, bool) {
 	source := a.computerUseSourceVM(vm)
 	if source == "" {
 		return driver.VMInfo{}, false
@@ -472,7 +476,7 @@ func (a *App) computerUseAuthorizedSource(mgr *plugin.Manager, pluginID string, 
 	if !ok {
 		return driver.VMInfo{}, false
 	}
-	sourceVM, err := a.resolveVMInfo(ref.DriverID, ref.Name)
+	sourceVM, err := a.resolveVMInfoContext(vmuse.Background(ctx), ref.DriverID, ref.Name)
 	if err != nil {
 		return driver.VMInfo{}, false
 	}
@@ -485,19 +489,19 @@ func (a *App) computerUseAuthorizedSource(mgr *plugin.Manager, pluginID string, 
 // computerUseSSHUser resolves the SSH login name for a VM. A temporary clone
 // has neither its own settings nor a copied .reims-go-ssh-user file, so it
 // borrows the source's user while the source still allows MCP access.
-func (a *App) computerUseSSHUser(mgr *plugin.Manager, pluginID string, vm driver.VMInfo) string {
-	if username := a.sshUserForVM(mgr, pluginID, vm); username != "" {
+func (a *App) computerUseSSHUser(ctx context.Context, mgr *plugin.Manager, pluginID string, vm driver.VMInfo) string {
+	if username := a.sshUserForVM(ctx, mgr, pluginID, vm); username != "" {
 		return username
 	}
-	sourceVM, ok := a.computerUseAuthorizedSource(mgr, pluginID, vm)
+	sourceVM, ok := a.computerUseAuthorizedSource(ctx, mgr, pluginID, vm)
 	if !ok {
 		return ""
 	}
-	return a.sshUserForVM(mgr, pluginID, sourceVM)
+	return a.sshUserForVM(ctx, mgr, pluginID, sourceVM)
 }
 
-func (a *App) sshUserForVM(mgr *plugin.Manager, pluginID string, vm driver.VMInfo) string {
-	username := a.GetVMSSHUser(vm.DriverID, vm.Name)
+func (a *App) sshUserForVM(ctx context.Context, mgr *plugin.Manager, pluginID string, vm driver.VMInfo) string {
+	username := a.getVMSSHUser(vmuse.Background(ctx), vm.DriverID, vm.Name)
 	if mgr != nil {
 		settings := mgr.GetSettings(pluginID, vm.Ref().Key(), false)
 		if configured, ok := settings["username"].(string); ok && strings.TrimSpace(configured) != "" {
@@ -510,9 +514,18 @@ func (a *App) sshUserForVM(mgr *plugin.Manager, pluginID string, vm driver.VMInf
 // resolveComputerUseVMInfo accepts the bare VM name used by the UI and the
 // canonical driverID:name reference returned by the VM list and resource APIs.
 func (a *App) resolveComputerUseVMInfo(ref string) (driver.VMInfo, error) {
+	return a.resolveComputerUseVMInfoContext(context.Background(), ref)
+}
+
+func (a *App) resolveComputerUseVMInfoContext(ctx context.Context, ref string) (driver.VMInfo, error) {
 	ref = strings.TrimSpace(ref)
+	driverID := ""
 	if parsed, ok := driver.ParseVMRef(ref); ok {
-		return a.resolveVMInfo(parsed.DriverID, parsed.Name)
+		driverID, ref = parsed.DriverID, parsed.Name
 	}
-	return a.resolveVMInfo("", ref)
+	vm, err := a.resolveVMInfoContext(ctx, driverID, ref)
+	if t := vmuse.TraceFromContext(ctx); err == nil && t != nil {
+		t.BindVM(vm.Ref().Key())
+	}
+	return vm, err
 }

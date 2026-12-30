@@ -16,6 +16,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
+	"github.com/Nwflower/reims-go/internal/service/vmuse"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -61,6 +62,7 @@ func (a *App) resolveVMInfo(driverID, name string) (driver.VMInfo, error) {
 }
 
 func (a *App) resolveVMInfoContext(ctx context.Context, driverID, name string) (driver.VMInfo, error) {
+	defer vmuse.StartSpan(ctx, vmuse.HostResolveVM).End()
 	svc, err := a.requireLifecycleService()
 	if err != nil {
 		return driver.VMInfo{}, err

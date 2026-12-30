@@ -56,6 +56,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	dataRoot := a.cfg.DataRoot
 	safeMode := a.shell.launch.SafeMode
 	rootGen := a.shell.dataRootGen
+	traceRoot := a.hostAPI.traceRootLocked(rootGen)
 	initLifeCtx, initCancel := context.WithCancel(a.baseCtxLocked())
 	next := &pluginGeneration{lifetime: initLifeCtx, cancelPlugins: initCancel}
 	a.shell.initializing = next
@@ -91,7 +92,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		},
 		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
 			// Outgoing sidecars must never inherit a replacement manager.
-			return a.hostAPISvc().Handlers(mgr, pluginID)
+			return a.hostAPISvc().handlers(mgr, pluginID, traceRoot)
 		},
 		OnSettingsChanged: func(pluginID, vmName string) {
 			a.onPluginSettingsChanged(pluginID, vmName)

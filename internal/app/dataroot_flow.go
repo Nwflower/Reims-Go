@@ -16,6 +16,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
+	"github.com/Nwflower/reims-go/internal/service/vmuse"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
@@ -117,6 +118,7 @@ func advanceDataRootLocked(a *App, changed bool) *guesttools.Server {
 		return nil
 	}
 	a.shell.dataRootGen++
+	a.hostAPI.traceRoot = vmuse.Default.AdvanceRoot(a.shell.dataRootGen)
 	a.vm.lastVMsAt = time.Time{}
 	a.vm.live = nil
 	a.vm.details = nil

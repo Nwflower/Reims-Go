@@ -11,6 +11,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/control/vmtrace"
 )
 
 type connState struct {
@@ -263,7 +265,7 @@ func (s *Server) serveConn(serverCtx context.Context, cs *connState, session str
 				cs.mu.Unlock()
 				handlers.Done()
 			}()
-			result, err := s.handler(connCtx, req.PluginID, req.Channel, req.Message)
+			result, err := s.dispatch(connCtx, req)
 			response := Response{RequestID: req.RequestID, Message: result}
 			if err != nil {
 				response = Response{RequestID: req.RequestID, Error: err.Error()}
@@ -283,6 +285,15 @@ func (s *Server) serveConn(serverCtx context.Context, cs *connState, session str
 		cancel()
 	}
 	handlers.Wait()
+}
+
+func (s *Server) dispatch(ctx context.Context, req Request) (result json.RawMessage, err error) {
+	ctx, request := vmtrace.Begin(ctx, "control.dispatch", vmtrace.ControlDispatch)
+	completed := false
+	defer request.EndOnReturn(&completed, &err)
+	result, err = s.handler(ctx, req.PluginID, req.Channel, req.Message)
+	completed = true
+	return result, err
 }
 
 func isReadTimeout(err error) bool {

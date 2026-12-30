@@ -301,7 +301,7 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		"pluginApi": PluginAPIVersion,
 		"uiApi":     UIAPIVersion,
 		"bridgeApi": BridgeAPIVersion,
-		"features":  HostFeatures(),
+		"features":  rpcConn.RegisteredFeatures(HostFeatures()),
 		"dataDir":   s.opts.DataDir,
 	}
 	if s.opts.Sandbox != "" {

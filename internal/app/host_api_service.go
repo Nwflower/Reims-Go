@@ -5,6 +5,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/internal/service/vmuse"
 )
 
 // HostAPIService owns the state and RPC handlers for all host-side plugin
@@ -13,7 +14,8 @@ import (
 // Keeping this state off *App isolates lock domains and keeps *App focused on
 // Wails IPC bindings and desktop lifecycle coordination.
 type HostAPIService struct {
-	app *App
+	app       *App
+	traceRoot *vmuse.Root // guarded by App.mu
 
 	// Plugin panel file grants (plugin_bridge_files.go).
 	filesMu     sync.Mutex

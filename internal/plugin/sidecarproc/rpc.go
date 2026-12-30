@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 
+	"github.com/Nwflower/reims-go/internal/control/vmtrace"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -105,8 +107,30 @@ func (c *RPCConn) Handle(method string, h RPCRequestHandler) {
 	c.mu.Unlock()
 }
 
+// RegisteredFeatures filters a fresh catalog in place. Shared features
+// require every stable method in the group, including embedder methods.
+func (c *RPCConn) RegisteredFeatures(features []string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	missing := make(map[string]bool)
+	for method, spec := range pluginproto.HostMethods {
+		if spec.Status == pluginproto.StatusStable && c.handlers[method] == nil {
+			missing[pluginproto.Feature(method)] = true
+		}
+	}
+	if missing["host.console.screenshot"] {
+		missing["host.console.screenshot.region"] = true
+	}
+	if missing["host.download"] {
+		missing["host.download.timeouts"] = true
+		missing["host.download.customMirror"] = true
+	}
+	return slices.DeleteFunc(features, func(feature string) bool { return missing[feature] })
+}
+
 // Call sends a JSON-RPC 2.0 request and waits for the response or ctx cancellation.
 func (c *RPCConn) Call(ctx context.Context, method string, params any, out any) error {
+	defer vmtrace.StartSpan(ctx, vmtrace.SidecarRPC).End()
 	if c.writesSealed() {
 		return errRPCWriteClosed
 	}
@@ -357,40 +381,49 @@ func (c *RPCConn) dispatchInbound(env rpcEnvelope) {
 		}
 		return
 	}
-	res, err := h(context.Background(), env.Params)
-	if len(env.ID) == 0 {
-		return // notification
-	}
-	if err != nil {
-		// A handler that names a JSON-RPC code keeps it, so a rejected request
-		// is distinguishable from a failed one.
-		var rpcErr *RPCError
-		if errors.As(err, &rpcErr) {
+	ctx, request := vmtrace.Begin(context.Background(), env.Method, vmtrace.SidecarRPC)
+	completed := false
+	var err error
+	defer request.EndOnReturn(&completed, &err)
+	res, err := h(ctx, env.Params)
+	if len(env.ID) > 0 {
+		if err == nil {
+			err = c.sendResponse(env.ID, res, nil)
+		} else {
+			// Keep the handler's JSON-RPC code and trace the original failure.
+			var rpcErr *RPCError
+			if !errors.As(err, &rpcErr) {
+				rpcErr = &RPCError{Code: -32000, Message: err.Error()}
+			}
 			c.sendResponse(env.ID, nil, rpcErr)
-			return
 		}
-		c.sendResponse(env.ID, nil, &RPCError{Code: -32000, Message: err.Error()})
-		return
 	}
-	c.sendResponse(env.ID, res, nil)
+	completed = true
 }
 
-func (c *RPCConn) sendResponse(id json.RawMessage, result any, rpcErr *RPCError) {
+func (c *RPCConn) sendResponse(id json.RawMessage, result any, rpcErr *RPCError) error {
 	env := rpcEnvelope{
 		JSONRPC: "2.0",
 		ID:      id,
 		Error:   rpcErr,
 	}
+	var resultErr error
 	if rpcErr == nil {
 		if result == nil {
 			env.Result = json.RawMessage("null")
-		} else if b, err := json.Marshal(result); err == nil {
-			env.Result = b
+		} else {
+			// Still send the envelope on failure, but report it to the trace.
+			env.Result, resultErr = json.Marshal(result)
 		}
 	}
-	if b, err := json.Marshal(env); err == nil {
-		_ = c.enqueue(context.Background(), b)
+	b, err := json.Marshal(env)
+	if err != nil {
+		return err
 	}
+	if err := c.enqueue(context.Background(), b); err != nil {
+		return err
+	}
+	return resultErr
 }
 
 // Close closes the RPC connection and fails all pending outbound calls.

@@ -120,6 +120,10 @@ var HostMethods = map[string]MethodSpec{
 		Status: StatusStable, Permissions: []string{"qmp:write"}, Feature: "host.session", StrictParams: true,
 		Summary: "End an active remote-control session on a VM.",
 	},
+	"host/vmuse.diagnostics": {
+		Status: StatusStable, Permissions: []string{"vm:read"}, StrictParams: true,
+		Summary: "Read host VM Use capabilities, bridge activity and aggregate timings.",
+	},
 	"host/vm.list": {
 		Status: StatusStable, Permissions: []string{"vm:read"}, StrictParams: true,
 		Summary: "List the VMs this plugin may see.",

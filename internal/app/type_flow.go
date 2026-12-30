@@ -18,6 +18,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/qmp"
+	"github.com/Nwflower/reims-go/internal/service/vmuse"
 )
 
 type remoteTextItem struct {
@@ -68,7 +69,7 @@ func hasNonASCII(s string) bool {
 // at the Login Window). Two VMs with the same name under different drivers never
 // share a typing job.
 func (a *App) TypeText(driverID, name, text string) (int, error) {
-	return a.injectTextIntoVMForDriver(driverID, name, "", text, false, false)
+	return a.injectTextIntoVMForDriver(context.Background(), driverID, name, "", text, false, false)
 }
 
 func (a *App) injectTextIntoVM(name, knownDir, text string, fromRemoteIME bool) (int, error) {
@@ -76,10 +77,10 @@ func (a *App) injectTextIntoVM(name, knownDir, text string, fromRemoteIME bool) 
 }
 
 func (a *App) injectTextIntoVMWithLogging(name, knownDir, text string, fromRemoteIME, suppressLogs bool) (int, error) {
-	return a.injectTextIntoVMForDriver("", name, knownDir, text, fromRemoteIME, suppressLogs)
+	return a.injectTextIntoVMForDriver(context.Background(), "", name, knownDir, text, fromRemoteIME, suppressLogs)
 }
 
-func (a *App) injectTextIntoVMForDriver(driverID, name, knownDir, text string, fromRemoteIME, suppressLogs bool) (int, error) {
+func (a *App) injectTextIntoVMForDriver(request context.Context, driverID, name, knownDir, text string, fromRemoteIME, suppressLogs bool) (int, error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	if text == "" {
@@ -108,7 +109,7 @@ func (a *App) injectTextIntoVMForDriver(driverID, name, knownDir, text string, f
 		a.vm.typing.mu.Unlock()
 	}()
 
-	ctx := a.baseCtx()
+	ctx := vmuse.WithTrace(a.baseCtx(), vmuse.TraceFromContext(request))
 	vmDir := knownDir
 	pasteCombo := ""
 	allowGuestTools := isMacOS
@@ -125,7 +126,7 @@ func (a *App) injectTextIntoVMForDriver(driverID, name, knownDir, text string, f
 		}
 		pasteCombo = "" // the console falls back to Command+V
 	} else {
-		vm, err := a.resolveVMInfo(driverID, name)
+		vm, err := a.resolveVMInfoContext(vmuse.Background(ctx), driverID, name)
 		if err != nil {
 			return 0, err
 		}

@@ -407,3 +407,42 @@ type VMTelemetryResult struct {
 	ColdRebootCount int                  `json:"cold_reboot_count"`
 	UpdatedAt       string               `json:"updated_at,omitempty"`
 }
+
+// VMUseDiagnostics is a read-only host snapshot. Capabilities describe host
+// support only. Each operation still requires its own permissions and driver.
+// RecentSummary covers only this plugin’s requests in the current data root.
+type VMUseDiagnostics struct {
+	HostVersion            string       `json:"host_version"`
+	PluginAPIVersion       string       `json:"plugin_api_version"`
+	ProtocolVersion        int          `json:"protocol_version"`
+	Capabilities           []string     `json:"capabilities"`
+	ControlGen             uint64       `json:"control_gen"`
+	GuestToolsBridgeActive bool         `json:"guest_tools_bridge_active"`
+	TraceEnabled           bool         `json:"trace_enabled"`
+	RecentSummary          VMUseSummary `json:"recent_summary"`
+}
+
+// Timings are inclusive. Repeated stages are summed within each request
+// before computing nearest-rank percentiles. Calls counts all invocations,
+// Samples counts the requests in which the stage occurred.
+type VMUseTiming struct {
+	Samples int   `json:"samples"`
+	Calls   int   `json:"calls"`
+	P50US   int64 `json:"p50_us"`
+	P95US   int64 `json:"p95_us"`
+	P99US   int64 `json:"p99_us"`
+}
+
+// VMUseMethodSummary separates stage counts by method so a mixed workload
+// still exposes repeated metadata lookups within a single VM query.
+type VMUseMethodSummary struct {
+	VMUseTiming
+	Stages map[string]VMUseTiming `json:"stages,omitempty"`
+}
+
+type VMUseSummary struct {
+	Total    VMUseTiming                   `json:"total"`
+	Failures int                           `json:"failures"`
+	Stages   map[string]VMUseTiming        `json:"stages,omitempty"`
+	Methods  map[string]VMUseMethodSummary `json:"methods,omitempty"`
+}

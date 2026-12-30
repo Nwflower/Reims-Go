@@ -237,9 +237,8 @@ func ResolveBridgeMethod(method string) (string, BridgeMethodSpec, bool) {
 	return method, spec, ok
 }
 
-// HostFeatures lists the stable host features advertised in the Sidecar and
-// bridge handshakes, sorted. Plugins feature-detect with these instead
-// of comparing version numbers.
+// HostFeatures returns the full sorted catalog. Sidecar handshakes filter
+// this list against the reverse handlers registered on that connection.
 func HostFeatures() []string {
 	var out []string
 	for k, st := range ContributionCatalog {

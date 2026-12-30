@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/url"
@@ -51,7 +52,11 @@ func sshConfigKey(driverID, name string) string {
 
 // GetVMSSHUser returns the remembered SSH login user for a VM (empty if unset).
 func (a *App) GetVMSSHUser(driverID, name string) string {
-	d, err := a.resolveVMInfo(driverID, name)
+	return a.getVMSSHUser(context.Background(), driverID, name)
+}
+
+func (a *App) getVMSSHUser(ctx context.Context, driverID, name string) string {
+	d, err := a.resolveVMInfoContext(ctx, driverID, name)
 	if err != nil || d.Directory == "" {
 		return ""
 	}

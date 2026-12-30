@@ -10,6 +10,12 @@ Windows 上的 Intel 虚拟机可以在「配置 → 网络与连接」中启用
 
 如果目标是在 Mac 上控制 iPhone，Apple 的「iPhone 镜像」要求 Apple 芯片或 T2 芯片，并同时使用 Wi-Fi 和蓝牙。Windows 的现有虚拟无线后端只提供 Wi-Fi，上游也记录了 Intel 虚拟机可以打开镜像应用但无法连接的报告。扫描、桥接和 AirPlay 接收不能作为 iPhone 镜像通过的证据。 [Apple iPhone 镜像要求](https://support.apple.com/120421) · [reims-vgpu 已知问题](https://github.com/qmdq/reims-vgpu/blob/8ab97b7d59a5bafa46c6f98739cb3ed37c189f0a/docs/known-issues.md#apples-iphone-mirroring-doesnt-work-in-a-vm)
 
+### Windows 蓝牙兼容性复测
+
+- 本机的 Intel 无线蓝牙控制器（`8087:0037`）由 Windows 的 `BTHUSB` 驱动管理。测试运行时的 `reims-ctl usb` 能识别该控制器，状态为无法打开。系统未安装 UsbDk。
+- QEMU 已编入 `usb-reims-bt` 和 `usb-host`。前者的真实蓝牙共享服务依赖 Linux HCI 用户通道。后者在 Windows 上依赖 UsbDk 或适配器对应的 WinUSB、libusbK、libusb0 驱动。普通 USB 蓝牙另需验证 Tahoe 驱动绑定、BLE 扫描和设备配对。 [reims-vgpu 蓝牙文档](https://github.com/qmdq/reims-vgpu/blob/8ab97b7d59a5bafa46c6f98739cb3ed37c189f0a/docs/wireless.md#bluetooth) · [Windows USB 蓝牙驱动](https://learn.microsoft.com/windows-hardware/drivers/usbcon/supported-usb-classes)
+- 当前 Q35 Intel 客体没有 T2。上述 USB 或 HCI 路径只涵盖蓝牙，Apple 的 iPhone 镜像仍需满足独立的 Mac 硬件条件。 [Apple iPhone 镜像要求](https://support.apple.com/120421)
+
 ## 源码与运行时基线
 
 | 层 | 基线与归属 |

@@ -5,7 +5,6 @@ package host
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/dataroot"
@@ -60,10 +59,10 @@ func withActiveRuntime(rep host.Report, cfg *config.Config, root dataroot.Status
 	// Portable-runtime hosts depend on its readiness for their default driver.
 	var err error
 	if cfg != nil {
-		list, err = rt.List(cfg)
-		if err == nil {
-			active, err = activeFromInventory(cfg, list)
-		}
+		var snap rt.Snapshot
+		snap, err = rt.LoadSnapshot(cfg)
+		list = snap.Installed
+		active = snap.Active
 	}
 	if rep.Capabilities.PortableRuntime || rep.Capabilities.WindowsRuntime {
 		switch {
@@ -82,54 +81,6 @@ func withActiveRuntime(rep host.Report, cfg *config.Config, root dataroot.Status
 		Runtimes:      list,
 		DataRoot:      root,
 	}
-}
-
-// Resolve ordinary physical installations from the same inventory the UI
-// displays. Only runtime owns verification of bundled and stock wire-2 trees.
-func activeFromInventory(cfg *config.Config, list []rt.Installed) (*rt.Installed, error) {
-	state, _ := rt.LoadMultiKindState(cfg)
-	selected := state.ActiveForKind(rt.DefaultKind)
-	if selected == "" {
-		selected = cfg.ActiveRuntime
-	}
-	id := strings.TrimPrefix(selected, rt.DefaultKind+"/")
-	if strings.HasSuffix(id, "-wire2") || id == "2df30ff" {
-		return rt.ResolveActive(cfg)
-	}
-	var match, only *rt.Installed
-	count := 0
-	for i := range list {
-		r := &list[i]
-		kind := r.Kind
-		if kind == "" {
-			kind = r.Manifest.EffectiveKind()
-		}
-		if !strings.EqualFold(kind, rt.DefaultKind) {
-			continue
-		}
-		if selected == r.Kind+"/"+r.Commit {
-			match = r
-			break
-		}
-		if selected == r.Commit && (match == nil || r.Kind == rt.DefaultKind) {
-			match = r
-		}
-		if r.BundledWith == "" {
-			count++
-			only = r
-		}
-	}
-	if match == nil && count == 1 {
-		match = only
-	}
-	if match == nil {
-		return nil, rt.ErrNoActiveRuntime
-	}
-	if match.BundledWith != "" {
-		return rt.ResolveActive(cfg)
-	}
-	result := *match
-	return &result, nil
 }
 
 // EvaluateOptimizations merges core host optimizations with any driver-provided

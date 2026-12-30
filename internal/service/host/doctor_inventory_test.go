@@ -30,13 +30,20 @@ func TestDoctorInventoryMatchesRuntimeResolver(t *testing.T) {
 			if listErr != nil {
 				t.Fatal(listErr)
 			}
-			got := withActiveRuntime(host.Report{}, cfg, dataroot.Status{})
+			got := withActiveRuntime(host.Report{Capabilities: host.Capabilities{WindowsRuntime: true}}, cfg, dataroot.Status{})
 			if !reflect.DeepEqual(got.Runtimes, list) || !reflect.DeepEqual(got.ActiveRuntime, want) {
 				t.Fatalf("inventory mismatch with %s selected after installing %s", selection, version)
 			}
-			_, resolveErr := activeFromInventory(cfg, list)
-			if (err == nil) != (resolveErr == nil) || errors.Is(err, rt.ErrNoActiveRuntime) != errors.Is(resolveErr, rt.ErrNoActiveRuntime) {
-				t.Fatalf("selection %q errors %v and %v", selection, err, resolveErr)
+			wantRunner := host.Ready
+			if want == nil {
+				if err == nil || errors.Is(err, rt.ErrNoActiveRuntime) {
+					wantRunner = host.NotReady
+				} else {
+					wantRunner = host.Failed
+				}
+			}
+			if got.Host.Capabilities.Runner != wantRunner {
+				t.Fatalf("selection %q runner=%v want=%v (err=%v)", selection, got.Host.Capabilities.Runner, wantRunner, err)
 			}
 		}
 	}

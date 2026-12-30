@@ -486,11 +486,18 @@ func (a *App) polledVMForDriver(driverID, name string) (driver.VMListItem, bool)
 // anything that changes which VMs exist or run.
 func (a *App) wakePoll() {
 	a.mu.Lock()
+	var root string
+	if a.cfg != nil {
+		root = a.cfg.DataRoot
+	}
 	a.vm.lastVMsAt = time.Time{}
 	a.vm.revision++
 	a.vm.details = nil
 	a.vm.preview = vmsvc.Scan{}
 	a.mu.Unlock()
+	if root != "" {
+		host.InvalidateVMDiskChains(root)
+	}
 	signalPoll(a)
 }
 

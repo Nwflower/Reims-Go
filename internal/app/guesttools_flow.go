@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/guesttools"
+	"github.com/Nwflower/reims-go/internal/guesttools/hostbluetooth"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
@@ -186,6 +188,15 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 		srv.SetHostDropHandler(a.handleHostDrop)
 		srv.SetDropAckHandler(a.handleHostDropAck)
 		srv.SetDropPasteHandler(a.handleHostDropPaste)
+		if runtime.GOOS == "windows" {
+			srv.SetHostBluetooth(func(ctx context.Context, action, id string) ([]byte, error) {
+				client, err := a.client()
+				if err != nil {
+					return nil, guesttools.ErrHostBluetoothUnavailable
+				}
+				return hostbluetooth.Run(ctx, client.Binary, client.Env, action, id)
+			})
+		}
 		srv.SetHostTextHandler(func(vmKey, vmName, text string) {
 			a.mu.Lock()
 			mgr := a.pluginMgr

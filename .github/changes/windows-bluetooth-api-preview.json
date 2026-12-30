@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "兼容的 Windows 运行时可通过 Guest Tools 为单台虚拟机开放蓝牙扫描和配对预览。设备发现和配对由 Windows 蓝牙堆栈执行。",
+  "en": "Compatible Windows runtimes offer an opt-in Guest Tools preview for Bluetooth discovery and pairing. The Windows Bluetooth stack performs both operations."
+}

@@ -93,10 +93,11 @@ type pendingClipOverride struct {
 }
 
 type registeredVM struct {
-	key    string
-	name   string
-	regGen uint64
-	token  string
+	key                  string
+	name                 string
+	regGen               uint64
+	token                string
+	hostBluetoothEnabled bool
 
 	vmMounts
 	vmDNS
@@ -268,6 +269,7 @@ func (s *Server) Start(preferredPort int) (int, error) {
 	mux.HandleFunc("/v1/folders", s.handleFolders)
 	mux.HandleFunc("/v1/status", s.handleStatus)
 	mux.HandleFunc("/v1/dns-query", s.handleDNSQuery)
+	mux.HandleFunc(hostBluetoothPath, s.dispatchDynamicRoute(hostBluetoothPath, "host-bluetooth"))
 	mux.HandleFunc("/v1/clipboard", s.dispatchDynamicRoute("/v1/clipboard", "clipboard"))
 	mux.HandleFunc(clipboardAppliedPath, s.handleClipboardApplied)
 	mux.HandleFunc(fileClipboardAppliedPath, s.dispatchDynamicRoute(fileClipboardAppliedPath, "clipboard"))

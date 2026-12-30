@@ -20,22 +20,23 @@ import (
 // VMConfig is persisted per VM in <vmDir>/.reims-go-tools.json (0600) so the
 // guest's Bearer token survives reims-go restarts without reinstalling Guest Tools.
 type VMConfig struct {
-	VMName              string               `json:"vm_name"`
-	DriverID            string               `json:"driver_id,omitempty"`
-	Token               string               `json:"token"`
-	Port                int                  `json:"port"`
-	SharedDir           string               `json:"shared_dir"`
-	PreventSleep        bool                 `json:"prevent_sleep"`
-	HostDNSEnabled      bool                 `json:"host_dns_enabled,omitempty"`
-	DriveSharingEnabled bool                 `json:"drive_sharing_enabled"`
-	SharedDrives        []string             `json:"shared_drives,omitempty"`
-	DriveVolumes        map[string]string    `json:"drive_volumes,omitempty"`
-	SharedFolders       []SharedFolderConfig `json:"shared_folders,omitempty"`
-	GuestTimezone       string               `json:"guest_timezone,omitempty"`
-	ManagementOutPort   int                  `json:"management_out_port,omitempty"`
-	ManagementInPort    int                  `json:"management_in_port,omitempty"`
-	ManagementOutSock   string               `json:"management_out_sock,omitempty"`
-	ManagementInSock    string               `json:"management_in_sock,omitempty"`
+	VMName               string               `json:"vm_name"`
+	DriverID             string               `json:"driver_id,omitempty"`
+	Token                string               `json:"token"`
+	Port                 int                  `json:"port"`
+	SharedDir            string               `json:"shared_dir"`
+	PreventSleep         bool                 `json:"prevent_sleep"`
+	HostDNSEnabled       bool                 `json:"host_dns_enabled,omitempty"`
+	HostBluetoothEnabled bool                 `json:"host_bluetooth_enabled,omitempty"`
+	DriveSharingEnabled  bool                 `json:"drive_sharing_enabled"`
+	SharedDrives         []string             `json:"shared_drives,omitempty"`
+	DriveVolumes         map[string]string    `json:"drive_volumes,omitempty"`
+	SharedFolders        []SharedFolderConfig `json:"shared_folders,omitempty"`
+	GuestTimezone        string               `json:"guest_timezone,omitempty"`
+	ManagementOutPort    int                  `json:"management_out_port,omitempty"`
+	ManagementInPort     int                  `json:"management_in_port,omitempty"`
+	ManagementOutSock    string               `json:"management_out_sock,omitempty"`
+	ManagementInSock     string               `json:"management_in_sock,omitempty"`
 	// Runtime-only peer verification context for management relay connections (never persisted).
 	VMDir    string `json:"-"`
 	QEMUPath string `json:"-"`
@@ -248,6 +249,7 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 	cur.sharedRoot = root
 	cur.preventSleep = cfg.PreventSleep
 	cur.hostDNSEnabled = cfg.HostDNSEnabled
+	cur.hostBluetoothEnabled = cfg.HostBluetoothEnabled
 	cur.guestTimezone = cfg.GuestTimezone
 	cur.driveSharingEnabled = cfg.DriveSharingEnabled
 	cur.sharedDriveRoots = driveRoots

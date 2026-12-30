@@ -12,6 +12,31 @@ Windows 上的 Intel 虚拟机可以在「配置 → 网络与连接」中启用
 
 ### Windows 蓝牙兼容性复测
 
+#### Windows API 扫描与配对预览
+
+启用蓝牙的 Windows 主机可使用新版 `reims-ctl bluetooth scan` 查找 Classic 和 BLE 设备。Windows 也可能返回已配对但当前不在附近的设备。使用 `reims-ctl bluetooth pair -- "<扫描返回的 id>"` 让 Windows 发起配对，并在 Windows 上处理系统提示。
+
+要从 macOS 客户机发起这些操作，先在 Windows 的目标虚拟机目录内将现有 `.reims-go-tools.json` 的 `host_bluetooth_enabled` 设为 `true`，再重启 Reims-Go 使配置生效。仅为你信任的虚拟机打开此权限。客户机需要已连接的 Guest Tools，宿主需使用包含 `reims-ctl bluetooth` 的运行时。
+
+在客户机终端读取 Guest Tools 的连接配置，然后扫描和选用目标设备的 `id`。
+
+```sh
+. "$HOME/Library/Application Support/ReimsGuestTools/config"
+curl -fsS --max-time 50 -H "Authorization: Bearer $REIMS_TOKEN" \
+  "$REIMS_HOST_URL/v1/host-bluetooth"
+curl -fsS --max-time 95 -H "Authorization: Bearer $REIMS_TOKEN" \
+  -H 'Content-Type: application/json' --data '{"id":"<扫描返回的 id>"}' \
+  "$REIMS_HOST_URL/v1/host-bluetooth"
+```
+
+成功配对后结果为 `paired`，已有配对返回 `already_paired`。配对由 Windows 保存。把 `host_bluetooth_enabled` 改回 `false` 并重启 Reims-Go 即可撤销客户机调用权限。该预览通过 Guest Tools 提供扫描和配对，macOS 系统蓝牙、GATT 数据转发及 iPhone 镜像尚待单独验证。
+
+本机 Intel `8087:0037` 使用原厂 `BTHUSB` 时，12 秒扫描窗口返回 68 个端点，其中 Classic 17 个、LE 51 个，53 个尚未配对。从 Windows 请求隔离虚拟机的 Guest Tools 接口，扫描返回 71 个端点，耗时约 13 秒。隔离的 Tahoe 26.7.3 经 Guest Tools 收到 75 个端点，已配对设备的调用返回 `already_paired`。同一会话中客体虚拟 Wi-Fi 保持开启，桥接 HTTPS 请求成功。新增物理配对待验证。
+
+蓝牙权限测试、架构检查和原生 Windows 桥接测试均通过。Guest Tools 全量测试未通过，文件夹挂载用例失败，安装脚本用例超时。
+
+#### USB 直通可行性
+
 - 本机的 Intel 无线蓝牙控制器（`8087:0037`）由 Windows 的 `BTHUSB` 驱动管理。测试运行时的 `reims-ctl usb` 能识别该控制器，状态为无法打开。系统未安装 UsbDk。
 - Intel 原驱动 `oem132.inf` 已导出，目录签名校验通过。Windows 设备安装 API 拒绝为该控制器选择通用 WinUSB，设备随后仍由 `BTHUSB` 驱动且状态为已启动。隔离副本的验收需要先让 QEMU 能直接打开该控制器，再核对同一启动命令中的 `usb-host` 和 `reims-wlan`。
 - OpenIntelWireless 的 IntelBluetoothFirmware 驱动匹配表未列出 `8087:0037`。即使 QEMU 成功直通，Tahoe 对这个型号的驱动加载、开启、扫描和配对仍需分别验证。 [IntelBluetoothFirmware 设备匹配表](https://github.com/OpenIntelWireless/IntelBluetoothFirmware/blob/master/IntelBluetoothFirmware/Info.plist)

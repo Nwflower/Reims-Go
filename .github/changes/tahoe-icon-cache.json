@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 50,
+  "authors": ["tamseno"],
+  "zh": "Intel 版 macOS Tahoe 登录后如清空图标缓存，新版客体工具会在后台短暂准备本地应用图标，减少首次打开应用程序目录时分批出现的情况。已有虚拟机需要更新客体工具。",
+  "en": "After macOS Tahoe on Intel clears its icon cache at login, Guest Tools briefly prepares local app icons in the background to reduce pop-in when you first open Applications. Update Guest Tools in existing VMs to use this change."
+}

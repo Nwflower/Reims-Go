@@ -67,6 +67,9 @@ var rawGuestAgentClipboard string
 //go:embed scripts/guest_agent_main.sh
 var rawGuestAgentMain string
 
+//go:embed scripts/prepare_icons.js
+var rawPrepareIcons string
+
 //go:embed scripts/install_tools.command
 var rawGuestInstallScript string
 
@@ -215,6 +218,7 @@ func GuestAgentScript() []byte {
 		"__REIMS_FOLDER_MOUNT_HELPERS__", folderHelpers,
 		"__REIMS_AGENT_VERSION__", strconv.Itoa(CurrentAgentVersion),
 		"__REIMS_FILE_SYNC_AND_DROP__", fileSyncAndDrop,
+		"__REIMS_PREPARE_ICONS__", normalizeLF(rawPrepareIcons),
 	)
 	joined := normalizeLF(rawGuestAgentCommon) + "\n" +
 		normalizeLF(rawGuestAgentMounts) + "\n" +

@@ -63,7 +63,11 @@ CoreWLAN 的 `CWWiFiClient` 和 `CWInterface` 用于应用查询和操作系统�
 | 桥接与无线单元测试 | Reims-Go 的桥接、启动、配置及架构相关测试通过，覆盖客体私有 MAC 切换和 ARP 双向转换。Windows 上通过 `reims-ctl` 的 87 项 QEMU 测试及独立工作区中无线和 AWDL 库的 148 项测试。 |
 | 本机 Npcap 数据面 | 所选 WLAN 的 Npcap 1.90 捕获句柄可激活，链路类型为 Ethernet。仓库的 Windows 宿主 UDP 接收测试在桥接改动前后都超时。单独复测时，Npcap 的 SendToRx 注入返回 Windows 错误 1233。Windows 宿主接收需要继续验收。 |
 | 设备实例化 | 在已有 Alpha QEMU 上以无磁盘的暂停虚拟机验证 PCI 设备及 stream netdev。该实验使用 TCP loopback 和空 radio，AF_UNIX 对端认证由 Reims-Go 的独立测试覆盖。 |
-| 现有 macOS 26.7.3 | 驱动源码的 Intel 构建表包含 25G342。新运行时中的扫描、开关、跟随 Windows 热点及真实桥接流量待客体实测。 |
+| 新运行时 | 从源码构建 Windows QEMU 11.2.0、`reims-ctl` 和 `reims-util`，在独立数据目录打包并通过 Reims-Go 导入校验。新 QEMU 装载虚拟无线设备且能识别所选 WLAN，配置已存在的桥接链路后完成设备自检。 |
+| macOS Tahoe 26.7.3 | 从写时复制磁盘启动，OpenCore 副本更新后无线驱动报告启动成功。登录后的 Wi-Fi 菜单显示当前关联和 15 条其他网络。通过 macOS 的 `networksetup` 关闭再开启 `en0`，查询结果依次为 Off 和 On。 |
+| 客体 IPv4 桥接 | `en0` 获得 IPv4 和 DHCP 默认网关，默认路由经 `en0`，客体能 ping 通局域网网关。登录后在客体解析 `www.baidu.com` 并直连完成 IPv4 HTTPS。`example.com` 的 HTTPS 连接被重置，`www.microsoft.com` 超时。后两站在 Windows 上以同样的直连方式访问成功。 |
+
+本机测试包为 `281926d-wifi-bridge`，需配合含桥接虚拟 Wi-Fi 开关的 Reims-Go 客户端。导入测试运行时前确认目标 VM 已关机。启用时在「配置 → 网络与连接」保留桥接模式，选已连接的 Windows WLAN，再启用「虚拟 Wi-Fi（预览）」。从该运行时切回旧版时，先在客户机内正常关机，再关闭 Reims-Go 的虚拟 Wi-Fi 并切回旧运行时。已保存的 OpenCore 原镜像可用于恢复。
 
 ## 分阶段落地
 

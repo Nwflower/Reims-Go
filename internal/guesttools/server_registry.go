@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -156,36 +157,140 @@ func normalizeVMRegistryKey(key string) string {
 	return vmRegistryKey("", key)
 }
 
+// All indexes and reservations are guarded by Server.mu.
+type vmRegistry struct {
+	vms             map[string]*registeredVM // keyed by driver.VMRef.Key()
+	byToken         map[string]*registeredVM
+	preparing       map[string]uint64
+	registrationGen uint64
+	davCache        map[string]davCacheEntry
+	manifests       map[string]map[*syncManifestCache]struct{} // canonical shared directory
+}
+
+func newVMRegistry() vmRegistry {
+	return vmRegistry{
+		vms:       make(map[string]*registeredVM),
+		byToken:   make(map[string]*registeredVM),
+		preparing: make(map[string]uint64),
+		davCache:  make(map[string]davCacheEntry),
+		manifests: make(map[string]map[*syncManifestCache]struct{}),
+	}
+}
+
+// updateSnapshot makes a private copy under the write lock. Only scalar
+// fields may be changed in place on the returned copy.
+func (vm *registeredVM) updateSnapshot() *vmSnapshot {
+	next := *vm.vmSnapshot
+	vm.vmSnapshot = &next
+	return &next
+}
+
+// Ambiguous credentials fail closed. Only a duplicate token needs a scan
+// when one of its owners leaves.
+func (s *Server) removeTokenLocked(vm *registeredVM) {
+	tok := vm.token
+	ambiguous := s.byToken[tok] == nil
+	delete(s.byToken, tok)
+	if ambiguous {
+		for _, other := range s.vms {
+			if other != vm && other.token == tok {
+				if s.byToken[tok] != nil {
+					s.byToken[tok] = nil
+					return
+				}
+				s.byToken[tok] = other
+			}
+		}
+	}
+}
+
+func prepareMounts(cfg VMConfig, old *vmSnapshot) *vmMounts {
+	m := &vmMounts{
+		sharedDir: cfg.SharedDir, driveSharingEnabled: cfg.DriveSharingEnabled,
+		sharedDriveRoots: configuredDriveRoots(cfg), driveVolumeGUIDs: maps.Clone(cfg.DriveVolumes),
+		resolvedFolders: make(map[string]ResolvedSharedFolder, len(cfg.ResolvedFolders)),
+	}
+	if cfg.SharedDir != "" {
+		create := true
+		if old != nil && old.sharedDir == cfg.SharedDir && old.sharedRoot.Err == nil {
+			// Never re-resolve a registered path through a replacement link.
+			m.sharedRoot = old.sharedRoot
+			_, err := os.Lstat(m.sharedRoot.Path)
+			create = errors.Is(err, os.ErrNotExist)
+		} else {
+			m.sharedRoot = rootfs.ConfigureSharedRoot(cfg.SharedDir)
+		}
+		if create {
+			if opened, err := rootfs.OpenSharedRoot(m.sharedRoot, true); err == nil {
+				opened.Close()
+			}
+		}
+	}
+	for _, folder := range cfg.ResolvedFolders {
+		id, ok := NormalizeFolderID(folder.ID)
+		folder.Name = SanitizeFolderName(folder.Name)
+		if !ok || id != folder.ID || folder.Name == "" || folder.RootPath == "" {
+			continue
+		}
+		folder.Generation = 0
+		if old != nil && old.token == cfg.Token {
+			previous := old.resolvedFolders[id]
+			folder.Generation = previous.Generation
+			if folder != previous {
+				folder.Generation = 0
+			}
+		}
+		m.resolvedFolders[id] = folder
+	}
+	if old != nil && old.token == cfg.Token && old.sharedDir == m.sharedDir && old.sharedRoot.Err == nil &&
+		old.driveSharingEnabled == m.driveSharingEnabled && maps.Equal(old.sharedDriveRoots, m.sharedDriveRoots) &&
+		maps.Equal(old.driveVolumeGUIDs, m.driveVolumeGUIDs) && maps.Equal(old.resolvedFolders, m.resolvedFolders) {
+		return old.vmMounts
+	}
+	return m
+}
+
 // RegisterVM publishes the VM's current Guest Tools configuration.
 func (s *Server) RegisterVM(cfg VMConfig) {
 	if cfg.VMName == "" || cfg.Token == "" {
 		return
 	}
-	driveRoots := configuredDriveRoots(cfg)
 	key := vmRegistryKey(cfg.DriverID, cfg.VMName)
+	gen, old := s.reserveRegistration(key)
+	// Probes close before either lock is taken, even for a lost reservation.
+	mounts := prepareMounts(cfg, old)
+	s.commitRegistration(key, gen, cfg, mounts)
+}
+
+func (s *Server) reserveRegistration(key string) (uint64, *vmSnapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.registrationGen++
+	gen := s.registrationGen
+	s.preparing[key] = gen
+	var old *vmSnapshot
+	if cur := s.vms[key]; cur != nil {
+		old = cur.vmSnapshot
+	}
+	return gen, old
+}
+
+func (s *Server) commitRegistration(key string, gen uint64, cfg VMConfig, mounts *vmMounts) {
 	defer s.cleanupClipFiles()
 	s.folderAccessMu.Lock()
 	defer s.folderAccessMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur := s.vms[key]
-	var root rootfs.SharedRoot
-	if cfg.SharedDir != "" {
-		if cur != nil && cur.sharedDir == cfg.SharedDir && cur.sharedRoot.Err == nil {
-			root = cur.sharedRoot
-		} else {
-			root = rootfs.ConfigureSharedRoot(cfg.SharedDir)
-		}
-		if opened, err := rootfs.OpenSharedRoot(root, true); err == nil {
-			opened.Close()
-		}
+	if s.preparing[key] != gen {
+		return
 	}
+	delete(s.preparing, key)
+	cur := s.vms[key]
 	if cur == nil {
 		var secret [32]byte
 		rand.Read(secret[:])
 		cur = &registeredVM{
-			key:  key,
-			name: cfg.VMName,
+			vmSnapshot: &vmSnapshot{key: key, name: cfg.VMName},
 			vmDrop: vmDrop{
 				hostDropToken: hex.EncodeToString(secret[:]),
 				dropShares:    newDropShareStore(),
@@ -204,57 +309,83 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 			LockSystem: webdav.NewMemLS(),
 		}
 		s.vms[key] = cur
-	} else if cur.token != cfg.Token {
-		cur.dropShares.revokeClipboard()
-		s.clearVMClipFilesLocked(key)
-		cur.windowReportGen = 0
-		cur.windowReport = windowReport{}
-		cur.clipboardDelivery = guestClipboardDelivery{}
-	}
-	folders := make(map[string]ResolvedSharedFolder, len(cfg.ResolvedFolders))
-	for _, folder := range cfg.ResolvedFolders {
-		id, ok := NormalizeFolderID(folder.ID)
-		folder.Name = SanitizeFolderName(folder.Name)
-		if !ok || id != folder.ID || folder.Name == "" || folder.RootPath == "" {
-			continue
+	} else {
+		if cur.vmMounts != mounts {
+			s.pruneDAVLocked(cur, mounts, cfg.Token)
 		}
-		old, exists := cur.resolvedFolders[id]
-		folder.Generation = old.Generation
-		if !exists || old != folder || cur.token != cfg.Token {
-			s.folderGeneration++
-			folder.Generation = s.folderGeneration
-		}
-		folders[id] = folder
-	}
-	if entry, ok := s.davCache[key]; ok && entry.root != cfg.SharedDir {
-		delete(s.davCache, key)
-	}
-	for davKey, entry := range s.davCache {
-		if drive, ok := strings.CutPrefix(davKey, key+"/drives/"); ok &&
-			(!cfg.DriveSharingEnabled || driveRoots[drive] != entry.root ||
-				!strings.EqualFold(cfg.DriveVolumes[drive], cur.driveVolumeGUIDs[drive]) || cfg.Token != cur.token) {
-			delete(s.davCache, davKey)
-		}
-		if id, ok := strings.CutPrefix(davKey, key+"/folders/"); ok &&
-			folders[id].Generation != entry.generation {
-			delete(s.davCache, davKey)
+		cur.updateSnapshot()
+		if cur.token != cfg.Token {
+			s.removeTokenLocked(cur)
+			cur.dropShares.revokeClipboard()
+			s.clearVMClipFilesLocked(key)
+			cur.windowReportGen = 0
+			cur.windowReport = windowReport{}
+			cur.clipboardDelivery = guestClipboardDelivery{}
+			cur.lastSeenUnixNano.Store(0)
 		}
 	}
-	s.registrationGen++
-	cur.regGen = s.registrationGen
+	if cur.token != cfg.Token {
+		if _, exists := s.byToken[cfg.Token]; exists {
+			s.byToken[cfg.Token] = nil
+		} else {
+			s.byToken[cfg.Token] = cur
+		}
+	}
+	if cur.vmMounts != mounts {
+		for id, folder := range mounts.resolvedFolders {
+			if folder.Generation == 0 {
+				s.folderGeneration++
+				folder.Generation = s.folderGeneration
+				mounts.resolvedFolders[id] = folder
+			}
+		}
+		cur.vmMounts = mounts
+	}
+	// Even an identical registration starts a new receipt and sync lifetime.
+	cur.regGen = gen
+	s.removeManifestLocked(cur.manifest)
+	cur.manifest = &syncManifestCache{directory: mounts.sharedRoot.Canonical}
+	if dir := cur.manifest.directory; dir != "" {
+		if s.manifests[dir] == nil {
+			s.manifests[dir] = make(map[*syncManifestCache]struct{})
+		}
+		s.manifests[dir][cur.manifest] = struct{}{}
+	}
 	cur.fileClipboardReceipt = fileClipboardReceipt{}
 	cur.token = cfg.Token
-	cur.sharedDir = cfg.SharedDir
-	cur.sharedRoot = root
 	cur.preventSleep = cfg.PreventSleep
 	cur.hostDNSEnabled = cfg.HostDNSEnabled
 	cur.guestTimezone = cfg.GuestTimezone
-	cur.driveSharingEnabled = cfg.DriveSharingEnabled
-	cur.sharedDriveRoots = driveRoots
-	cur.driveVolumeGUIDs = cloneStringMap(cfg.DriveVolumes)
 	cur.verifyDriveRoot = cfg.VerifyDriveRoot
-	cur.resolvedFolders = folders
 	cur.verifyFolderRoot = cfg.VerifyFolderRoot
+}
+
+func (s *Server) removeManifestLocked(cache *syncManifestCache) {
+	if cache == nil || cache.directory == "" {
+		return
+	}
+	group := s.manifests[cache.directory]
+	delete(group, cache)
+	if len(group) == 0 {
+		delete(s.manifests, cache.directory)
+	}
+}
+
+func (s *Server) pruneDAVLocked(vm *registeredVM, next *vmMounts, token string) {
+	if vm.sharedDir != next.sharedDir || vm.token != token {
+		delete(s.davCache, vm.key)
+	}
+	for drive, root := range vm.sharedDriveRoots {
+		if !next.driveSharingEnabled || next.sharedDriveRoots[drive] != root || vm.token != token ||
+			!strings.EqualFold(next.driveVolumeGUIDs[drive], vm.driveVolumeGUIDs[drive]) {
+			delete(s.davCache, vm.key+"/drives/"+drive)
+		}
+	}
+	for id, folder := range vm.resolvedFolders {
+		if next.resolvedFolders[id].Generation != folder.Generation {
+			delete(s.davCache, vm.key+"/folders/"+id)
+		}
+	}
 }
 
 // HasVM reports whether vmKey is registered with the bridge.
@@ -310,14 +441,12 @@ func (s *Server) UnregisterVM(vmKey string) {
 
 func (s *Server) unregisterVMLocked(key string) {
 	s.clearVMClipFilesLocked(key)
-	if vm := s.vms[key]; vm != nil && vm.dropShares != nil {
+	delete(s.preparing, key)
+	if vm := s.vms[key]; vm != nil {
+		s.removeTokenLocked(vm)
+		s.removeManifestLocked(vm.manifest)
+		s.pruneDAVLocked(vm, &vmMounts{}, "")
 		vm.dropShares.clear()
-	}
-	delete(s.vms, key)
-	delete(s.davCache, key)
-	for davKey := range s.davCache {
-		if strings.HasPrefix(davKey, key+"/") {
-			delete(s.davCache, davKey)
-		}
+		delete(s.vms, key)
 	}
 }

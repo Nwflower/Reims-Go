@@ -56,7 +56,8 @@ func (s *Server) InjectText(ctx context.Context, vmName, text string, pasteFn fu
 
 	s.mu.Lock()
 	v3Ready := vm.texts.ready()
-	connected := !vm.lastSeen.IsZero() && time.Since(vm.lastSeen) <= 15*time.Second
+	lastSeen := vm.lastSeen()
+	connected := !lastSeen.IsZero() && time.Since(lastSeen) <= 15*time.Second
 	if v3Ready {
 		vm.textSeq++
 		id := strconv.FormatUint(vm.textSeq, 10)

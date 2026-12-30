@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -92,13 +91,25 @@ type pendingClipOverride struct {
 	servedCh chan struct{}
 }
 
-type registeredVM struct {
-	key    string
-	name   string
-	regGen uint64
-	token  string
+// vmSnapshot and its mount maps are immutable once published. A handler
+// keeps this pointer even if the registration changes during a request.
+type vmSnapshot struct {
+	key, name, token string
+	regGen           uint64
+	*vmMounts
+	dropDAVHandler               *webdav.Handler
+	preventSleep, hostDNSEnabled bool
+	guestTimezone                string
+	windowReportGen              uint64
+	manifest                     *syncManifestCache
+}
 
-	vmMounts
+type registeredVM struct {
+	*vmSnapshot
+	verifyDriveRoot  func(*os.Root, string, string) error
+	verifyFolderRoot func(*os.Root, ResolvedSharedFolder) error
+	mountMode        string
+	dropMountDenied  bool
 	vmDNS
 	vmTimezone
 	vmClipboard
@@ -113,22 +124,16 @@ type vmMounts struct {
 	driveSharingEnabled bool
 	sharedDriveRoots    map[string]string
 	driveVolumeGUIDs    map[string]string
-	verifyDriveRoot     func(*os.Root, string, string) error
 	resolvedFolders     map[string]ResolvedSharedFolder
-	verifyFolderRoot    func(*os.Root, ResolvedSharedFolder) error
-	mountMode           string
-	dropMountDenied     bool
 }
 
 type vmDNS struct {
-	hostDNSEnabled     bool
 	hostDNSActive      bool
 	hostDNSReported    bool
 	hostDNSConfigStale bool
 }
 
 type vmTimezone struct {
-	guestTimezone       string
 	timezoneApplied     string
 	timezoneHelperReady bool
 	timezoneError       string
@@ -141,10 +146,9 @@ type vmClipboard struct {
 }
 
 type vmDrop struct {
-	hostDropToken  string
-	dropShares     *dropShareStore
-	dropDAVHandler *webdav.Handler
-	drops          inputQueue[DropEvent]
+	hostDropToken string
+	dropShares    *dropShareStore
+	drops         inputQueue[DropEvent]
 }
 
 type vmTextInput struct {
@@ -154,30 +158,26 @@ type vmTextInput struct {
 }
 
 type vmAgentStatus struct {
-	preventSleep    bool
-	sleepActive     bool
-	lastStatus      time.Time
-	agentVersion    int
-	lastSeen        time.Time
-	windowReportGen uint64
-	windowReport    windowReport
+	sleepActive      bool
+	lastStatus       time.Time
+	agentVersion     int
+	lastSeenUnixNano atomic.Int64
+	windowReport     windowReport
 }
 
 // Server serves the token-authenticated host ↔ guest bridge over 127.0.0.1
 // (reachable from QEMU SLIRP guests as http://10.0.2.2:<port>).
 type Server struct {
-	mu               sync.RWMutex
-	management       map[string]*managementRelay
-	fileMu           sync.Mutex
-	clipWriteMu      sync.Mutex
-	clipArchiveMu    sync.Mutex
-	clip             Clipboard
-	clipFileStaging  clipFileStaging
-	vms              map[string]*registeredVM // keyed by driver.VMRef.Key()
-	davCache         map[string]davCacheEntry
+	mu              sync.RWMutex
+	management      map[string]*managementRelay
+	fileMu          sync.Mutex
+	clipWriteMu     sync.Mutex
+	clipArchiveMu   sync.Mutex
+	clip            Clipboard
+	clipFileStaging clipFileStaging
+	vmRegistry
 	folderAccessMu   sync.RWMutex
 	folderGeneration uint64
-	registrationGen  uint64
 	nextWindowGen    uint64
 	dynamicRoutes    map[string]http.HandlerFunc
 	clipboardActive  bool
@@ -210,8 +210,7 @@ func NewServer(clip Clipboard) *Server {
 	}
 	s := &Server{
 		clip:             clip,
-		vms:              make(map[string]*registeredVM),
-		davCache:         make(map[string]davCacheEntry),
+		vmRegistry:       newVMRegistry(),
 		dynamicRoutes:    make(map[string]http.HandlerFunc),
 		clipboardActive:  true,
 		globalClipPolicy: DefaultClipboardPolicy(),
@@ -333,7 +332,7 @@ func (s *Server) Close(ctx context.Context) error {
 	s.management = nil
 	s.clearAllClipFilesLocked()
 	for _, vm := range s.vms {
-		vm.windowReportGen = 0
+		vm.updateSnapshot().windowReportGen = 0
 		vm.windowReport = windowReport{}
 		vm.clipboardDelivery = guestClipboardDelivery{}
 		vm.fileClipboardReceipt = fileClipboardReceipt{}
@@ -358,7 +357,7 @@ func (s *Server) SetPreventSleep(vmName string, enabled bool) {
 	vmName = normalizeVMRegistryKey(vmName)
 	s.mu.Lock()
 	if vm := s.vms[vmName]; vm != nil {
-		vm.preventSleep = enabled
+		vm.updateSnapshot().preventSleep = enabled
 	}
 	s.mu.Unlock()
 }
@@ -377,7 +376,8 @@ func (s *Server) Status(vmName string, maxAge time.Duration) GuestStatus {
 	if vm == nil {
 		return GuestStatus{}
 	}
-	connected := !vm.lastSeen.IsZero() && time.Since(vm.lastSeen) <= maxAge
+	lastSeen := vm.lastSeen()
+	connected := !lastSeen.IsZero() && time.Since(lastSeen) <= maxAge
 	freshStatus := connected && time.Since(vm.lastStatus) <= maxAge
 	var timezone, timezoneError string
 	if freshStatus {
@@ -396,20 +396,27 @@ func (s *Server) Status(vmName string, maxAge time.Duration) GuestStatus {
 		PreventSleep:        vm.preventSleep,
 		SleepActive:         connected && vm.sleepActive,
 		AgentVersion:        vm.agentVersion,
-		LastSeen:            vm.lastSeen,
+		LastSeen:            lastSeen,
 		TimezoneApplied:     timezone,
 		TimezoneHelperReady: freshStatus && vm.timezoneHelperReady,
 		TimezoneError:       timezoneError,
 	}
 }
 
+func (vm *registeredVM) lastSeen() time.Time {
+	if ns := vm.lastSeenUnixNano.Load(); ns != 0 {
+		return time.Unix(0, ns)
+	}
+	return time.Time{}
+}
+
 func (s *Server) touchLastSeen(vmName string) {
 	vmName = normalizeVMRegistryKey(vmName)
-	s.mu.Lock()
+	s.mu.RLock()
 	if vm := s.vms[vmName]; vm != nil {
-		vm.lastSeen = time.Now()
+		vm.lastSeenUnixNano.Store(time.Now().UnixNano())
 	}
-	s.mu.Unlock()
+	s.mu.RUnlock()
 }
 
 func bearerToken(r *http.Request) string {
@@ -421,7 +428,7 @@ func bearerToken(r *http.Request) string {
 	return strings.TrimSpace(token)
 }
 
-func (s *Server) authenticate(r *http.Request) *registeredVM {
+func (s *Server) authenticate(r *http.Request) *vmSnapshot {
 	tok := bearerToken(r)
 	if tok == "" {
 		_, pass, _ := r.BasicAuth()
@@ -430,53 +437,18 @@ func (s *Server) authenticate(r *http.Request) *registeredVM {
 	return s.authenticateToken(tok)
 }
 
-func (s *Server) authenticateToken(tok string) *registeredVM {
+func (s *Server) authenticateToken(tok string) *vmSnapshot {
 	if tok == "" {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, vm := range s.vms {
-		if len(vm.token) == len(tok) && subtle.ConstantTimeCompare([]byte(vm.token), []byte(tok)) == 1 {
-			vm.lastSeen = time.Now()
-			// A snapshot of the plain fields only: copying *vm would copy
-			// injectMu and alias the text queues. Handlers that need the
-			// queues look the live VM up again by name under s.mu.
-			cp := registeredVM{
-				key:    vm.key,
-				name:   vm.name,
-				regGen: vm.regGen,
-				token:  vm.token,
-				vmMounts: vmMounts{
-					sharedDir:           vm.sharedDir,
-					sharedRoot:          vm.sharedRoot,
-					driveSharingEnabled: vm.driveSharingEnabled,
-					sharedDriveRoots:    cloneStringMap(vm.sharedDriveRoots),
-					driveVolumeGUIDs:    cloneStringMap(vm.driveVolumeGUIDs),
-					resolvedFolders:     maps.Clone(vm.resolvedFolders),
-					mountMode:           vm.mountMode,
-				},
-				vmDNS: vmDNS{
-					hostDNSEnabled: vm.hostDNSEnabled,
-				},
-				vmTimezone: vmTimezone{
-					guestTimezone: vm.guestTimezone,
-				},
-				vmDrop: vmDrop{
-					dropDAVHandler: vm.dropDAVHandler,
-				},
-				vmAgentStatus: vmAgentStatus{
-					preventSleep:    vm.preventSleep,
-					sleepActive:     vm.sleepActive,
-					agentVersion:    vm.agentVersion,
-					lastSeen:        vm.lastSeen,
-					windowReportGen: vm.windowReportGen,
-				},
-			}
-			return &cp
-		}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	vm := s.byToken[tok]
+	if vm == nil || subtle.ConstantTimeCompare([]byte(vm.token), []byte(tok)) != 1 {
+		return nil
 	}
-	return nil
+	vm.lastSeenUnixNano.Store(time.Now().UnixNano())
+	return vm.vmSnapshot
 }
 
 func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
@@ -571,7 +543,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if cur := s.vms[vm.key]; cur != nil && cur.token == vm.token {
 		now := time.Now()
-		cur.lastSeen = now
+		cur.lastSeenUnixNano.Store(now.UnixNano())
 		cur.lastStatus = now
 		if mode != "" {
 			cur.mountMode = mode

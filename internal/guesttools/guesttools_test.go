@@ -338,7 +338,7 @@ func TestUnregisterVMReleasesVMState(t *testing.T) {
 	srv.RegisterVM(cfg)
 	key := vmRegistryKey("", cfg.VMName)
 	for _, drive := range []string{"", "C"} {
-		if _, err := srv.getOrCreateDAVHandler(srv.vms[key], drive); err != nil {
+		if _, err := srv.getOrCreateDAVHandler(srv.vms[key].vmSnapshot, drive); err != nil {
 			t.Fatal(err)
 		}
 	}

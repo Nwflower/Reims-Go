@@ -3,10 +3,12 @@ package appwindow
 import (
 	"context"
 	"image"
+
+	"github.com/Nwflower/reims-go/internal/thumb"
 )
 
 type ViewerFrame struct {
-	Image image.Image
+	Image *thumb.BGRA
 	Tag   uint64
 	shape viewerShape
 }
@@ -42,6 +44,8 @@ type ViewerEvent struct {
 type ViewerOptions struct {
 	Title   string
 	Initial ViewerFrame
-	Frame   func(context.Context) (ViewerFrame, error)
-	Input   func(ViewerEvent) // Runs on the window thread and must return promptly.
+	// Frame takes exclusive ownership of the spare bitmap and transfers
+	// the returned image to the viewer until it is offered for reuse.
+	Frame func(context.Context, *thumb.BGRA) (ViewerFrame, error)
+	Input func(ViewerEvent) // Runs on the window thread and must return promptly.
 }

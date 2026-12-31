@@ -71,6 +71,18 @@ func processStart(pid uint32) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, os.ErrNotExist
+	}
+	if err == nil {
+		if tail := strings.LastIndexByte(string(raw), ')'); tail >= 0 {
+			fields := strings.Fields(string(raw[tail+1:]))
+			if len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X") {
+				return 0, os.ErrNotExist
+			}
+		}
+	}
 	return st.ModTime().UnixNano() / 100, nil
 }
 

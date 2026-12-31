@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"golang.org/x/sys/unix"
 )
 
@@ -42,12 +43,27 @@ func waitProcessExit(ctx context.Context, pid uint32, createTime uint64, armed c
 	}
 	if runtime.GOOS != "linux" {
 		return pollProcess(ctx, func() (bool, error) {
+			if createTime != 0 {
+				if runtime.GOOS != "darwin" {
+					return false, fmt.Errorf("cannot verify process creation time on %s", runtime.GOOS)
+				}
+				alive, err := journal.ProcessAliveCheck(pid, int64(createTime))
+				if err != nil || !alive {
+					return false, err
+				}
+				if armed != nil {
+					close(armed)
+					armed = nil
+				}
+				return true, nil
+			}
 			err := syscall.Kill(int(pid), 0)
 			if errors.Is(err, syscall.ESRCH) {
 				return false, nil
 			}
-			if err == nil && createTime != 0 {
-				return false, fmt.Errorf("cannot verify process creation time on %s", runtime.GOOS)
+			if err == nil && armed != nil {
+				close(armed)
+				armed = nil
 			}
 			return err == nil, err
 		})

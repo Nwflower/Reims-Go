@@ -4,11 +4,14 @@ package prociso
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -16,7 +19,55 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 )
 
-const maxUnixIPCConns = 16
+const (
+	maxUnixIPCConns        = 16
+	maxUnixSocketPathBytes = 96
+)
+
+func unixSocketPath(endpointName string) string {
+	if filepath.IsAbs(endpointName) {
+		return endpointName
+	}
+	uid := os.Getuid()
+	primary := filepath.Join(os.TempDir(), fmt.Sprintf("reims-nm-%d", uid), endpointName+".sock")
+	if len(primary) <= maxUnixSocketPathBytes {
+		return primary
+	}
+	base := filepath.Join("/tmp", fmt.Sprintf("rnm-%d", uid))
+	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
+		cand := filepath.Join(xdg, "rnm")
+		if len(cand) <= 56 {
+			base = cand
+		}
+	}
+	name := endpointName + ".sock"
+	sockPath := filepath.Join(base, name)
+	if len(sockPath) <= maxUnixSocketPathBytes {
+		return sockPath
+	}
+	sum := sha256.Sum256([]byte(endpointName))
+	return filepath.Join(base, hex.EncodeToString(sum[:12])+".sock")
+}
+
+func ensurePrivateSocketDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	st, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return fmt.Errorf("socket dir %s is not a private directory", dir)
+	}
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok && sys.Uid != uint32(os.Getuid()) {
+		return fmt.Errorf("socket dir %s is owned by uid %d, want %d", dir, sys.Uid, os.Getuid())
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("chmod socket dir: %w", err)
+	}
+	return nil
+}
 
 type unixServerConn struct {
 	net.Conn
@@ -57,15 +108,9 @@ func NewLocalIPCServer(endpointName string, tickets *journal.TicketStore, handle
 	return newUnixIPCServer(endpointName, tickets, handler, 5*time.Second, allowed...)
 }
 func newUnixIPCServer(endpointName string, tickets *journal.TicketStore, handler IPCHandler, authTimeout time.Duration, allowed ...journal.ProcessIdentity) (*LocalIPCServer, error) {
-	sockPath := endpointName
-	if !filepath.IsAbs(sockPath) {
-		sockPath = filepath.Join(os.TempDir(), fmt.Sprintf("reims-nm-%d", os.Getuid()), endpointName+".sock")
-	}
-	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
+	sockPath := unixSocketPath(endpointName)
+	if err := ensurePrivateSocketDir(filepath.Dir(sockPath)); err != nil {
 		return nil, err
-	}
-	if err := os.Chmod(filepath.Dir(sockPath), 0o700); err != nil {
-		return nil, fmt.Errorf("chmod socket dir: %w", err)
 	}
 	if st, err := os.Lstat(sockPath); err == nil {
 		if st.Mode()&os.ModeSocket == 0 {
@@ -160,10 +205,7 @@ func (s *LocalIPCServer) Close() {
 }
 
 func dialLocalIPC(ctx context.Context, endpointName, ticket string, expected *journal.ProcessIdentity) (*LocalIPCClient, error) {
-	sockPath := endpointName
-	if !filepath.IsAbs(sockPath) {
-		sockPath = filepath.Join(os.TempDir(), fmt.Sprintf("reims-nm-%d", os.Getuid()), endpointName+".sock")
-	}
+	sockPath := unixSocketPath(endpointName)
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", sockPath)
 	if err != nil {

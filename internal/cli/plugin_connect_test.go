@@ -55,7 +55,7 @@ func TestPluginConnectRootAndGeneration(t *testing.T) {
 		}
 		t.Cleanup(func() { c.Close() })
 		c.SetDeadline(time.Now().Add(4 * time.Second))
-		err = verifyPluginHost(ctx, c, control.ConnectHello{Version: control.ConnectVersion, DataRoot: root, Explicit: true}, "p", "mcp")
+		_, err = verifyPluginHost(ctx, c, control.ConnectHello{Version: control.ConnectVersion, DataRoot: root, Explicit: true}, "p", "mcp")
 		if !errors.Is(err, want) {
 			t.Fatalf("verify %q: %v, want %v", root, err, want)
 		}
@@ -138,7 +138,7 @@ func TestPluginConnectLegacyCompatibility(t *testing.T) {
 			done <- err == nil && req.Hello != nil && req.Hello.DataRoot == tc.dir && req.Hello.Explicit == tc.explicit && len(req.Message) == 0 && req.PluginID == "p" && req.Channel == "mcp"
 			_ = json.NewEncoder(old).Encode(control.Response{Error: control.LegacyMissingMessage})
 		}()
-		err := verifyPluginHost(t.Context(), c, control.ConnectHello{Version: control.ConnectVersion, DataRoot: tc.dir, Explicit: tc.explicit}, "p", "mcp")
+		_, err := verifyPluginHost(t.Context(), c, control.ConnectHello{Version: control.ConnectVersion, DataRoot: tc.dir, Explicit: tc.explicit}, "p", "mcp")
 		c.Close()
 		if !<-done || !errors.Is(err, tc.want) {
 			t.Fatalf("legacy explicit %v: got %v, want %v", tc.explicit, err, tc.want)
@@ -155,10 +155,36 @@ func TestPluginConnectRejectsIncompleteOrMixedAck(t *testing.T) {
 			_ = json.NewDecoder(server).Decode(&req)
 			_, _ = server.Write([]byte(resp + "\n"))
 		}()
-		err := verifyPluginHost(t.Context(), client, control.ConnectHello{Version: 1, DataRoot: t.TempDir()}, "p", "mcp")
+		_, err := verifyPluginHost(t.Context(), client, control.ConnectHello{Version: 1, DataRoot: t.TempDir()}, "p", "mcp")
 		client.Close()
 		if !errors.Is(err, control.ErrHostUpgrade) {
 			t.Fatal(resp, err)
 		}
+	}
+}
+
+func TestPluginConnectPreservesCoalescedFramesAfterAck(t *testing.T) {
+	client, server := net.Pipe()
+	go func() {
+		defer server.Close()
+		var req control.Request
+		if err := json.NewDecoder(server).Decode(&req); err != nil {
+			return
+		}
+		_, _ = server.Write([]byte("{\"ack\":{\"version\":1,\"control_gen\":1}}\n{\"message\":{\"jsonrpc\":\"2.0\",\"result\":\"ok\"}}\n"))
+		var closeReq control.Request
+		_ = json.NewDecoder(server).Decode(&closeReq)
+	}()
+	reader, err := verifyPluginHost(t.Context(), client, control.ConnectHello{Version: control.ConnectVersion, DataRoot: t.TempDir()}, "p", "mcp")
+	if err != nil {
+		client.Close()
+		t.Fatalf("verifyPluginHost: %v", err)
+	}
+	var out, errOut strings.Builder
+	if err := runPluginConnect(t.Context(), client, reader, strings.NewReader(""), &out, &errOut, "p", "mcp"); err != nil {
+		t.Fatalf("runPluginConnect: %v", err)
+	}
+	if strings.TrimSpace(out.String()) != `{"jsonrpc":"2.0","result":"ok"}` {
+		t.Fatalf("coalesced frame lost: out=%q err=%q", out.String(), errOut.String())
 	}
 }

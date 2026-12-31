@@ -48,7 +48,11 @@ func TestFirstRunPluginAndAutoInstallControlIsolation(t *testing.T) {
 		t.Helper()
 		server, err := control.ListenWithOptions(name, func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
 			return json.RawMessage("true"), nil
-		}, control.Options{InitialGeneration: 1, OnSessionStart: func(string) { sessions.Add(1) }})
+		}, control.Options{
+			InitialGeneration: 1,
+			CheckRoot:         func(string, uint64) error { return nil },
+			OnSessionStart:    func(string) { sessions.Add(1) },
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -76,6 +80,10 @@ func TestFirstRunPluginAndAutoInstallControlIsolation(t *testing.T) {
 	start(control.PipeName(), &isolated)
 	conn, err := dialPluginControl(ctx, root)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyPluginHost(ctx, conn, control.ConnectHello{Version: control.ConnectVersion, DataRoot: root}, "p", "mcp"); err != nil {
+		conn.Close()
 		t.Fatal(err)
 	}
 	conn.Close()

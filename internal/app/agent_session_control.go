@@ -517,6 +517,11 @@ func (a *App) activeAgentSessions() []AgentSessionView {
 
 func (a *App) syncTakeoverTargets(request ...context.Context) {
 	ctx := sessionRequest(request...)
+	if _, ok := ctx.Deadline(); !ok && ctx.Err() == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+	}
 	if ctx.Err() == nil {
 		syncTargets(a, ctx, true)
 	}

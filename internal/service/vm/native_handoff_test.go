@@ -273,11 +273,29 @@ func TestAbortRecoveryNeverClosesForeignOrPendingJournal(t *testing.T) {
 }
 
 func TestAbortRecoveryClosesRestoreHostAndRelaunchWailsStates(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, st := range []journal.SessionState{journal.StateRestoreHost, journal.StateRelaunchWails} {
 		t.Run(string(st), func(t *testing.T) {
+			job, err := prociso.NewRuntimeJob()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer job.Close()
+			proc, err := prociso.SpawnInRuntimeJob(job, exe, []string{"-test.run=^TestDoesNotExistForAbortRecovery$"}, t.TempDir(), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer proc.Close()
+			exited, err := proc.Wait(5 * time.Second)
+			if err != nil || !exited {
+				t.Fatalf("spawn exited probe: exited=%v err=%v", exited, err)
+			}
 			store := journal.NewStore(t.TempDir())
 			j := journal.NewSessionJournal("nm-abort-" + string(st))
-			j.Agent = journal.ProcessIdentity{PID: 99, CreateTime100ns: 123456}
+			j.Agent = journal.ProcessIdentity{PID: proc.PID, CreateTime100ns: 123456}
 			j.State = st
 			if err := store.Save(&j); err != nil {
 				t.Fatal(err)

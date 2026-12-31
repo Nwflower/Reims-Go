@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { parseAppError, type ParsedAppError } from '../../i18n'
+import { parseAppError, type I18nKey, type ParsedAppError } from '../../i18n'
 import { useNetworkPlan } from '../../lib/useNetworkPlan'
 import type { Locale, VMDetail, VMNetworkSettings } from '../../types'
 import { api } from '../../wails'
@@ -72,6 +72,12 @@ export function useVMNetworkConfig({ name, locale, running, disabled, editor, de
     state, mode, uplink, running, disabled: !available || disabled || busy, custom, quick,
     planBlocked: planning || !!planError,
   })
+  const wirelessLocked = !state || disabled || busy || running || state.running || controls.changed || state.recovery_pending
+  const wifiLocked = wirelessLocked || !!state?.bluetooth_enabled || (!state?.wifi_enabled && !state?.wifi_available)
+  const bluetoothLocked = wirelessLocked || (!state?.bluetooth_enabled &&
+    (!state?.bluetooth_available || !state?.wifi_enabled || custom || mode === 'off'))
+  const bluetoothHint: I18nKey = controls.active ? 'bluetoothStopHint' : !state?.bluetooth_available ? 'bluetoothRuntimeHint'
+    : !state.wifi_enabled ? 'bluetoothWiFiHint' : 'bluetoothScanHint'
 
   function changeMode(next: Mode) {
     if (controls.modeDisabled) return
@@ -96,14 +102,14 @@ export function useVMNetworkConfig({ name, locale, running, disabled, editor, de
     onBusy?.(value)
   }
 
-  async function apply() {
-    if (!controls.canApply || applying.current) return
+  async function saveNetwork(change: () => Promise<VMNetworkSettings>) {
+    if (applying.current) return
     const seq = ++request.current
     applying.current = true
     changeBusy(true)
     setError(null)
     try {
-      const next = await api.ApplyVMNetwork(name, mode, quick && mode !== 'bridge' ? '' : uplink)
+      const next = await change()
       if (seq !== request.current) return
       update(next, false)
       onSaved()
@@ -124,8 +130,28 @@ export function useVMNetworkConfig({ name, locale, running, disabled, editor, de
     }
   }
 
+  function apply() {
+    if (controls.canApply) return saveNetwork(() => api.ApplyVMNetwork(name, mode, quick && mode !== 'bridge' ? '' : uplink))
+  }
+
+  function setWiFi(enabled: boolean) {
+    if (wifiLocked) return
+    return saveNetwork(async () => {
+      await api.ApplyVMSettings({ name, wireless: enabled })
+      return api.GetVMNetworkSettings(name)
+    })
+  }
+
+  function setBluetooth(enabled: boolean) {
+    if (bluetoothLocked) return
+    return saveNetwork(async () => {
+      await api.ApplyVMSettings({ name, env: [`REIMS_VGPU_WINDOWS_BLUETOOTH_SCAN=${enabled ? '1' : ''}`] })
+      return api.GetVMNetworkSettings(name)
+    })
+  }
+
   return {
     ...controls, state, mode, uplink, busy, error, custom, plan, planning, planError,
-    changeMode, changeUplink, changeBusy, refreshPlan, apply, cancel,
+    changeMode, changeUplink, changeBusy, refreshPlan, apply, cancel, setWiFi, setBluetooth, wifiLocked, bluetoothLocked, bluetoothHint,
   }
 }

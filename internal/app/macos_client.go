@@ -509,7 +509,13 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 	if err != nil {
 		return nil, err
 	}
-	name := d.Name
+	vm, _ := reims.ReadVMToml(d.Directory)
+	pinned, _ := vm.ExtraEnv(reims.WindowsWiFiBridgeAdapter)
+	wirelessGuest := vm.WirelessEnabled() && pinned != ""
+	if wirelessGuest && (!adapter.Wireless || adapterGUIDKey(adapter.GUID) != adapterGUIDKey(pinned) ||
+		!active.Manifest.HasCapability("windows-wifi-bridge-v1")) {
+		return nil, networkmsg.Error("wifi_unavailable", nil)
+	}
 	a.net.packetMu.Lock()
 	defer a.net.packetMu.Unlock()
 	if a.net.packetBridgesStopped {
@@ -519,11 +525,12 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 		a.net.packetBridges = map[string]*packetbridge.Bridge{}
 	}
 	socketPath = normalizeSocketPath(socketPath)
-	if existing := a.net.packetBridges[name]; existing != nil {
+	if existing := a.net.packetBridges[d.Name]; existing != nil {
 		cfg := existing.Config()
 		sameWireless := cfg.Wireless != nil && *cfg.Wireless == adapter.Wireless
 		if adapterGUIDKey(cfg.AdapterGUID) == adapterGUIDKey(adapter.GUID) &&
 			sameWireless &&
+			cfg.LearnPrivateMAC == wirelessGuest &&
 			cfg.GuestMAC == mac &&
 			sameSocketPath(cfg.SocketPath, socketPath) &&
 			cfg.Port == port &&
@@ -532,23 +539,24 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 			return existing, nil
 		}
 		existing.Close()
-		delete(a.net.packetBridges, name)
+		delete(a.net.packetBridges, d.Name)
 	}
 	wireless := adapter.Wireless
 	bridge, err := packetbridge.Open(packetbridge.Config{
-		AdapterGUID:  adapter.GUID,
-		AdapterIndex: adapter.Index,
-		GuestMAC:     mac,
-		Port:         port,
-		SocketPath:   socketPath,
-		VMDir:        d.Directory,
-		QEMUPath:     active.QemuPath(),
-		Wireless:     &wireless,
+		AdapterGUID:     adapter.GUID,
+		AdapterIndex:    adapter.Index,
+		GuestMAC:        mac,
+		Port:            port,
+		SocketPath:      socketPath,
+		VMDir:           d.Directory,
+		QEMUPath:        active.QemuPath(),
+		Wireless:        &wireless,
+		LearnPrivateMAC: wirelessGuest,
 	})
 	if err != nil {
 		return nil, err
 	}
-	a.net.packetBridges[name] = bridge
+	a.net.packetBridges[d.Name] = bridge
 	return bridge, nil
 }
 

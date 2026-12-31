@@ -841,6 +841,10 @@ export namespace app {
 	    notes: string[];
 	    mode: string;
 	    running: boolean;
+	    wifi_enabled: boolean;
+	    wifi_available: boolean;
+	    bluetooth_enabled: boolean;
+	    bluetooth_available: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new VMNetworkSettings(source);
@@ -856,6 +860,10 @@ export namespace app {
 	        this.notes = source["notes"];
 	        this.mode = source["mode"];
 	        this.running = source["running"];
+	        this.wifi_enabled = source["wifi_enabled"];
+	        this.wifi_available = source["wifi_available"];
+	        this.bluetooth_enabled = source["bluetooth_enabled"];
+	        this.bluetooth_available = source["bluetooth_available"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -3746,6 +3754,7 @@ export namespace reims {
 	    audio?: boolean;
 	    audio_backend?: string;
 	    network?: boolean;
+	    wireless?: boolean;
 	    ssh_port?: number;
 	    stop_timeout?: number;
 	    extra_args?: string;
@@ -3777,6 +3786,7 @@ export namespace reims {
 	        this.audio = source["audio"];
 	        this.audio_backend = source["audio_backend"];
 	        this.network = source["network"];
+	        this.wireless = source["wireless"];
 	        this.ssh_port = source["ssh_port"];
 	        this.stop_timeout = source["stop_timeout"];
 	        this.extra_args = source["extra_args"];

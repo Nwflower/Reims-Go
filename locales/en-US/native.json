@@ -35,6 +35,8 @@
   "network.err.custom_topology": "A custom network topology exists. Resolve the main net0 configuration before switching modes",
   "network.err.stop_first": "Shut down this VM to change network mode or recover incomplete settings. Running bridged VMs can change uplinks",
   "network.err.config_save": "The network configuration could not be saved",
+  "network.err.wifi_unavailable": "Virtual Wi-Fi needs a compatible Windows runtime and reims-vgpu graphics. Bridging also needs a connected WLAN adapter",
+  "network.err.wifi_disable_first": "Turn off virtual Wi-Fi before changing the network mode or bridged uplink",
   "network.err.vm_lock": "Could not lock VM {name}. Wait for other operations to finish and retry",
   "network.err.vm_list_changed": "The VM list changed. Apply the network settings again",
   "network.err.vm_directory_changed": "The directory of VM {name} changed. Apply the network settings again",

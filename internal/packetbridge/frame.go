@@ -27,6 +27,42 @@ func newTranslator(guest, host net.HardwareAddr, translateMAC bool) *translator 
 	}
 }
 
+func (b *Bridge) activeTranslator() *translator {
+	if t := b.privateTranslator.Load(); t != nil {
+		return t
+	}
+	return b.translator
+}
+
+// Each wireless socket has one MAC at a time. Reset address learning when
+// macOS rotates it, so traffic for the previous address isn't redirected.
+func (b *Bridge) translatorForFrame(frame []byte) *translator {
+	t := b.activeTranslator()
+	if t == nil || len(frame) < 14 {
+		return nil
+	}
+	source := frame[6:12]
+	if bytes.Equal(source, t.guest) {
+		return t
+	}
+	if !b.cfg.LearnPrivateMAC || !validFrameType(frame) ||
+		(!bytes.Equal(source, b.translator.guest) && source[0]&3 != 2) || bytes.Equal(source, t.host) {
+		return nil
+	}
+	if b.hub != nil {
+		b.hub.mu.Lock()
+		defer b.hub.mu.Unlock()
+		for _, peer := range b.hub.snapshotBridges() {
+			if peer != b && (bytes.Equal(source, peer.translator.guest) || bytes.Equal(source, peer.activeTranslator().guest)) {
+				return nil
+			}
+		}
+	}
+	next := newTranslator(source, t.host, t.translateMAC)
+	b.privateTranslator.Store(next)
+	return next
+}
+
 func (t *translator) learn(ip []byte) {
 	addr, ok := netip.AddrFromSlice(ip)
 	if !ok || addr.IsUnspecified() || addr.IsMulticast() {

@@ -1,10 +1,11 @@
-package reims
+// Package helpprobe caches capabilities advertised by a runtime executable.
+package helpprobe
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,24 +23,35 @@ type helpProbeCall struct {
 }
 
 // Each option owns its cache. Only successful help invocations are cached.
-type helpProbe struct {
+type Probe struct {
 	command string
 	option  *regexp.Regexp
+	run     func(context.Context, []string, string, ...string) ([]byte, error)
 	mu      sync.Mutex
 	cache   map[helpProbeKey]bool
 	pending map[helpProbeKey]*helpProbeCall
 }
 
-func newHelpProbe(command, flag string) *helpProbe {
-	return &helpProbe{
+var ansiCSI = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+
+func New(command, flag string, run func(context.Context, []string, string, ...string) ([]byte, error)) *Probe {
+	return &Probe{
 		command: command,
 		option:  regexp.MustCompile("(?m)(?:^|\\s)" + regexp.QuoteMeta(flag) + "(?:\\s|,|=|$)"),
+		run:     run,
 		cache:   make(map[helpProbeKey]bool),
 		pending: make(map[helpProbeKey]*helpProbeCall),
 	}
 }
 
-func (p *helpProbe) check(binaryPath string, env []string) (bool, error) {
+func (p *Probe) Check(binaryPath string, env []string) (bool, error) {
+	return p.CheckContext(context.Background(), binaryPath, env)
+}
+
+func (p *Probe) CheckContext(ctx context.Context, binaryPath string, env []string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	binaryPath = strings.TrimSpace(binaryPath)
 	if binaryPath == "" {
 		return false, os.ErrNotExist
@@ -56,22 +68,30 @@ func (p *helpProbe) check(binaryPath string, env []string) (bool, error) {
 	}
 	if call := p.pending[key]; call != nil {
 		p.mu.Unlock()
-		<-call.done
-		return call.ok, call.err
+		select {
+		case <-call.done:
+			return call.ok, call.err
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
 	}
 	call := &helpProbeCall{done: make(chan struct{})}
 	p.pending[key] = call
 	p.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	var output bytes.Buffer
-	client := Client{Binary: binaryPath, Env: env}
-	err = client.runWithEnv(ctx, "NO_COLOR=1", &output, &output, p.command, "--help")
+	if env == nil {
+		env = os.Environ()
+	}
+	output, err := p.run(ctx, append(slices.Clip(env), "NO_COLOR=1"), binaryPath, p.command, "--help")
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	p.mu.Lock()
 	call.err = err
 	if err == nil {
-		call.ok = p.option.Match(ansiCSI.ReplaceAll(output.Bytes(), nil))
+		call.ok = p.option.Match(ansiCSI.ReplaceAll(output, nil))
 		p.cache[key] = call.ok
 	}
 	delete(p.pending, key)

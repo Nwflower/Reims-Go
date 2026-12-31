@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "Intel macOS 虚拟机可在兼容的 Windows 运行时和 NAT 模式下启用虚拟 Wi-Fi 预览，冷启动后通过系统设置扫描热点。桥接 WLAN 会说明宿主机出口与客体无线网卡的区别。",
+  "en": "Intel macOS VMs can opt into a virtual Wi-Fi preview with NAT and a compatible Windows runtime, then scan from System Settings after a cold boot. Bridged WLAN now explains which option exposes a guest Wi-Fi interface."
+}

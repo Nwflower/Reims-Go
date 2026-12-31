@@ -35,6 +35,8 @@
   "network.err.custom_topology": "存在自定义网络拓扑，先整理主网络 net0 后再使用模式切换",
   "network.err.stop_first": "先关闭此虚拟机再切换网络模式或恢复未完成设置；正常运行的桥接支持更换出口",
   "network.err.config_save": "保存网络配置失败",
+  "network.err.wifi_unavailable": "虚拟 Wi-Fi 需要兼容的 Windows 运行时和 reims-vgpu 图形；桥接还需要已连接的 WLAN 网卡",
+  "network.err.wifi_disable_first": "切换网络模式或桥接出口前，请先关闭虚拟 Wi-Fi",
   "network.err.vm_lock": "无法锁定虚拟机 {name}，等待其他操作完成后重试",
   "network.err.vm_list_changed": "虚拟机列表已变化，重新应用网络设置",
   "network.err.vm_directory_changed": "虚拟机 {name} 的目录已变化，重新应用网络设置",

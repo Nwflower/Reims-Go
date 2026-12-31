@@ -492,6 +492,15 @@ func needsAutoResolutionSync(cur reims.VMDetail, configured, resolution string) 
 // ApplyVMOptions saves the settings batch while the caller holds the VM operation lock.
 func ApplyVMOptions(ctx context.Context, c *reims.Client, cur reims.VMDetail, opts reims.SetOpts, stdout, stderr io.Writer, applyGuestLang func(reims.VMDetail) error) (err error) {
 	live := cur.State == "running" || cur.State == "paused"
+	if opts.Wireless != nil {
+		if cur.State != "stopped" {
+			return i18n.NewCodedError(c.Locale, "E_NETWORK_STOP_FIRST", "network.err.stop_first", nil, nil)
+		}
+		if *opts.Wireless && (cmp.Or(opts.Graphics, cur.Graphics) != "reims-vgpu" ||
+			opts.Network != nil || opts.ExtraArgs != nil || !supportsWiFiMode(ctx, c, cur.NetworkMode)) {
+			return i18n.NewCodedError(c.Locale, "E_NETWORK_WIFI_UNAVAILABLE", "network.err.wifi_unavailable", nil, nil)
+		}
+	}
 	prevDisplay := vmstart.ReadVMDisplay(cur.Directory)
 	cur.AutoResolution = prevDisplay.AutoResolution
 	cur.LockAspectRatio = prevDisplay.LockAspectRatio
@@ -587,6 +596,17 @@ func ApplyVMOptions(ctx context.Context, c *reims.Client, cur reims.VMDetail, op
 		*outcome = settingsOutcome(cur, opts, nextDisplay, live)
 	}
 	return nil
+}
+
+func supportsWiFiMode(ctx context.Context, c *reims.Client, mode string) bool {
+	switch mode {
+	case "nat":
+		return c.SupportsNativeWiFi(ctx)
+	case "bridge":
+		return c.SupportsNativeWiFiBridge(ctx)
+	default:
+		return false
+	}
 }
 
 func settingsOutcome(cur reims.VMDetail, applied reims.SetOpts, display vmstart.VMDisplayConfig, live bool) SettingsOutcome {

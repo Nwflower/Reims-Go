@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/reims/qemuargs"
 )
 
 // PacketBridgeID 是管理器主联网通道，区别于 Guest Tools 的专用管理通道。
@@ -18,109 +19,10 @@ func networkError(key string, cause error) *i18n.CodedError {
 	return i18n.NewCodedError(i18n.EnUS, "E_NETWORK_"+strings.ToUpper(key), "network.err."+key, nil, cause)
 }
 
-// ShellArgs 按上游 shlex 规则拆分参数，也支持 command 输出的注释与续行。
-// 完整命令可能包含 OSK，调用方不得记录输入或错误参数。
-func ShellArgs(s string) ([]string, error) {
-	var args []string
-	var word strings.Builder
-	var quote byte
-	started := false
-	flush := func() {
-		if started {
-			args = append(args, word.String())
-			word.Reset()
-			started = false
-		}
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if quote == '\'' {
-			if c == '\'' {
-				quote = 0
-			} else {
-				word.WriteByte(c)
-			}
-			continue
-		}
-		if c == '\\' && i+1 < len(s) {
-			next := s[i+1]
-			if next == '\n' {
-				i++
-				continue
-			}
-			if quote == 0 || strings.ContainsRune("\"\\$`", rune(next)) {
-				word.WriteByte(next)
-				started = true
-				i++
-				continue
-			}
-		}
-		if quote == '"' {
-			if c == '"' {
-				quote = 0
-			} else {
-				word.WriteByte(c)
-			}
-			continue
-		}
-		if c == '\'' || c == '"' {
-			quote = c
-			started = true
-			continue
-		}
-		if c == '#' && !started {
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
-			continue
-		}
-		if strings.ContainsRune(" \t\r\n", rune(c)) {
-			flush()
-			continue
-		}
-		if c == '\\' && i == len(s)-1 {
-			return nil, networkError("args_escape", nil)
-		}
-		word.WriteByte(c)
-		started = true
-	}
-	if quote != 0 {
-		return nil, networkError("args_quote", nil)
-	}
-	flush()
-	return args, nil
-}
-
-func JoinShellArgs(args []string) string {
-	quoted := make([]string, len(args))
-	for i, arg := range args {
-		if arg != "" && !strings.ContainsAny(arg, " \t\r\n'\"\\#$`;|&()<>") {
-			quoted[i] = arg
-		} else {
-			quoted[i] = "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
-		}
-	}
-	return strings.Join(quoted, " ")
-}
-
-func qemuFields(s string) []string {
-	return strings.Split(strings.ReplaceAll(s, ",,", "\x00"), ",")
-}
-
-func qemuField(s, key string) string {
-	var value string
-	found := false
-	for _, part := range qemuFields(s) {
-		if strings.HasPrefix(part, key+"=") {
-			if found {
-				return "\x00duplicate"
-			}
-			found = true
-			value = strings.ReplaceAll(strings.TrimPrefix(part, key+"="), "\x00", ",")
-		}
-	}
-	return value
-}
+func ShellArgs(s string) ([]string, error) { return qemuargs.ShellArgs(s) }
+func JoinShellArgs(args []string) string   { return qemuargs.JoinShellArgs(args) }
+func qemuFields(s string) []string         { return qemuargs.Fields(s) }
+func qemuField(s, key string) string       { return qemuargs.Field(s, key) }
 
 type mainNetwork struct {
 	backend, device   string
@@ -289,7 +191,43 @@ func VerifyNetworkCommand(command, mode string) error {
 			return nil
 		}
 	}
+	if mode == "nat" && n.backends == 1 && n.devices == 0 && strings.HasPrefix(n.backend, "user,") && hasWirelessNATHub(args) {
+		return nil
+	}
 	return networkError("args_generated_mismatch", nil)
+}
+
+func hasWirelessNATHub(args []string) bool {
+	want := map[string]string{
+		"lan0":   "hubport,id=lan0,hubid=0,netdev=net0",
+		"wired0": "hubport,id=wired0,hubid=0",
+		"wifi0":  "hubport,id=wifi0,hubid=0",
+	}
+	var wired, wifi int
+	for i := 0; i+1 < len(args); i++ {
+		value := args[i+1]
+		switch args[i] {
+		case "-netdev":
+			id := qemuField(value, "id")
+			switch id {
+			case "lan0", "wired0", "wifi0":
+				if want[id] != value {
+					return false
+				}
+				delete(want, id)
+			}
+		case "-device":
+			switch {
+			case strings.HasPrefix(value, "virtio-net-pci,") && qemuField(value, "id") == "net0" && qemuField(value, "netdev") == "wired0":
+				wired++
+			case strings.HasPrefix(value, "reims-wlan,") && qemuField(value, "id") == "wlan" &&
+				qemuField(value, "netdev") == "wifi0" && qemuField(value, "wired") == "wired0" &&
+				qemuField(value, "radio") == "native-wifi":
+				wifi++
+			}
+		}
+	}
+	return len(want) == 0 && wired == 1 && wifi == 1
 }
 
 func packetBackendPort(backend string) int {

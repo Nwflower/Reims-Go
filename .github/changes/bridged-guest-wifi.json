@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "为支持桥接虚拟 Wi-Fi 的 Windows 运行时提供配置开关。macOS 通过所选宿主 WLAN 扫描并跟随 Windows 的热点关联，数据经 Npcap 转发。",
+  "en": "Add a virtual Wi-Fi switch for compatible Windows bridge runtimes. macOS scans and follows the selected Windows WLAN connection, with data carried over Npcap."
+}

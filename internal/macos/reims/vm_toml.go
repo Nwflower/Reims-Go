@@ -82,6 +82,12 @@ func (d VMTomlDoc) NetworkEnabled() (bool, bool) {
 	return b, ok
 }
 
+func (d VMTomlDoc) WirelessEnabled() bool {
+	v, _ := lookupCaseInsensitive(d.root, "wireless")
+	enabled, _ := v.(bool)
+	return enabled
+}
+
 // NetworkMAC returns [network].mac (case-insensitive section & key matching)
 // if present, unambiguous, and a string.
 func (d VMTomlDoc) NetworkMAC() (string, bool) {

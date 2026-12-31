@@ -108,6 +108,21 @@ func TestNetworkModesAndUnixTokens(t *testing.T) {
 	}
 }
 
+func TestVerifyWirelessNATCommand(t *testing.T) {
+	const command = "qemu-system-x86_64 -netdev user,id=net0 " +
+		"-netdev hubport,id=lan0,hubid=0,netdev=net0 " +
+		"-netdev hubport,id=wired0,hubid=0 -netdev hubport,id=wifi0,hubid=0 " +
+		"-device virtio-net-pci,netdev=wired0,id=net0,addr=0x3 " +
+		"-device reims-wlan,id=wlan,netdev=wifi0,wired=wired0,radio=native-wifi,addr=0x1c"
+	if err := VerifyNetworkCommand(command, "nat"); err != nil {
+		t.Fatal(err)
+	}
+	disconnected := strings.Replace(command, "id=lan0,hubid=0,netdev=net0", "id=lan0,hubid=0", 1)
+	if err := VerifyNetworkCommand(disconnected, "nat"); err == nil {
+		t.Fatal("accepted a Wi-Fi hub disconnected from the NAT backend")
+	}
+}
+
 func TestReadNetworkRecordAndVMConfig(t *testing.T) {
 	dir := t.TempDir()
 

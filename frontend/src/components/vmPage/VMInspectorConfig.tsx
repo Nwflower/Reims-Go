@@ -120,7 +120,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
     active: netActive, custom: netIsCustom, changed: netDirty, canSwitchUplink, canRepair: canRepairNet,
     modeDisabled: netModeDisabled, uplinkDisabled: netUplinkDisabled, canApply: canApplyNet,
     plan, planning, planError, apply: applyNetwork, cancel: cancelNetwork,
-    changeMode, changeUplink, changeBusy, refreshPlan,
+    changeMode, changeUplink, changeBusy, refreshPlan, setWiFi, setBluetooth, wifiLocked, bluetoothLocked, bluetoothHint,
   } = useVMNetworkConfig({
     name: vmName, locale, running, detail: matchedDetail, editor: 'inspector',
     disabled: !matchedDetail || detailStale || suspended, onSaved,
@@ -355,7 +355,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
                     label={tr('inspectorFieldHostNIC')}
                     value={netUplink}
                     options={nicOptions}
-                    disabled={netUplinkDisabled}
+                    disabled={netUplinkDisabled || netInfo?.wifi_enabled}
                     onChange={changeUplink}
                   />
                 ) : (
@@ -363,6 +363,38 @@ export const VMInspectorConfig: React.FC<Props> = ({
                 )}
               </div>
               {netActive && canSwitchUplink && <div className="insp-field-hint">{tr('bridgeLiveSwitchHint')}</div>}
+            </div>
+          )}
+
+          {host.os === 'windows' && netInfo && ((!netIsCustom && netMode !== 'off') || netInfo.wifi_enabled) && (
+            <div className="insp-field-block has-sep">
+              <div className="insp-field-top">
+                <span className="insp-field-label">{tr('wifiTitle')}</span>
+                <Switch
+                  label={tr('wifiTitle')}
+                  checked={netInfo.wifi_enabled}
+                  disabled={formDisabled || wifiLocked}
+                  onChange={(enabled) => { void setWiFi(enabled) }}
+                />
+              </div>
+              <div className="insp-field-hint">{tr(netMode === 'bridge' ? (netInfo.wifi_available ? 'wifiBridgeHint' : 'wifiBridgeRuntimeHint') : (netInfo.wifi_available ? 'wifiScanHint' : 'wifiRuntimeHint'))}</div>
+              {netActive && <div className="insp-field-hint">{tr('wifiStopHint')}</div>}
+              {!netActive && netInfo.bluetooth_enabled && <div className="insp-field-hint">{tr('bluetoothDisableFirst')}</div>}
+            </div>
+          )}
+
+          {host.os === 'windows' && netInfo && ((!netIsCustom && netMode !== 'off') || netInfo.bluetooth_enabled) && (
+            <div className="insp-field-block has-sep">
+              <div className="insp-field-top">
+                <span className="insp-field-label">{tr('bluetoothTitle')}</span>
+                <Switch
+                  label={tr('bluetoothTitle')}
+                  checked={!!netInfo.bluetooth_enabled}
+                  disabled={formDisabled || bluetoothLocked}
+                  onChange={(enabled) => { void setBluetooth(enabled) }}
+                />
+              </div>
+              <div className="insp-field-hint">{tr(bluetoothHint)}</div>
             </div>
           )}
 

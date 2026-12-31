@@ -106,6 +106,42 @@ func buildNDPFrame(dstMAC, srcMAC []byte, srcIP, dstIP, targetIP net.IP, icmpTyp
 	return f
 }
 
+func TestWiFiBridgeTracksPrivateMAC(t *testing.T) {
+	host := mustMAC(t, "00:10:20:30:40:50")
+	base := mustMAC(t, "52:54:00:00:00:01")
+	first := mustMAC(t, "02:00:00:00:00:02")
+	second := mustMAC(t, "06:00:00:00:00:03")
+	peer := mustMAC(t, "00:01:02:03:04:05")
+	guestIP, peerIP := []byte{192, 168, 1, 21}, []byte{192, 168, 1, 1}
+	b := &Bridge{cfg: Config{LearnPrivateMAC: true}, translator: newTranslator(base, host, true)}
+	request := buildARPFrame(peer, first, first, guestIP, peer, peerIP, 1)
+	tx := b.translatorForFrame(request)
+	if tx == nil {
+		t.Fatal("rejected a valid private MAC")
+	}
+	out, ok := tx.outbound(request)
+	if !ok || !bytes.Equal(out[6:12], host) {
+		t.Fatal("private guest frames must use the physical adapter MAC on the uplink")
+	}
+	reply := buildARPFrame(host, peer, peer, peerIP, host, guestIP, 2)
+	in, ok := b.activeTranslator().inbound(reply)
+	if !ok || !bytes.Equal(in[:6], first) || !bytes.Equal(in[32:38], first) {
+		t.Fatal("reply was not addressed to the active private MAC")
+	}
+	rotate := buildARPFrame(peer, second, second, []byte{192, 168, 1, 22}, peer, peerIP, 1)
+	if b.translatorForFrame(rotate) == nil {
+		t.Fatal("failed to accept a rotated private MAC")
+	}
+	if _, ok := b.activeTranslator().inbound(reply); ok {
+		t.Fatal("forwarded a reply for the previous IP after rotation")
+	}
+	b.cfg.LearnPrivateMAC = false
+	b.privateTranslator.Store(nil)
+	if b.translatorForFrame(request) != nil {
+		t.Fatal("accepted a private source MAC on an ordinary bridge")
+	}
+}
+
 func TestTranslatorWiredL2PassThrough(t *testing.T) {
 	guest := mustMAC(t, "52:54:00:11:22:33")
 	host := mustMAC(t, "02:00:00:00:00:f0")

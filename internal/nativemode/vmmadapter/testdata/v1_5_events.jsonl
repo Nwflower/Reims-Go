@@ -1,4 +1,4 @@
-{"schema":"reims.control.v1_5.corpus","version":"1.5.0","engine_contract":"vmm-core/src/control/{events,wire}.rs"}
+{"schema":"reims.control.v1_5.corpus","version":"1.5.0","engine_contract":"fyrun-control/src/protocol/{events,wire}.rs"}
 {"case":"ready_v1","line":{"event":"ready","protocol":1,"pid":21768,"forwards":[]}}
 {"case":"hello_headless_tahoe","line":{"id":1,"result":{"capabilities":["vm.load_state"],"pid":21768,"protocol":1,"version":"0.4.0-dev"}}}
 {"case":"hello_v1_5","line":{"id":1,"result":{"capabilities":["display.first_frame","display.window_state","input.hotkey","vm.load_state"],"pid":21768,"protocol":1,"version":"0.4.0-dev"}}}

@@ -48,7 +48,7 @@ type ControlClient struct {
 
 func StartControlClient(ctx context.Context, proc Process, onExit func(ExitStatus), stderrSink io.Writer) (*ControlClient, ReadyEvent, error) {
 	client, ready, err := vmmproto.StartControlClientWithDiagnostics(ctx, proc, onExit, stderrSink, func(event string) {
-		slog.Debug("reims-vmm: ignoring unknown control event", "event", event)
+		slog.Debug("fyrun: ignoring unknown control event", "event", event)
 	})
 	if err != nil {
 		return nil, ready, err

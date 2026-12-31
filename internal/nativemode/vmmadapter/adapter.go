@@ -43,7 +43,7 @@ type HostWindowProbe func(pid uint32) (hwnd uint64, visible bool, fullscreen boo
 // the OS level; errors MUST fail closed.
 type OSProcessAliveFunc func(pid uint32, createTime100ns int64) (bool, error)
 
-// Config configures a concrete reims-vmm RuntimeAdapter for supervisor.Supervisor.
+// Config configures a concrete FyRun RuntimeAdapter for supervisor.Supervisor.
 type Config struct {
 	VMConfig             vmmproto.VMConfig
 	VMDir                string
@@ -122,7 +122,7 @@ type Adapter struct {
 
 var _ supervisor.RuntimeAdapter = (*Adapter)(nil)
 
-// New constructs a vmmadapter.Adapter ready to supervise reims-vmm sessions.
+// New constructs a vmmadapter.Adapter ready to supervise fyrun sessions.
 func New(cfg Config) *Adapter {
 	base := supervisor.NewRuntimeAdapterBase(
 		cfg.ReadyTimeout, cfg.FirstFrameTimeout, cfg.ACPIShutdownTimeout, cfg.ForceShutdownTimeout,
@@ -225,7 +225,7 @@ func (a *Adapter) emitPromptBestEffort(ev supervisor.PromptEvent) {
 }
 
 // Launch probes runtime capabilities, builds D3-downgradable args,
-// spawns reims-vmm inside RuntimeJob (CREATE_SUSPENDED on Windows / dedicated
+// spawns fyrun inside RuntimeJob (CREATE_SUSPENDED on Windows / dedicated
 // PGID on Unix), records OS process identity before waiting for ready, and
 // completes the Control Plane v1 ready + hello handshake.
 func (a *Adapter) Launch(ctx context.Context, req supervisor.LaunchRequest) (supervisor.RuntimeLaunchInfo, error) {
@@ -253,12 +253,12 @@ func (a *Adapter) Launch(ctx context.Context, req supervisor.LaunchRequest) (sup
 	}
 	exe := a.cfg.VMMPath
 	if exe == "" {
-		exe = "reims-vmm.exe"
+		exe = "fyrun.exe"
 	}
 
 	rawProc, err := launcher.Launch(ctx, exe, args)
 	if err != nil {
-		return supervisor.RuntimeLaunchInfo{}, fmt.Errorf("launch reims-vmm: %w", err)
+		return supervisor.RuntimeLaunchInfo{}, fmt.Errorf("launch fyrun: %w", err)
 	}
 	proc := &singleWaitProcess{Process: rawProc}
 
@@ -379,7 +379,7 @@ func (a *Adapter) forwardControlEvents(gen uint64, sess *activeSession, events <
 				}
 				return
 			}
-			// Match frozen v1.5 / reims-vmm boot_window.rs action name strictly (P1-6).
+			// Match frozen v1.5 / fyrun boot_window.rs action name strictly (P1-6).
 			if ev.Event == "input.hotkey" && ev.Action == "native_exit_menu" {
 				a.emitPromptBestEffort(supervisor.PromptEvent{
 					Kind:       "hotkey",
@@ -464,7 +464,7 @@ func (a *Adapter) RequestGracefulShutdown(ctx context.Context, sessionGen uint64
 		return supervisor.GracefulNotSent, err
 	}
 	if sess.client == nil {
-		return supervisor.GracefulNotSent, errors.New("reims-vmm control client not initialized")
+		return supervisor.GracefulNotSent, errors.New("fyrun control client not initialized")
 	}
 	out, err := sess.client.RequestGracefulShutdown(ctx, a.cfg.ACPIShutdownTimeout)
 	return mapGracefulOutcome(out), err

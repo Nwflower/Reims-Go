@@ -58,7 +58,7 @@ var exactDenylist = map[string]bool{
 	"audiodg.exe": true, "wlanext.exe": true, "nvcontainer.exe": true,
 	"nvdisplay.container.exe": true, "igfxem.exe": true, "igfxtray.exe": true,
 	// Reims supervision & VM runtimes
-	"reims-go.exe": true, "reims-native-agent.exe": true, "reims-vmm.exe": true,
+	"reims-go.exe": true, "reims-native-agent.exe": true, "fyrun.exe": true,
 	"reims-ctl.exe": true, "reims-util.exe": true,
 }
 

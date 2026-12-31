@@ -116,7 +116,7 @@ func (w *DirWatcher) start(dirs []string, full bool, wait func([]windows.Handle)
 	handles := []windows.Handle{stop}
 	const names = windows.FILE_NOTIFY_CHANGE_FILE_NAME | windows.FILE_NOTIFY_CHANGE_DIR_NAME
 	for _, dir := range dirs {
-		// Driver-specific roots such as vms/linux-vmm are nested under vms.
+		// Driver-specific roots such as vms/linux-fyrun are nested under vms.
 		h, err := windows.FindFirstChangeNotification(dir, true, names)
 		if err == nil {
 			handles = append(handles, h)

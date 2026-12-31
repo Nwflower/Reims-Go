@@ -113,8 +113,8 @@ func TestNativeHandoffServiceEndToEndOverlayAckAndFailClosed(t *testing.T) {
 	err = svc.HandoffToNativeAgent(context.Background(), NativeHandoffRequest{
 		DataRoot:         root,
 		AgentExe:         "reims-native-agent.exe",
-		VMMExe:           "reims-vmm.exe",
-		ConfigPath:       "reims-vmm.json",
+		VMMExe:           "fyrun.exe",
+		ConfigPath:       "fyrun.json",
 		OverlayAckWait:   3 * time.Second,
 		CheckIndependent: func(context.Context) error { return nil },
 		SpawnAgent: func(_ string, args []string, _ string) (*prociso.ManagedProcess, error) {
@@ -157,8 +157,8 @@ func TestNativeHandoffServiceEndToEndOverlayAckAndFailClosed(t *testing.T) {
 	err = svc2.HandoffToNativeAgent(context.Background(), NativeHandoffRequest{
 		DataRoot:         root,
 		AgentExe:         "reims-native-agent.exe",
-		VMMExe:           "reims-vmm.exe",
-		ConfigPath:       "reims-vmm.json",
+		VMMExe:           "fyrun.exe",
+		ConfigPath:       "fyrun.json",
 		CheckIndependent: func(context.Context) error { return nil },
 		CommitShellQuit:  func() error { return nil },
 	})

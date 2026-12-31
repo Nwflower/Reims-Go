@@ -29,7 +29,7 @@ var (
 )
 
 // ConsoleEndpoint advertises that vmmdriver serves screenshots and input directly
-// via reims-vmm's Control Plane v1 virtio-gpu / virtio-input RPCs.
+// via FyRun's Control Plane v1 virtio-gpu / virtio-input RPCs.
 func (d *Driver) ConsoleEndpoint() string { return driver.ConsoleEndpointDriver }
 func (d *Driver) PasteCombo() string      { return "ctrl+v" }
 func (d *Driver) Keymap() string          { return "evdev" }
@@ -38,7 +38,7 @@ func (d *Driver) Keymap() string          { return "evdev" }
 func (d *Driver) ConsoleScreenshot(ctx context.Context, name string, req driver.ConsoleScreenshotRequest) (driver.ConsoleScreenshotResult, error) {
 	sess := d.getSession(name)
 	if sess == nil || sess.client == nil {
-		return driver.ConsoleScreenshotResult{}, fmt.Errorf("reims-vmm VM %q is not running", name)
+		return driver.ConsoleScreenshotResult{}, fmt.Errorf("fyrun VM %q is not running", name)
 	}
 	return sess.client.ConsoleScreenshot(ctx, req)
 }
@@ -149,7 +149,7 @@ func scaleImageNearest(src image.Image, dstW, dstH int) *image.NRGBA {
 func (d *Driver) ConsolePointer(ctx context.Context, name string, req driver.ConsolePointerRequest) error {
 	sess := d.getSession(name)
 	if sess == nil || sess.client == nil {
-		return fmt.Errorf("reims-vmm VM %q is not running", name)
+		return fmt.Errorf("fyrun VM %q is not running", name)
 	}
 	return sess.client.ConsolePointer(ctx, req)
 }
@@ -218,7 +218,7 @@ func (c *ControlClient) ConsolePointer(ctx context.Context, req driver.ConsolePo
 		return c.InputPointer(ctx, tx, ty, nextMask, 0)
 	case "scroll":
 		if req.Horizontal {
-			return errors.New("horizontal scroll is not supported by reims-vmm virtio-tablet")
+			return errors.New("horizontal scroll is not supported by fyrun virtio-tablet")
 		}
 		c.mu.Lock()
 		held := c.pointerButtons
@@ -233,7 +233,7 @@ func (c *ControlClient) ConsolePointer(ctx context.Context, req driver.ConsolePo
 func (d *Driver) ConsoleKey(ctx context.Context, name string, req driver.ConsoleKeyRequest) error {
 	sess := d.getSession(name)
 	if sess == nil || sess.client == nil {
-		return fmt.Errorf("reims-vmm VM %q is not running", name)
+		return fmt.Errorf("fyrun VM %q is not running", name)
 	}
 	return sess.client.ConsoleKey(ctx, req)
 }
@@ -276,7 +276,7 @@ func (c *ControlClient) ConsoleKey(ctx context.Context, req driver.ConsoleKeyReq
 func (d *Driver) ConsoleType(ctx context.Context, name, text string) (int, error) {
 	sess := d.getSession(name)
 	if sess == nil || sess.client == nil {
-		return 0, fmt.Errorf("reims-vmm VM %q is not running", name)
+		return 0, fmt.Errorf("fyrun VM %q is not running", name)
 	}
 	return sess.client.ConsoleType(ctx, text)
 }

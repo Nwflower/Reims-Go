@@ -203,7 +203,7 @@ func (d *hostedNativeDisplayDriver) FocusDisplay(context.Context, string) error 
 }
 
 func TestHostedNativeDisplayFullscreenAndHotkeyTargets(t *testing.T) {
-	const drvID = "reims.driver.linux-vmm"
+	const drvID = "reims.driver.linux-fyrun"
 	dir := t.TempDir()
 	pid := uint32(os.Getpid())
 	ct, _ := host.ProcessCreateTime(pid)

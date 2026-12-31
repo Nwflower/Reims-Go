@@ -26,7 +26,7 @@ type KioskCommand struct {
 }
 
 // WindowClient capabilities must be probed on the Linux window helper.
-// They cannot be inferred from the Windows reims-vmm boot CLI.
+// They cannot be inferred from the Windows fyrun boot CLI.
 type WindowClient struct {
 	Path                                        string
 	Args                                        []string

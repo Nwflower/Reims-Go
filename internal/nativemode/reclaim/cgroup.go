@@ -29,7 +29,7 @@ var forbiddenCgroupTokens = []string{
 	"systemd-logind",
 	"logind",
 	"reims-native",
-	"reims-vmm",
+	"fyrun",
 }
 
 func normalizeCgroupPath(p string) (string, error) {

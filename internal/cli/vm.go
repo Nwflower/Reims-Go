@@ -642,11 +642,11 @@ func vmNativeHandoff(ctx context.Context, cfg *config.Config, args []string) err
 	defer release()
 	fs := flag.NewFlagSet("vm native-handoff", flag.ContinueOnError)
 	agentExe := fs.String("agent-exe", "", "path to reims-native-agent executable")
-	vmmExe := fs.String("vmm-exe", "", "path to reims-vmm executable")
-	vmmSHA := fs.String("vmm-sha256", "", "optional 64-hex SHA-256 of reims-vmm")
+	vmmExe := fs.String("vmm-exe", "", "path to fyrun executable")
+	vmmSHA := fs.String("vmm-sha256", "", "optional 64-hex SHA-256 of fyrun")
 	vmName := fs.String("vm-name", "", "VM name")
 	vmDir := fs.String("vm-dir", "", "VM working directory")
-	configPath := fs.String("config", "", "path to reims-vmm.json")
+	configPath := fs.String("config", "", "path to fyrun.json")
 	exitHotkey := fs.String("exit-hotkey", "Ctrl+Shift+F12", "native exit menu hotkey")
 	if err := fs.Parse(args); err != nil {
 		return err

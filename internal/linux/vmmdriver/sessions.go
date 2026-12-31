@@ -152,7 +152,7 @@ func ResolveExecutable(path string, resolve func() (string, error), dataRoot fun
 	}
 	root := dataRoot()
 	if root != "" {
-		inst, err := rt.ResolveForKind(&config.Config{DataRoot: root}, rt.ReimsVMMKind)
+		inst, err := rt.ResolveForKind(&config.Config{DataRoot: root}, rt.FyRunKind)
 		if err == nil && inst != nil {
 			if path := strings.TrimSpace(inst.ControlPath()); path != "" {
 				return path, nil
@@ -160,9 +160,9 @@ func ResolveExecutable(path string, resolve func() (string, error), dataRoot fun
 		}
 	}
 	if launcher != nil {
-		return "reims-vmm.exe", nil
+		return "fyrun.exe", nil
 	}
-	return "", fmt.Errorf("reims-vmm runtime is not installed (expected runtime kind %q)", rt.ReimsVMMKind)
+	return "", fmt.Errorf("fyrun runtime is not installed (expected runtime kind %q)", rt.FyRunKind)
 }
 
 // StartVM serializes lookup and launch with stop, delete and snapshot operations.
@@ -182,7 +182,7 @@ func (s *Sessions) Launch(ctx context.Context, launcher Launcher, exe, dir strin
 	}
 	proc, err := launcher.Launch(ctx, exe, BuildBootArgs(cfg, filepath.Join(dir, serialLogFilename)))
 	if err != nil {
-		return fmt.Errorf("launch reims-vmm for %s: %w", cfg.Name, err)
+		return fmt.Errorf("launch fyrun for %s: %w", cfg.Name, err)
 	}
 	sink, log := driverutil.OpenLog(filepath.Join(dir, vmmLogFilename), stderr)
 	if timeout <= 0 {

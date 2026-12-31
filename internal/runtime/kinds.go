@@ -27,12 +27,12 @@ const (
 	DefaultKind = "reims-vgpu"
 	// StambhaKind is a standalone ARM64 macOS preview runtime.
 	StambhaKind = "stambha-hosted"
-	// ReimsVMMKind is the WHP-backed Rust VMM runtime kind for Linux and future guests (D7).
-	ReimsVMMKind = "reims-vmm"
+	// FyRunKind is the WHP/KVM-backed Rust virtualization engine runtime kind (D7).
+	FyRunKind = "fyrun"
 	// DefaultRuntimeAPI is the baseline CLI/output contract version for reims-vgpu.
 	DefaultRuntimeAPI = "1.0.0"
-	// ReimsVMMRuntimeAPI is the baseline JSON-lines control plane API version for reims-vmm.
-	ReimsVMMRuntimeAPI         = "1.0.0"
+	// FyRunRuntimeAPI is the baseline JSON-lines control plane API version for fyrun.
+	FyRunRuntimeAPI            = "1.0.0"
 	WindowAspectLockCapability = "window-aspect-lock"
 )
 
@@ -125,25 +125,25 @@ func NewKindRegistry() *KindRegistry {
 	return kr
 }
 
-// ReimsVMMKindSpec returns the canonical KindSpec for the reims-vmm runtime.
-func ReimsVMMKindSpec() KindSpec {
+// FyRunKindSpec returns the canonical KindSpec for the fyrun runtime.
+func FyRunKindSpec() KindSpec {
 	return KindSpec{
-		Kind:              ReimsVMMKind,
+		Kind:              FyRunKind,
 		standalone:        true,
-		Name:              i18n.LocalizedText{ZhCN: "Reims VMM 运行时", EnUS: "Reims VMM Runtime"},
-		NameZh:            "Reims VMM 运行时",
-		NameEn:            "Reims VMM Runtime",
-		RequiredFiles:     []string{"bin/reims-vmm.exe"},
-		DefaultAPIVersion: ReimsVMMRuntimeAPI,
-		ControlExecutable: "reims-vmm",
-		PluginID:          "builtin.runtime.reims-vmm",
+		Name:              i18n.LocalizedText{ZhCN: "FyRun 运行时", EnUS: "FyRun Runtime"},
+		NameZh:            "FyRun 运行时",
+		NameEn:            "FyRun Runtime",
+		RequiredFiles:     []string{"bin/fyrun.exe"},
+		DefaultAPIVersion: FyRunRuntimeAPI,
+		ControlExecutable: "fyrun",
+		PluginID:          "builtin.runtime.fyrun",
 	}
 }
 
 // Standalone kinds remain verifiable while their plugin is disabled. Keep them
 // out of the registered list until the corresponding plugin is enabled.
 var standaloneKinds = map[string]KindSpec{
-	ReimsVMMKind: ReimsVMMKindSpec(),
+	FyRunKind: FyRunKindSpec(),
 	StambhaKind: {
 		Kind: StambhaKind, standalone: true, perKindOnly: true,
 		RequiredFiles: []string{

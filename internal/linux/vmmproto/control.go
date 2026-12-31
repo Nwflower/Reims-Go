@@ -30,7 +30,7 @@ const (
 	maxControlLineBytes         = 1 << 20 // 1 MiB
 )
 
-// ReadyEvent is the startup handshake event emitted on stdout by reims-vmm.
+// ReadyEvent is the startup handshake event emitted on stdout by fyrun.
 type ReadyEvent struct {
 	Event    string        `json:"event"`
 	Protocol int           `json:"protocol"`
@@ -46,14 +46,14 @@ type StatusResult struct {
 	Forwards []PortForward `json:"forwards,omitempty"`
 }
 
-// ExitStatus classifies how a reims-vmm child process exited.
+// ExitStatus classifies how a fyrun child process exited.
 type ExitStatus struct {
 	Code   int
 	Reason string // "poweroff" | "reboot" | "error"
 	Err    error
 }
 
-// ClassifyExitCode maps a reims-vmm process exit code to a lifecycle reason.
+// ClassifyExitCode maps a fyrun process exit code to a lifecycle reason.
 func ClassifyExitCode(code int, err error) ExitStatus {
 	switch code {
 	case ExitCodePoweroff:
@@ -68,7 +68,7 @@ func ClassifyExitCode(code int, err error) ExitStatus {
 	}
 }
 
-// Process abstracts a running reims-vmm child process so unit tests can drive
+// Process abstracts a running fyrun child process so unit tests can drive
 // the full Control Plane v1 client over in-memory pipes without a real WHP VMM.
 type Process interface {
 	Stdin() io.WriteCloser
@@ -79,14 +79,14 @@ type Process interface {
 	Kill() error
 }
 
-// Launcher spawns a reims-vmm child process.
+// Launcher spawns a fyrun child process.
 type Launcher interface {
 	Launch(ctx context.Context, exe string, args []string) (Process, error)
 }
 
 type execLauncher struct{}
 
-// DefaultLauncher returns the production OS process launcher for reims-vmm.exe.
+// DefaultLauncher returns the production OS process launcher for fyrun.exe.
 func DefaultLauncher() Launcher { return execLauncher{} }
 
 type execProcess struct {
@@ -185,7 +185,7 @@ type writeJob struct {
 }
 
 // ControlClient manages a Control Plane v1 JSON-lines session with a single
-// running reims-vmm process.
+// running fyrun process.
 type ControlClient struct {
 	proc         Process
 	nextID       atomic.Uint64
@@ -248,21 +248,21 @@ func StartControlClientWithDiagnostics(ctx context.Context, proc Process, onExit
 				c.waitDone(killWaitTimeout)
 			}
 			st, _ := c.ExitStatus()
-			return nil, ReadyEvent{}, fmt.Errorf("reims-vmm closed stdout before ready (code=%d, reason=%s): %v", st.Code, st.Reason, st.Err)
+			return nil, ReadyEvent{}, fmt.Errorf("fyrun closed stdout before ready (code=%d, reason=%s): %v", st.Code, st.Reason, st.Err)
 		}
 		if ev.Protocol != ControlProtocolVersion {
 			_ = c.Kill()
 			c.waitDone(killWaitTimeout)
-			return nil, ReadyEvent{}, fmt.Errorf("unsupported reims-vmm control protocol version %d (want %d)", ev.Protocol, ControlProtocolVersion)
+			return nil, ReadyEvent{}, fmt.Errorf("unsupported fyrun control protocol version %d (want %d)", ev.Protocol, ControlProtocolVersion)
 		}
 		return c, ev, nil
 	case <-c.doneCh:
 		st, _ := c.ExitStatus()
-		return nil, ReadyEvent{}, fmt.Errorf("reims-vmm exited before ready (code=%d, reason=%s): %v", st.Code, st.Reason, st.Err)
+		return nil, ReadyEvent{}, fmt.Errorf("fyrun exited before ready (code=%d, reason=%s): %v", st.Code, st.Reason, st.Err)
 	case <-ctx.Done():
 		_ = c.Kill()
 		c.waitDone(killWaitTimeout)
-		return nil, ReadyEvent{}, fmt.Errorf("waiting for reims-vmm ready event: %w", ctx.Err())
+		return nil, ReadyEvent{}, fmt.Errorf("waiting for fyrun ready event: %w", ctx.Err())
 	}
 }
 
@@ -288,7 +288,7 @@ func (c *ControlClient) readStdout() {
 	}
 	defer r.Close()
 	defer func() {
-		c.failPending(errors.New("reims-vmm control stream closed"))
+		c.failPending(errors.New("fyrun control stream closed"))
 		c.events.close()
 		c.mu.Lock()
 		alreadyReady := c.ready
@@ -417,11 +417,11 @@ func (c *ControlClient) monitorExit() {
 	c.exited = true
 	c.exitStat = st
 	c.mu.Unlock()
-	c.failPending(fmt.Errorf("reims-vmm exited (code=%d, reason=%s)", st.Code, st.Reason))
+	c.failPending(fmt.Errorf("fyrun exited (code=%d, reason=%s)", st.Code, st.Reason))
 	if c.proc.Stdin() != nil {
 		_ = c.proc.Stdin().Close()
 	}
-	// Wait briefly for stderr draining to finish so onExit closes vmm.log cleanly
+	// Wait briefly for stderr draining to finish so onExit closes fyrun.log cleanly
 	// BEFORE doneCh is closed (prevents Windows sharing violation on os.RemoveAll).
 	timer := time.NewTimer(2 * time.Second)
 	defer timer.Stop()
@@ -441,7 +441,7 @@ func (c *ControlClient) writeLoop() {
 			select {
 			case job := <-c.writeQueue:
 				if job.state.CompareAndSwap(writeJobQueued, writeJobCanceled) {
-					job.done <- errors.New("reims-vmm control connection is closed")
+					job.done <- errors.New("fyrun control connection is closed")
 				}
 			default:
 				return
@@ -459,7 +459,7 @@ func (c *ControlClient) writeLoop() {
 		case job := <-c.writeQueue:
 			if c.isStreamClosed() {
 				if job.state.CompareAndSwap(writeJobQueued, writeJobCanceled) {
-					job.done <- errors.New("reims-vmm control connection is closed")
+					job.done <- errors.New("fyrun control connection is closed")
 				}
 				drainClosed()
 				return
@@ -476,7 +476,7 @@ func (c *ControlClient) writeLoop() {
 			}
 			stdin := c.proc.Stdin()
 			if stdin == nil {
-				job.done <- errors.New("reims-vmm stdin is closed")
+				job.done <- errors.New("fyrun stdin is closed")
 				continue
 			}
 			_, err := stdin.Write(job.payload)
@@ -514,7 +514,7 @@ func (c *ControlClient) callTracked(ctx context.Context, method string, params a
 	c.mu.Lock()
 	if c.closed || c.exited {
 		c.mu.Unlock()
-		return false, errors.New("reims-vmm control connection is closed")
+		return false, errors.New("fyrun control connection is closed")
 	}
 	c.pending[id] = respCh
 	c.mu.Unlock()
@@ -539,10 +539,10 @@ func (c *ControlClient) callTracked(ctx context.Context, method string, params a
 		return false, ctx.Err()
 	case <-c.closedCh:
 		c.removePending(id)
-		return false, errors.New("reims-vmm control connection is closed")
+		return false, errors.New("fyrun control connection is closed")
 	case <-c.doneCh:
 		c.removePending(id)
-		return false, errors.New("reims-vmm control connection is closed")
+		return false, errors.New("fyrun control connection is closed")
 	}
 
 	select {
@@ -561,16 +561,16 @@ func (c *ControlClient) callTracked(ctx context.Context, method string, params a
 		attempted := tryCancelQueuedWrite(job)
 		c.removePending(id)
 		if !attempted {
-			return false, errors.New("reims-vmm control connection closed while queueing request")
+			return false, errors.New("fyrun control connection closed while queueing request")
 		}
-		return true, errors.New("reims-vmm control connection closed while writing request")
+		return true, errors.New("fyrun control connection closed while writing request")
 	case <-c.doneCh:
 		attempted := tryCancelQueuedWrite(job)
 		c.removePending(id)
 		if !attempted {
-			return false, errors.New("reims-vmm exited while queueing control request")
+			return false, errors.New("fyrun exited while queueing control request")
 		}
-		return true, errors.New("reims-vmm exited while writing control request")
+		return true, errors.New("fyrun exited while writing control request")
 	}
 
 	select {
@@ -589,10 +589,10 @@ func (c *ControlClient) callTracked(ctx context.Context, method string, params a
 		return true, ctx.Err()
 	case <-c.closedCh:
 		c.removePending(id)
-		return true, errors.New("reims-vmm control connection closed before replying to request")
+		return true, errors.New("fyrun control connection closed before replying to request")
 	case <-c.doneCh:
 		c.removePending(id)
-		return true, errors.New("reims-vmm exited before replying to control request")
+		return true, errors.New("fyrun exited before replying to control request")
 	}
 }
 
@@ -691,7 +691,7 @@ func (c *ControlClient) ExitStatus() (ExitStatus, bool) {
 	return c.exitStat, c.exited
 }
 
-// PID returns the reims-vmm child process PID.
+// PID returns the fyrun child process PID.
 func (c *ControlClient) PID() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()

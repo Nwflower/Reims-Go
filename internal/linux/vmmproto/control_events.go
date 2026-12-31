@@ -25,15 +25,15 @@ func (e *RPCError) Error() string {
 		return ""
 	}
 	if e.Message != "" {
-		return fmt.Sprintf("reims-vmm rpc error: %s", e.Message)
+		return fmt.Sprintf("fyrun rpc error: %s", e.Message)
 	}
 	if e.Code != "" {
-		return fmt.Sprintf("reims-vmm rpc error: %s", e.Code)
+		return fmt.Sprintf("fyrun rpc error: %s", e.Code)
 	}
-	return "reims-vmm rpc error"
+	return "fyrun rpc error"
 }
 
-// ControlEvent carries an asynchronous JSON-lines event emitted by reims-vmm
+// ControlEvent carries an asynchronous JSON-lines event emitted by fyrun
 // (display.first_frame, display.window_state, input.hotkey, state).
 type ControlEvent struct {
 	Event               string `json:"event"`
@@ -409,9 +409,9 @@ func (c *ControlClient) ShutdownForce(ctx context.Context, forceTimeout time.Dur
 	killErr := c.Kill()
 	if !c.waitDone(forceTimeout) {
 		if killErr != nil {
-			return fmt.Errorf("force stop reims-vmm: kill failed (%v) and process did not exit within %s", killErr, forceTimeout)
+			return fmt.Errorf("force stop fyrun: kill failed (%v) and process did not exit within %s", killErr, forceTimeout)
 		}
-		return fmt.Errorf("force stop reims-vmm: process did not exit within %s after kill", forceTimeout)
+		return fmt.Errorf("force stop fyrun: process did not exit within %s after kill", forceTimeout)
 	}
 	return nil
 }

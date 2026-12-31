@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 2,
+  "authors": ["Nwflower"],
+  "zh": "将独立 Rust 虚拟化引擎运行时、Linux/Android 驱动与原生模式交接全面切换至 FyRun（运行时类型 fyrun、二进制 fyrun.exe、配置 fyrun.json 与驱动 reims.driver.linux-fyrun），不再保留旧版 reims-vmm 兼容路径。",
+  "en": "Switch the standalone Rust virtualization runtime, Linux/Android guest drivers, and native-mode handoff cleanly to FyRun (runtime kind fyrun, binary fyrun.exe, config fyrun.json, and driver reims.driver.linux-fyrun) without legacy reims-vmm compatibility shims."
+}

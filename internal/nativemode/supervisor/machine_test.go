@@ -208,7 +208,7 @@ func TestSupervisorPreFrameEscapeForceGenBindingAndSingleShotACPI(t *testing.T) 
 
 	sup := New(Config{
 		VMName:           "ubuntu-dev",
-		DriverID:         "reims.driver.linux-vmm",
+		DriverID:         "reims.driver.linux-fyrun",
 		ShellWasExplorer: true,
 		Store:            store,
 		Runtime:          rt,
@@ -254,7 +254,7 @@ func TestSupervisorRefusesRestoreWhenVMMExitUnconfirmed(t *testing.T) {
 
 	sup := New(Config{
 		VMName:           "ubuntu-dev",
-		DriverID:         "reims.driver.linux-vmm",
+		DriverID:         "reims.driver.linux-fyrun",
 		ShellWasExplorer: true,
 		Store:            store,
 		Runtime:          rt,
@@ -290,7 +290,7 @@ func TestSupervisorGuestColdRebootExitCode10AndBrokerLostDegradation(t *testing.
 
 	sup := New(Config{
 		VMName:           "ubuntu-dev",
-		DriverID:         "reims.driver.linux-vmm",
+		DriverID:         "reims.driver.linux-fyrun",
 		ShellWasExplorer: true,
 		Store:            store,
 		Runtime:          rt,
@@ -417,7 +417,7 @@ func TestSupervisorLaunchFailurePersistsVMMIdentityAndAgentID(t *testing.T) {
 	host := &fakeHost{}
 	sup := New(Config{
 		VMName:           "ubuntu-dev",
-		DriverID:         "reims.driver.linux-vmm",
+		DriverID:         "reims.driver.linux-fyrun",
 		ShellWasExplorer: true,
 		Store:            store,
 		Runtime:          rt,
@@ -456,7 +456,7 @@ func TestSupervisorSuspendIndeterminateFailsClosedWhenVerifyErrors(t *testing.T)
 
 	sup := New(Config{
 		VMName:           "ubuntu-dev",
-		DriverID:         "reims.driver.linux-vmm",
+		DriverID:         "reims.driver.linux-fyrun",
 		ShellWasExplorer: true,
 		Store:            store,
 		Runtime:          rt,

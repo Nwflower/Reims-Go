@@ -64,7 +64,7 @@ func ResolveSpawnedIdentity(rawPID int, proc any) (uint32, int64) {
 }
 
 // RuntimeSession tracks one launched VM process's generation, OS identity, and
-// exit state across both reims-vmm and QEMU native-mode adapters.
+// exit state across both fyrun and QEMU native-mode adapters.
 type RuntimeSession struct {
 	Gen             uint64
 	PID             uint32
@@ -186,7 +186,7 @@ func WaitAndVerifySessionExit(ctx context.Context, s *RuntimeSession, aliveFn OS
 
 // RuntimeAdapterBase provides shared generation-scoped session tracking,
 // timeout normalization, and fail-closed exit/focus methods for concrete
-// RuntimeAdapter implementations (reims-vmm and QEMU).
+// RuntimeAdapter implementations (fyrun and QEMU).
 type RuntimeAdapterBase struct {
 	ReadyTimeout         time.Duration
 	FirstFrameTimeout    time.Duration

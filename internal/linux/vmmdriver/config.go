@@ -1,6 +1,6 @@
-// Package vmmdriver implements the reims-vmm Linux guest driver contract
+// Package vmmdriver implements the FyRun Linux guest driver contract
 // (driver.Driver + driver.CreatePlanProvider + driver.LogDriver) using an
-// isolated VM root, JSON configuration (reims-vmm.json), and the Control Plane
+// isolated VM root, JSON configuration (fyrun.json), and the Control Plane
 // v1 JSON-lines protocol over stdio (D3, D6, D7).
 package vmmdriver
 
@@ -13,18 +13,18 @@ import (
 )
 
 const (
-	// DriverID is the canonical driver identifier for the reims-vmm Linux driver.
+	// DriverID is the canonical driver identifier for the FyRun Linux driver.
 	DriverID = vmmproto.DriverID
-	// VMRoot is the dedicated relative root under DataRoot for reims-vmm VMs
+	// VMRoot is the dedicated relative root under DataRoot for FyRun Linux VMs
 	// (strictly isolated from legacy macOS VM directories).
-	VMRoot = "vms/linux-vmm"
+	VMRoot = "vms/linux-fyrun"
 
-	// ConfigSchemaVersion is the current schema version for reims-vmm.json.
+	// ConfigSchemaVersion is the current schema version for fyrun.json.
 	ConfigSchemaVersion = 1
 
-	configFilename    = "reims-vmm.json"
+	configFilename    = "fyrun.json"
 	serialLogFilename = "serial.log"
-	vmmLogFilename    = "vmm.log"
+	vmmLogFilename    = "fyrun.log"
 
 	defaultCPUs      = vmmproto.DefaultCPUs
 	defaultMemoryMiB = vmmproto.DefaultMemoryMiB

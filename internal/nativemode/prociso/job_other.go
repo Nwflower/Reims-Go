@@ -52,7 +52,7 @@ func (j *RuntimeJob) Close() {
 type ManagedProcess struct {
 	PID  uint32
 	cmd  *exec.Cmd
-	done chan error
+	done chan struct{}
 }
 
 // Wait blocks until the child exits or timeout elapses.
@@ -108,9 +108,9 @@ func spawnUnixWithAttr(exe string, args []string, workDir string, attr *syscall.
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
-		done <- cmd.Wait()
+		_ = cmd.Wait()
 		close(done)
 	}()
 	return &ManagedProcess{PID: uint32(cmd.Process.Pid), cmd: cmd, done: done}, nil

@@ -70,6 +70,7 @@ type RPCConn struct {
 	pending    map[string]chan rpcEnvelope
 	handlers   map[string]RPCRequestHandler
 	inboundSem chan struct{}
+	inboundWG  sync.WaitGroup
 	closed     bool
 	writeErr   error
 	doneCh     chan struct{}
@@ -344,6 +345,7 @@ func (c *RPCConn) writeFrames() error {
 func (c *RPCConn) readLoop() {
 	defer func() {
 		c.Close()
+		c.inboundWG.Wait()
 		close(c.doneCh)
 	}()
 	for {
@@ -376,7 +378,9 @@ func (c *RPCConn) readLoop() {
 				if !ok {
 					return
 				}
+				c.inboundWG.Add(1)
 				go func() {
+					defer c.inboundWG.Done()
 					defer func() { <-c.inboundSem }()
 					defer done()
 					c.dispatch(ctx, env)

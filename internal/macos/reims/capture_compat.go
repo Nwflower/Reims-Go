@@ -1,11 +1,16 @@
 package reims
 
-var captureProbe = newHelpProbe("set", "--capture")
+import (
+	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/pkg/helpprobe"
+)
+
+var captureProbe = helpprobe.New("set", "--capture", host.RunHidden)
 
 // ReimsCTLAllowsSetCapture keeps the legacy option unless set --help
 // successfully confirms that the runtime removed it.
 func ReimsCTLAllowsSetCapture(binaryPath string, env []string) bool {
-	ok, err := captureProbe.check(binaryPath, env)
+	ok, err := captureProbe.Check(binaryPath, env)
 	return err != nil || ok
 }
 

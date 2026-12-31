@@ -1,14 +1,53 @@
 package reims
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/pkg/helpprobe"
 )
+
+func TestAdvertisesNativeWiFi(t *testing.T) {
+	for _, tc := range []struct {
+		output string
+		want   bool
+	}{
+		{"reims-wlan options:\r\n  radio=<str>            - The host's own Wi-Fi: native-wifi\r\n", true},
+		{"reims-wlan.radio=native-wifi\n", true},
+		{"other.radio=native-wifi\n", false},
+		{"reims-wlan.radio=native-wifi-disabled\n", false},
+		{"radio=<str> - User network backend\n", false},
+	} {
+		if got := advertisesNativeWiFi(tc.output); got != tc.want {
+			t.Errorf("advertisesNativeWiFi(%q) = %t, want %t", tc.output, got, tc.want)
+		}
+	}
+}
+
+func TestHostBluetoothHelpProbeCachesAndHonorsCancellation(t *testing.T) {
+	c, dir := headlessTestClient(t, "")
+	probe := helpprobe.New("bluetooth", "scan", host.RunHidden)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := probe.CheckContext(ctx, c.Binary, c.Env); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled probe returned %v", err)
+	}
+	for range 2 {
+		if ok, err := probe.CheckContext(t.Context(), c.Binary, c.Env); !ok || err != nil {
+			t.Fatalf("probe = %t, %v", ok, err)
+		}
+	}
+	calls, err := os.ReadFile(filepath.Join(dir, "commands"))
+	if err != nil || string(calls) != "bluetooth\t--help\n" {
+		t.Fatalf("cached probe calls = %q, err = %v", calls, err)
+	}
+}
 
 func headlessTestClient(t *testing.T, helpMode string) (Client, string) {
 	t.Helper()
@@ -16,7 +55,7 @@ func headlessTestClient(t *testing.T, helpMode string) (Client, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resetHelpCache(t, startHeadlessProbe)
+	resetHelpCache(t, &startHeadlessProbe, "start", "--headless")
 	dir := t.TempDir()
 	return Client{
 		Binary: exe,
@@ -30,7 +69,7 @@ func headlessTestClient(t *testing.T, helpMode string) (Client, string) {
 
 func TestReimsCTLSupportsStartHeadless(t *testing.T) {
 	for _, path := range []string{"", filepath.Join(t.TempDir(), "missing.exe")} {
-		if _, err := startHeadlessProbe.check(path, nil); !os.IsNotExist(err) {
+		if _, err := startHeadlessProbe.Check(path, nil); !os.IsNotExist(err) {
 			t.Errorf("probe error for %q = %v, want file not found", path, err)
 		}
 		if ReimsCTLSupportsStartHeadless(path, nil) {

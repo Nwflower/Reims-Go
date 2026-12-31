@@ -43,3 +43,18 @@ func TestHostBluetoothRequiresOptInAndExactBluetoothEndpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestHostBluetoothProbeTimeoutReturnsGatewayTimeout(t *testing.T) {
+	s := NewTransportServer(nil)
+	s.RegisterVM(VMConfig{VMName: "enabled", Token: "token-enabled", HostBluetoothEnabled: true})
+	s.SetHostBluetooth(func(context.Context, string, string) ([]byte, error) {
+		return nil, context.DeadlineExceeded
+	})
+	req := httptest.NewRequest(http.MethodGet, hostBluetoothPath, nil)
+	req.Header.Set("Authorization", "Bearer token-enabled")
+	res := httptest.NewRecorder()
+	s.dispatchDynamicRoute(hostBluetoothPath, "host-bluetooth")(res, req)
+	if res.Code != http.StatusGatewayTimeout {
+		t.Fatalf("got status %d (%s), want %d", res.Code, res.Body, http.StatusGatewayTimeout)
+	}
+}

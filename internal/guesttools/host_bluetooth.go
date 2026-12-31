@@ -71,7 +71,7 @@ func (s *Server) handleHostBluetooth(w http.ResponseWriter, r *http.Request, run
 	defer cancel()
 	result, err := run(ctx, action, id)
 	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
 		http.Error(w, "host Bluetooth operation timed out", http.StatusGatewayTimeout)
 	case errors.Is(err, ErrHostBluetoothUnavailable):
 		http.Error(w, ErrHostBluetoothUnavailable.Error(), http.StatusNotImplemented)

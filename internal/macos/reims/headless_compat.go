@@ -8,11 +8,12 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/pkg/helpprobe"
 )
 
-var startHeadlessProbe = newHelpProbe("start", "--headless")
-var wirelessSetProbe = newHelpProbe("set", "--wireless")
-var wifiBridgeProbe = newHelpProbe("set", WindowsWiFiBridgeAdapter)
+var startHeadlessProbe = helpprobe.New("start", "--headless", host.RunHidden)
+var wirelessSetProbe = helpprobe.New("set", "--wireless", host.RunHidden)
+var wifiBridgeProbe = helpprobe.New("set", WindowsWiFiBridgeAdapter, host.RunHidden)
 
 // WindowsWiFiBridgeAdapter pins the radio to the same WLAN that Npcap uses.
 const WindowsWiFiBridgeAdapter = "REIMS_CTL_WINDOWS_WIFI_BRIDGE_ADAPTER"
@@ -21,7 +22,7 @@ const WindowsWiFiBridgeAdapter = "REIMS_CTL_WINDOWS_WIFI_BRIDGE_ADAPTER"
 // advertises `--headless`. Unlike legacy option probes, a failed probe returns
 // false so older runtimes degrade cleanly instead of receiving an unknown flag.
 func ReimsCTLSupportsStartHeadless(binaryPath string, env []string) bool {
-	ok, err := startHeadlessProbe.check(binaryPath, env)
+	ok, err := startHeadlessProbe.Check(binaryPath, env)
 	return err == nil && ok
 }
 
@@ -35,7 +36,7 @@ func (c *Client) SupportsNativeWiFi(ctx context.Context) bool {
 	if runtime.GOOS != "windows" || c.qemuPath == "" {
 		return false
 	}
-	ok, err := wirelessSetProbe.check(c.Binary, c.Env)
+	ok, err := wirelessSetProbe.Check(c.Binary, c.Env)
 	if err != nil || !ok {
 		return false
 	}
@@ -48,9 +49,15 @@ func (c *Client) SupportsNativeWiFi(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "radio=") && strings.Contains(line, "native-wifi") {
+	return advertisesNativeWiFi(string(out))
+}
+
+func advertisesNativeWiFi(output string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		key, radio, ok := strings.Cut(strings.TrimSpace(line), "=")
+		radio = strings.TrimSpace(radio)
+		if ok && (key == "radio" || key == "reims-wlan.radio") &&
+			(radio == "native-wifi" || strings.HasSuffix(radio, ": native-wifi")) {
 			return true
 		}
 	}
@@ -61,6 +68,6 @@ func (c *Client) SupportsNativeWiFiBridge(ctx context.Context) bool {
 	if !c.wifiBridge || !c.SupportsNativeWiFi(ctx) {
 		return false
 	}
-	ok, err := wifiBridgeProbe.check(c.Binary, c.Env)
+	ok, err := wifiBridgeProbe.Check(c.Binary, c.Env)
 	return err == nil && ok
 }

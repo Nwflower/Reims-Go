@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["ShakesBill"],
+  "zh": "新增 Windows 下 CSR8510 A10（REV_8891）蓝牙直通实验工具与指南，可检查 WinUSB 和 QEMU 支持，并为 Sequoia 生成独立的 OpenCore 启动盘。",
+  "en": "Add experimental Windows tools and a guide to check WinUSB and QEMU support for CSR8510 A10 (REV_8891) passthrough and build a separate Sequoia OpenCore image."
+}

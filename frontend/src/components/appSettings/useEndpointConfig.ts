@@ -31,6 +31,7 @@ export function useEndpointConfig<M, R>(config: EndpointConfig<M, R>) {
   const [testing, setTesting] = useState(false)
   const [feedback, setFeedback] = useState<Feedback<R> | null>(null)
   const revision = useRef(0)
+  const pendingSaves = useRef(0)
 
   function sync(value: Endpoint<M>, custom = !isPreset(value.url)) {
     setSaved(value)
@@ -55,6 +56,7 @@ export function useEndpointConfig<M, R>(config: EndpointConfig<M, R>) {
   async function save(value: Endpoint<M>, nextCustom?: boolean) {
     if (saving) return
     const seq = edit()
+    pendingSaves.current++
     setSaving(true)
     try {
       await config.save(value)
@@ -65,7 +67,9 @@ export function useEndpointConfig<M, R>(config: EndpointConfig<M, R>) {
     } catch (e) {
       if (seq === revision.current) config.onError(e)
     } finally {
-      if (seq === revision.current) setSaving(false)
+      // Draft edits invalidate the result, but only settled writes release the save lock.
+      pendingSaves.current--
+      setSaving(pendingSaves.current > 0)
     }
   }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/overlay"
 	"github.com/Nwflower/reims-go/internal/nativemode/supervisor"
+	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
 )
 
 type fakeQMPServer struct {
@@ -556,7 +557,7 @@ func TestQEMUAdapterFaultInjection(t *testing.T) {
 		t.Fatalf("Suspend on TCP = %v, want explicit unix-socket requirement error", sErr)
 	}
 	unixDir := t.TempDir()
-	unixSock := filepath.Join(unixDir, "qmp-suspend.sock")
+	unixSock := filepath.Join(socketdir.New(t), "qmp-suspend.sock")
 	unixDisk := filepath.Join(unixDir, "disk.qcow2")
 	unixProc := &fakeQEMUProc{pid: os.Getpid(), exitCh: make(chan struct{})}
 	var reachedMigrate atomic.Bool

@@ -411,8 +411,9 @@ func (s *Server) commitRegistration(key string, gen uint64, cfg VMConfig, mounts
 		}
 	}
 	stamp := policyStamp{policy: cfg.PolicyGen, instance: cfg.InstanceGen}
+	prevStamp := s.policies[key]
 	cur := s.vms[key]
-	if cur != nil && (cur.token != cfg.Token || s.policies[key] != stamp) {
+	if cur != nil && (cur.token != cfg.Token || (prevStamp != (policyStamp{}) && prevStamp != stamp)) {
 		s.unregisterVMLocked(key)
 		cur = nil
 	}

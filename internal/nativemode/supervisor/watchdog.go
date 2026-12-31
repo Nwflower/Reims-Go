@@ -112,13 +112,15 @@ func (w *Watchdog) TakeoverHungAgent(ctx context.Context) error {
 	}
 
 	// Step 3: Acquire recovery_lock and session_lock after Agent is confirmed dead.
-	recLock, err := w.Store.TryAcquireRecoveryLock()
+	// Allow a brief grace window for the OS kernel to finish closing file descriptors
+	// of a multi-threaded process terminated by SIGKILL/TerminateProcess.
+	recLock, err := acquireWatchdogLock(ctx, w.Store.TryAcquireRecoveryLock, journal.ErrRecoveryInProgress)
 	if err != nil {
 		return fmt.Errorf("watchdog acquire recovery_lock: %w", err)
 	}
 	defer recLock.Release()
 
-	sessLock, err := w.Store.TryAcquireSessionLock()
+	sessLock, err := acquireWatchdogLock(ctx, w.Store.TryAcquireSessionLock, journal.ErrSessionActive)
 	if err != nil {
 		return fmt.Errorf("watchdog acquire session_lock: %w", err)
 	}
@@ -189,4 +191,23 @@ func (w *Watchdog) TakeoverHungAgent(ctx context.Context) error {
 		return errors.Join(ErrRecoveryIncomplete, relaunchErr)
 	}
 	return errors.Join(desktopErr, walErr, relaunchErr)
+}
+
+func acquireWatchdogLock[T any](ctx context.Context, try func() (T, error), retryErr error) (T, error) {
+	const grace = 500 * time.Millisecond
+	deadline := time.Now().Add(grace)
+	for {
+		lock, err := try()
+		if err == nil || !errors.Is(err, retryErr) || time.Now().After(deadline) {
+			return lock, err
+		}
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			var zero T
+			return zero, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }

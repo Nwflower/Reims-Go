@@ -2,11 +2,8 @@
 
 package prociso
 
-import (
-	"fmt"
-	"net"
-)
+import "fmt"
 
-func unixPeerIdentity(net.Conn) (PeerIdentity, error) {
-	return PeerIdentity{}, fmt.Errorf("peer credential verification is unsupported on this platform")
+func unixPeerCred(int) (uint32, uint32, error) {
+	return 0, 0, fmt.Errorf("peer credential verification is unsupported on this platform")
 }

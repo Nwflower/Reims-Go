@@ -220,3 +220,30 @@ func dialLocalIPC(ctx context.Context, endpointName, ticket string, expected *jo
 	}
 	return newAuthenticatedIPCClient(ctx, conn, ticket)
 }
+
+func unixPeerIdentity(conn net.Conn) (PeerIdentity, error) {
+	uc, ok := conn.(*net.UnixConn)
+	if !ok {
+		return PeerIdentity{}, fmt.Errorf("unexpected connection type %T", conn)
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return PeerIdentity{}, err
+	}
+	var (
+		pid, uid uint32
+		sockErr  error
+	)
+	if err := raw.Control(func(fd uintptr) {
+		pid, uid, sockErr = unixPeerCred(int(fd))
+	}); err != nil {
+		return PeerIdentity{}, err
+	}
+	if sockErr != nil {
+		return PeerIdentity{}, sockErr
+	}
+	return PeerIdentity{
+		PID:     pid,
+		UserSID: fmt.Sprintf("uid:%d", uid),
+	}, nil
+}

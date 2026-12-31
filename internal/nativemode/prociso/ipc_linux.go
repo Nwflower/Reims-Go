@@ -4,38 +4,16 @@ package prociso
 
 import (
 	"fmt"
-	"net"
 	"syscall"
 )
 
-// unixPeerIdentity reads kernel-authenticated SO_PEERCRED credentials from the
-// connected Linux AF_UNIX socket.
-func unixPeerIdentity(conn net.Conn) (PeerIdentity, error) {
-	uc, ok := conn.(*net.UnixConn)
-	if !ok {
-		return PeerIdentity{}, fmt.Errorf("unexpected connection type %T", conn)
-	}
-	raw, err := uc.SyscallConn()
+func unixPeerCred(fd int) (uint32, uint32, error) {
+	ucred, err := syscall.GetsockoptUcred(fd, syscall.SOL_SOCKET, syscall.SO_PEERCRED)
 	if err != nil {
-		return PeerIdentity{}, err
-	}
-	var (
-		ucred   *syscall.Ucred
-		sockErr error
-	)
-	if err := raw.Control(func(fd uintptr) {
-		ucred, sockErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
-	}); err != nil {
-		return PeerIdentity{}, err
-	}
-	if sockErr != nil {
-		return PeerIdentity{}, fmt.Errorf("SO_PEERCRED: %w", sockErr)
+		return 0, 0, fmt.Errorf("SO_PEERCRED: %w", err)
 	}
 	if ucred == nil || ucred.Pid <= 0 {
-		return PeerIdentity{}, fmt.Errorf("SO_PEERCRED returned invalid pid")
+		return 0, 0, fmt.Errorf("SO_PEERCRED returned invalid pid")
 	}
-	return PeerIdentity{
-		PID:     uint32(ucred.Pid),
-		UserSID: fmt.Sprintf("uid:%d", ucred.Uid),
-	}, nil
+	return uint32(ucred.Pid), ucred.Uid, nil
 }

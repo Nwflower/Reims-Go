@@ -32,10 +32,11 @@ const (
 	// DefaultRuntimeAPI is the baseline CLI/output contract version for reims-vgpu.
 	DefaultRuntimeAPI = "1.0.0"
 	// FyRunRuntimeAPI is the baseline JSON-lines control plane API version for fyrun.
-	FyRunRuntimeAPI            = "1.0.0"
-	FyRunMacOSCapability       = "x86-macos-q35"
-	FyRunArm64MacOSCapability  = "arm64-macos-vmapple"
-	WindowAspectLockCapability = "window-aspect-lock"
+	FyRunRuntimeAPI             = "1.0.0"
+	FyRunMacOSCapability        = "x86-macos-q35"
+	FyRunArm64MacOSCapability   = "arm64-macos-vmapple"
+	FyRunArm64RestoreCapability = "arm64-macos-restore"
+	WindowAspectLockCapability  = "window-aspect-lock"
 )
 
 // KindSpec describes a registered runtime kind (e.g. "reims-vgpu", "qemu-ovmf").

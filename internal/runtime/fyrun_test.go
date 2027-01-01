@@ -200,3 +200,76 @@ func TestRemoveSupersededLegacyRuntimeWhenFyRunMacOSReady(t *testing.T) {
 		t.Fatalf("saved config should clear legacy ActiveRuntime: %+v, %v", saved, err)
 	}
 }
+
+func TestFyRunArm64RestoreInstallRequiresCompletePayload(t *testing.T) {
+	if HostRuntimePlatform() != "windows-x86_64" {
+		t.Skip("Windows x64 ARM64 restore bundle check")
+	}
+	cfg := &config.Config{DataRoot: t.TempDir()}
+	const id = "arm6401"
+	archivePath := filepath.Join(t.TempDir(), "fyrun-arm64.tar.zst")
+
+	fullFiles := map[string]string{
+		"bin/fyrun.exe":                                               "engine",
+		"bin/reims_vgpu_c.dll":                                        "gpu",
+		"bin/reims-restore.exe":                                       "restore",
+		"share/arm64/ReimsGraphics.elf":                               "\x7fELF-gfx",
+		"share/arm64/Graft-arm64e.kext/Contents/Info.plist":           "<plist/>",
+		"share/arm64/Graft-arm64e.kext/Contents/MacOS/Graft":          "macho",
+		"share/arm64/ReimsGraphics.kext/Contents/Info.plist":          "<plist/>",
+		"share/arm64/ReimsGraphics.kext/Contents/MacOS/ReimsGraphics": "macho",
+		"share/arm64/RgfxGate.kext/Contents/Info.plist":               "<plist/>",
+		"share/arm64/RgfxGate.kext/Contents/MacOS/RgfxGate":           "macho",
+	}
+
+	buildAndInstall := func(files map[string]string) (*Installed, error) {
+		t.Helper()
+		sums := make(map[string]string, len(files))
+		entries := make([]tarEntry, 0, len(files)+1)
+		for rel, body := range files {
+			sums[rel] = sha256Hex(body)
+			entries = append(entries, tarEntry{name: "engine/" + rel, body: body, mode: 0o644})
+		}
+		m := Manifest{
+			Kind:          FyRunKind,
+			Commit:        id,
+			RuntimeAPI:    FyRunRuntimeAPI,
+			Platform:      HostRuntimePlatform(),
+			License:       "AGPL-3.0-only",
+			SourcePackage: "fyrun-src-" + id + ".tar.gz",
+			Capabilities:  []string{FyRunArm64MacOSCapability, FyRunArm64RestoreCapability},
+			SHA256:        sums,
+		}
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, tarEntry{name: "engine/manifest.json", body: string(raw), mode: 0o644})
+		writeTestTarZst(t, archivePath, entries)
+		return InstallFromArchive(cfg, archivePath)
+	}
+
+	inst, err := buildAndInstall(fullFiles)
+	if err != nil {
+		t.Fatalf("complete arm64-macos-restore bundle rejected: %v", err)
+	}
+	if err := inst.CheckFyRunArm64Restore(); err != nil {
+		t.Fatalf("CheckFyRunArm64Restore failed on complete bundle: %v", err)
+	}
+
+	for _, omit := range []string{
+		"bin/reims-restore.exe",
+		"share/arm64/ReimsGraphics.elf",
+		"share/arm64/RgfxGate.kext/Contents/MacOS/RgfxGate",
+	} {
+		incomplete := make(map[string]string, len(fullFiles)-1)
+		for k, v := range fullFiles {
+			if k != omit {
+				incomplete[k] = v
+			}
+		}
+		if _, err := buildAndInstall(incomplete); err == nil {
+			t.Fatalf("incomplete bundle missing %s was accepted", omit)
+		}
+	}
+}

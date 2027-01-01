@@ -4,10 +4,13 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +18,8 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/macos/fyrun"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
 func TestArm64RestoreHelperProcess(t *testing.T) {
@@ -228,5 +233,150 @@ func TestIPSWRestoreCreateAndEACSSupervision(t *testing.T) {
 	}
 	if need, _ := drv.NeedsContinuation("fresh-arm64"); need {
 		t.Fatal("NeedsContinuation still true after completion")
+	}
+}
+
+func TestZeroEnvResolutionFromInstalledFyRunRuntime(t *testing.T) {
+	if goruntime.GOOS != "windows" || goruntime.GOARCH != "amd64" {
+		t.Skip("Windows x64 FyRun ARM64 runtime layout test")
+	}
+	for _, envName := range []string{
+		"REIMS_FYRUN_EXE",
+		"REIMS_FYRUN_GPU_DLL",
+		"REIMS_ARM64_RESTORE_EXE",
+		"REIMS_ARM64_ASSETS_DIR",
+	} {
+		t.Setenv(envName, "")
+	}
+
+	cfg := config.Config{DataRoot: t.TempDir()}
+	archivePath := filepath.Join(t.TempDir(), "fyrun-runtime-windows-x86_64-7d941c9.zip")
+	const prefix = "fyrun-runtime-windows-x86_64-7d941c9"
+	payload := map[string]string{
+		"bin/fyrun.exe":                                               "FYRUN-EXE",
+		"bin/reims_vgpu_c.dll":                                        "VGPU-DLL",
+		"bin/reims-restore.exe":                                       "RESTORE-EXE",
+		"share/ReimsGraphics.rom":                                     "Q35-ROM",
+		"share/arm64/ReimsGraphics.elf":                               "\x7fELF-ARM64",
+		"share/arm64/Graft-arm64e.kext/Contents/Info.plist":           "<plist/>",
+		"share/arm64/Graft-arm64e.kext/Contents/MacOS/Graft":          "GRAFT-BIN",
+		"share/arm64/ReimsGraphics.kext/Contents/Info.plist":          "<plist/>",
+		"share/arm64/ReimsGraphics.kext/Contents/MacOS/ReimsGraphics": "RGFX-BIN",
+		"share/arm64/RgfxGate.kext/Contents/Info.plist":               "<plist/>",
+		"share/arm64/RgfxGate.kext/Contents/MacOS/RgfxGate":           "GATE-BIN",
+	}
+	sums := make(map[string]string, len(payload))
+	for rel, body := range payload {
+		h := sha256.Sum256([]byte(body))
+		sums[rel] = hex.EncodeToString(h[:])
+	}
+	manifest := rt.Manifest{
+		SchemaVersion: 2,
+		Name:          "FyRun",
+		Kind:          rt.FyRunKind,
+		RuntimeAPI:    rt.FyRunRuntimeAPI,
+		Platform:      "windows-x86_64",
+		Commit:        "7d941c9",
+		License:       "AGPL-3.0-only",
+		SourcePackage: "fyrun-src-7d941c9.tar.gz",
+		Capabilities: []string{
+			rt.FyRunMacOSCapability,
+			rt.FyRunArm64MacOSCapability,
+			rt.FyRunArm64RestoreCapability,
+		},
+		SHA256: sums,
+	}
+	manifestRaw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zf, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	writeEntry := func(rel, body string) {
+		w, err := zw.Create(prefix + "/" + rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeEntry("manifest.json", string(manifestRaw))
+	for rel, body := range payload {
+		writeEntry(rel, body)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zf.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	inst, err := rt.InstallFromArchive(&cfg, archivePath)
+	if err != nil {
+		t.Fatalf("InstallFromArchive: %v", err)
+	}
+	if err := inst.CheckFyRunArm64Restore(); err != nil {
+		t.Fatalf("CheckFyRunArm64Restore: %v", err)
+	}
+
+	mgr := fyrun.Manager{Config: &cfg}
+	exe, rtDir, err := mgr.ResolveArm64Executable()
+	if err != nil {
+		t.Fatalf("ResolveArm64Executable without env: %v", err)
+	}
+	if exe != filepath.Join(inst.Dir, "bin", "fyrun.exe") || rtDir != inst.Dir {
+		t.Fatalf("ResolveArm64Executable = (%q, %q), want under %q", exe, rtDir, inst.Dir)
+	}
+	gpuDLL, err := mgr.ResolveArm64Graphics(rtDir)
+	if err != nil || gpuDLL != filepath.Join(inst.Dir, "bin", "reims_vgpu_c.dll") {
+		t.Fatalf("ResolveArm64Graphics without env = (%q, %v)", gpuDLL, err)
+	}
+	restoreExe, err := ResolveRestoreHelper(cfg)
+	if err != nil || restoreExe != filepath.Join(inst.Dir, "bin", "reims-restore.exe") {
+		t.Fatalf("ResolveRestoreHelper without env = (%q, %v)", restoreExe, err)
+	}
+	assetsDir := ResolveAssetsDir(cfg)
+	if assetsDir != filepath.Join(inst.Dir, "share", "arm64") {
+		t.Fatalf("ResolveAssetsDir without env = %q, want %q", assetsDir, filepath.Join(inst.Dir, "share", "arm64"))
+	}
+
+	// Verify AssembleAmbrosiaBundles consumes the bundled share/arm64 directory directly.
+	vmDir := t.TempDir()
+	restoreCPIO := PackNewcCPIO([]CPIOEntry{{
+		Name: "config.plist",
+		Data: []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Kernel</key><dict><key>Patch</key><array></array></dict></dict></plist>`),
+		Mode: 0o100644,
+	}})
+	if err := os.WriteFile(filepath.Join(vmDir, "config.cpio"), restoreCPIO, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, fullCfg, err := AssembleAmbrosiaBundles(vmDir, assetsDir)
+	if err != nil {
+		t.Fatalf("AssembleAmbrosiaBundles from bundled runtime share/arm64: %v", err)
+	}
+	if fullCfg == "" {
+		t.Fatal("expected Config-full.cpio from bundled runtime share/arm64")
+	}
+	rawFull, err := os.ReadFile(fullCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ReadNewcCPIO(rawFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Drivers/ReimsGraphics.elf",
+		"Kexts/Graft.kext/Contents/MacOS/Graft",
+		"Kexts/ReimsGraphics.kext/Contents/MacOS/ReimsGraphics",
+		"Kexts/RgfxGate.kext/Contents/MacOS/RgfxGate",
+	} {
+		if len(entries[want]) == 0 {
+			t.Fatalf("Config-full.cpio missing %s", want)
+		}
 	}
 }

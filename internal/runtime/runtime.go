@@ -495,6 +495,12 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 			return nil, err
 		}
 	}
+	if kind == FyRunKind && m.HasCapability(FyRunArm64RestoreCapability) {
+		payload := Installed{Kind: kind, Commit: m.Commit, Dir: bundleDir, Manifest: m, Spec: spec}
+		if err := payload.CheckFyRunArm64Restore(); err != nil {
+			return nil, err
+		}
+	}
 	finalDir := filepath.Join(cfg.RuntimesDir(), m.Commit)
 	if !spec.Builtin {
 		kindDir := filepath.Join(cfg.RuntimesDir(), kind)

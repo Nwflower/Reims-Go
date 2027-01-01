@@ -67,6 +67,32 @@ func (r Installed) CheckFyRunArm64MacOS() error {
 	return nil
 }
 
+// CheckFyRunArm64Restore verifies the bundled zero-env-var ARM64 macOS restore
+// and Ambrosia graphics payload (reims_vgpu_c.dll, reims-restore.exe,
+// ReimsGraphics.elf, and the three ARM64e kexts).
+func (r Installed) CheckFyRunArm64Restore() error {
+	if err := r.CheckFyRunArm64MacOS(); err != nil {
+		return err
+	}
+	if !r.Manifest.HasCapability(FyRunArm64RestoreCapability) {
+		return fmt.Errorf("FyRun %s does not support %s on this host", r.Commit, FyRunArm64RestoreCapability)
+	}
+	return validateKindRequiredFiles(r.Dir, KindSpec{
+		Kind: FyRunKind,
+		RequiredFiles: []string{
+			"bin/reims_vgpu_c.dll",
+			"bin/reims-restore.exe",
+			"share/arm64/ReimsGraphics.elf",
+			"share/arm64/Graft-arm64e.kext/Contents/Info.plist",
+			"share/arm64/Graft-arm64e.kext/Contents/MacOS/Graft",
+			"share/arm64/ReimsGraphics.kext/Contents/Info.plist",
+			"share/arm64/ReimsGraphics.kext/Contents/MacOS/ReimsGraphics",
+			"share/arm64/RgfxGate.kext/Contents/Info.plist",
+			"share/arm64/RgfxGate.kext/Contents/MacOS/RgfxGate",
+		},
+	}, true)
+}
+
 func isTransientWindowsRenameErr(err error) bool {
 	if err == nil || goruntime.GOOS != "windows" {
 		return false

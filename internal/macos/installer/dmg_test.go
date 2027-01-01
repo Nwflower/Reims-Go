@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -214,5 +215,50 @@ func TestEnsureRawInstallerMediaRebuildsWhenSameSizeDifferentDMGSelected(t *test
 	gotB, err := os.ReadFile(rawPath2)
 	if err != nil || !bytes.Equal(gotB, payloadB) {
 		t.Fatalf("cache reused stale installer.img instead of unpacking second DMG")
+	}
+}
+
+func TestEnsureRawInstallerMediaConcurrentCalls(t *testing.T) {
+	payload := bytes.Repeat([]byte("CONCURRENT-UDIF-PAYLOAD-SECTOR!!"), 128)
+	pad := (udifSectorBytes - len(payload)%udifSectorBytes) % udifSectorBytes
+	payload = append(payload, make([]byte, pad)...)
+	dmgPath := buildSyntheticUDIFDMG(t, payload, udifBlockZlib)
+	vmDir := t.TempDir()
+
+	const workers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p, err := EnsureRawInstallerMedia(context.Background(), dmgPath, vmDir)
+			if err != nil {
+				errs <- err
+				return
+			}
+			got, err := os.ReadFile(p)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if !bytes.Equal(got, payload) {
+				errs <- fmt.Errorf("corrupted unpacked installer.img (len %d)", len(got))
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent EnsureRawInstallerMedia failed: %v", err)
+	}
+	entries, err := os.ReadDir(vmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".part") {
+			t.Fatalf("leftover temp file after concurrent extract: %s", e.Name())
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"compress/bzip2"
 	"compress/zlib"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -17,6 +18,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/Nwflower/reims-go/internal/filelock"
 )
 
 const (
@@ -154,6 +158,14 @@ func EnsureRawInstallerMedia(ctx context.Context, srcPath, vmDir string) (string
 	if cachedInstallerValid(rawPath, metaPath, koly.digest, expectedBytes) {
 		return rawPath, nil
 	}
+	unlock, err := filelock.AcquireTimeout(ctx, filepath.Join(vmDir, fyRunInstallerCopy+".lock"), 5*time.Minute, 50*time.Millisecond)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if cachedInstallerValid(rawPath, metaPath, koly.digest, expectedBytes) {
+		return rawPath, nil
+	}
 	if err := convertUDIFToRaw(ctx, src, koly, vmDir); err != nil {
 		return "", err
 	}
@@ -182,9 +194,12 @@ func convertUDIFToRaw(ctx context.Context, src *os.File, koly udifKoly, vmDir st
 		return err
 	}
 	defer root.Close()
-	const tmpName = fyRunInstallerCopy + ".part"
-	_ = root.Remove(tmpName)
-	out, err := root.OpenFile(tmpName, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	var nonce [6]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	tmpName := fyRunInstallerCopy + "." + hex.EncodeToString(nonce[:]) + ".part"
+	out, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}

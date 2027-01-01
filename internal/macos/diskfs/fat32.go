@@ -428,10 +428,11 @@ func (f *FAT32) ReadFile(relPath string) ([]byte, error) {
 // Walk traverses every file and directory under the root directory, invoking fn
 // with slash-separated paths (skipping "." and "..").
 func (f *FAT32) Walk(fn func(path string, entry DirEntry) error) error {
-	return f.walkDir("", f.RootCluster, fn)
+	visited := map[uint32]bool{f.RootCluster: true}
+	return f.walkDir("", f.RootCluster, visited, fn)
 }
 
-func (f *FAT32) walkDir(prefix string, cluster uint32, fn func(path string, entry DirEntry) error) error {
+func (f *FAT32) walkDir(prefix string, cluster uint32, visited map[uint32]bool, fn func(path string, entry DirEntry) error) error {
 	entries, err := f.ReadDir(cluster)
 	if err != nil {
 		return err
@@ -448,7 +449,11 @@ func (f *FAT32) walkDir(prefix string, cluster uint32, fn func(path string, entr
 			return err
 		}
 		if ent.Attr&0x10 != 0 && ent.FirstCluster >= 2 {
-			if err := f.walkDir(full, ent.FirstCluster, fn); err != nil {
+			if visited[ent.FirstCluster] {
+				continue
+			}
+			visited[ent.FirstCluster] = true
+			if err := f.walkDir(full, ent.FirstCluster, visited, fn); err != nil {
 				return err
 			}
 		}

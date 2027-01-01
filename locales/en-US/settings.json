@@ -609,5 +609,10 @@
   "physicalNone": "No eligible offline disks found. Check disk status and permissions.",
   "physicalConfirm": "Installation can erase the entire physical disk. Verify the disk number and capacity and back up your data.",
   "physicalUse": "Use this disk",
-  "physicalReset": "Use a virtual disk"
+  "physicalReset": "Use a virtual disk",
+  "usbDeviceFyRunHint": "Pass a WinUSB-bound Windows USB device through to FyRun (1 device at a time; shut down to change, applies on next start)",
+  "fyrunTrackpadTitle": "USB trackpad",
+  "fyrunTrackpadDesc": "Attach a virtual Apple Magic Trackpad 2 multi-touch USB device (applies on next start)",
+  "fyrunWirelessTitle": "Wireless & Bluetooth (virtual bus)",
+  "fyrunWirelessDesc": "Start a managed local FyRun wireless/Bluetooth bus (PCI WLAN + USB Bluetooth) with the VM; does not claim host physical radios"
 }

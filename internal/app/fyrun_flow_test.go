@@ -212,13 +212,18 @@ func TestFyRunOnlyNetworkAndDeviceSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// No legacy reims-vgpu runtime is installed; network settings must succeed via FyRun driver.
+	// No legacy reims-vgpu runtime is installed; network settings must succeed via FyRun driver,
+	// including when driverRouter is temporarily nil (e.g. during startup or plugin reload).
 	got, err := a.GetVMNetworkSettings("mac-net")
 	if err != nil {
 		t.Fatalf("GetVMNetworkSettings without legacy runtime failed: %v", err)
 	}
 	if got.Mode != "nat" || !got.Ready || got.Running {
 		t.Fatalf("initial network settings = %+v, want nat/ready/stopped", got)
+	}
+	noRouterApp := &App{cfg: &cfg}
+	if gotNoRouter, err := noRouterApp.GetVMNetworkSettings("mac-net"); err != nil || gotNoRouter.Mode != "nat" {
+		t.Fatalf("GetVMNetworkSettings with nil driverRouter = (%+v, %v), want nat/nil", gotNoRouter, err)
 	}
 
 	// Switch NAT -> off -> nat without requiring reims-ctl.
@@ -248,11 +253,12 @@ func TestFyRunOnlyNetworkAndDeviceSettings(t *testing.T) {
 		t.Fatalf("after nat = %+v, want nat/ready", natState)
 	}
 
-	// Extra devices / USB queries must not fail with missing legacy runtime errors.
+	// Extra devices query must not fail with missing legacy runtime errors.
 	if devs, err := a.GetVMExtraDevices("mac-net"); err != nil || len(devs) != 0 {
 		t.Fatalf("GetVMExtraDevices = (%+v, %v), want empty/nil", devs, err)
 	}
-	if usb, err := a.GetVMUSB("mac-net"); err != nil || usb.Message == "" {
-		t.Fatalf("GetVMUSB = (%+v, %v), want informative message without error", usb, err)
+	// GetVMUSB routes through the FyRun runtime rather than legacy reims-ctl.
+	if _, err := a.GetVMUSB("mac-net"); err == nil || strings.Contains(err.Error(), "reims-ctl") {
+		t.Fatalf("GetVMUSB without installed FyRun runtime = %v, want FyRun runtime error", err)
 	}
 }

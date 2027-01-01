@@ -12,6 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
+	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
@@ -87,7 +88,18 @@ func (a *App) ChangeVMExtraDevice(name, action, value string) ([]reims.ExtraDevi
 
 func (a *App) GetVMUSB(name string) (reims.USBStatus, error) {
 	if a.usesFyRunMacOS() {
-		return reims.USBStatus{Message: "Host USB passthrough is not supported by the FyRun runtime."}, nil
+		ctx, cancel := context.WithTimeout(a.baseCtx(), 10*time.Second)
+		defer cancel()
+		vm, err := a.nativeMacOSDetail(ctx, name)
+		if err != nil {
+			return reims.USBStatus{}, err
+		}
+		cfg := a.runtimeConfig()
+		active, err := macOSRuntime(&cfg)
+		if err != nil {
+			return reims.USBStatus{}, err
+		}
+		return macosdriver.ListFyRunUSB(ctx, active.ControlPath(), vm.Directory)
 	}
 	c, err := a.client()
 	if err != nil {
@@ -100,7 +112,29 @@ func (a *App) GetVMUSB(name string) (reims.USBStatus, error) {
 
 func (a *App) SetVMUSB(name, id string, selected bool) (reims.USBStatus, error) {
 	if a.usesFyRunMacOS() {
-		return reims.USBStatus{}, errors.New("host USB passthrough is not supported by the FyRun runtime")
+		releaseStart, err := a.beginVMStart()
+		if err != nil {
+			return reims.USBStatus{}, err
+		}
+		defer releaseStart()
+		ctx, cancel := context.WithTimeout(a.baseCtx(), 30*time.Second)
+		defer cancel()
+		vm, err := a.nativeMacOSDetail(ctx, name)
+		if err != nil {
+			return reims.USBStatus{}, err
+		}
+		cfg := a.runtimeConfig()
+		active, err := macOSRuntime(&cfg)
+		if err != nil {
+			return reims.USBStatus{}, err
+		}
+		status, err := macosdriver.SetFyRunUSB(ctx, cfg.DataRoot, active.ControlPath(), vm.Directory, id, selected)
+		if errors.Is(err, macosdriver.ErrFyRunVMRunning) {
+			return reims.USBStatus{}, errors.New(i18n.T(a.locale(), "devices.stop"))
+		}
+		a.wakePoll()
+		a.emitStateChangedScope("vm")
+		return status, err
 	}
 	releaseStart, err := a.beginVMStart()
 	if err != nil {
@@ -160,12 +194,18 @@ func (a *App) populateMacOSDisplaySettings(detail *reims.VMDetail, pid int, samp
 }
 
 func (a *App) usesFyRunMacOS() bool {
-	drv := a.driverFor(driver.VMInfo{DriverID: guest.IDDriver})
-	return drv != nil && drv.RuntimeKind() == rt.FyRunKind
+	if drv := a.driverFor(driver.VMInfo{DriverID: guest.IDDriver}); drv != nil {
+		return drv.RuntimeKind() == rt.FyRunKind
+	}
+	return fyRunMacOSHost()
 }
 
 func (a *App) nativeMacOSDetail(ctx context.Context, name string) (reims.VMDetail, error) {
-	if drv := a.driverFor(driver.VMInfo{DriverID: guest.IDDriver}); drv != nil && drv.RuntimeKind() == rt.FyRunKind {
+	if a.usesFyRunMacOS() {
+		drv := a.driverFor(driver.VMInfo{DriverID: guest.IDDriver})
+		if drv == nil {
+			drv = macosdriver.NewReimsMacOSDriver(a.runtimeConfig)
+		}
 		vm, err := drv.Show(ctx, name)
 		if err != nil {
 			return reims.VMDetail{}, err

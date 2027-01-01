@@ -72,8 +72,10 @@ const FIELD_CAT: Record<Field, Cat> = {
   disk_controller: 'storage',
   disk_cache: 'storage',
   network: 'storage',
+  wireless: 'storage',
   ssh_port: 'storage',
   capture: 'input',
+  trackpad: 'input',
   audio: 'input',
   audio_backend: 'input',
   logs: 'advanced',
@@ -105,6 +107,8 @@ function baseline(detail: VMDetail, host: HostReport): SetOpts {
     log_level: detail.log_level,
     audio: detail.audio,
     audio_backend: detail.audio_backend || 'auto',
+    trackpad: !!detail.trackpad,
+    wireless: !!detail.wireless,
     network: detail.network,
     ssh_port: detail.ssh_port,
     stop_timeout: detail.stop_timeout,
@@ -375,7 +379,7 @@ export const SettingsModal: React.FC<Props> = ({
     ),
     input: (
       <InputAudioSettingsPane
-        locale={locale} host={host} detail={detail} form={form}
+        locale={locale} host={host} detail={detail} form={form} fyrunEngine={fyrunEngine}
         plugins={plugins} rowProps={rowProps} set={set}
       />
     ),

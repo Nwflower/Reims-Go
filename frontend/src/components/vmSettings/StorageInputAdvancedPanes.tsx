@@ -146,11 +146,9 @@ export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
           <DefenderExclusionRow locale={locale} dataRoot={host.data_root} onCopy={onCopy} onError={setErr} />
         )}
       </SetGroup>
-      {!fyrunEngine && (
-        <ExtraDevices key={detail.name} name={detail.name} locale={locale} running={running || detail.state === 'paused'}
-          windowsRuntime={hostCapabilities(host).windows_runtime}
-          disabled={busy || detail.state === 'suspended'} stagedDirty={changedCount > 0} onBusy={setBusy} onSaved={onDevicesChanged} />
-      )}
+      <ExtraDevices key={detail.name} name={detail.name} locale={locale} running={running || detail.state === 'paused'}
+        windowsRuntime={hostCapabilities(host).windows_runtime} fyrunEngine={fyrunEngine}
+        disabled={busy || detail.state === 'suspended'} stagedDirty={changedCount > 0} onBusy={setBusy} onSaved={onDevicesChanged} />
       <DriveShareSection locale={locale} detail={detail} state={drives} toolsVersion={toolsVersion} />
       <SharedFolderSection locale={locale} detail={detail} state={folders} toolsVersion={toolsVersion} />
       <VMNetworkSettings
@@ -184,6 +182,14 @@ export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
             </div>
           }
         />
+        {fyrunEngine && (
+          <SetRow
+            {...rowProps('wireless')}
+            title={tr('fyrunWirelessTitle')}
+            desc={tr('fyrunWirelessDesc')}
+            control={<Switch label={tr('fyrunWirelessTitle')} checked={!!form.wireless} onChange={(wireless) => set({ wireless })} />}
+          />
+        )}
       </SetGroup>
     </>
   )
@@ -194,6 +200,7 @@ interface InputAudioPaneProps {
   host: HostReport
   detail: VMDetail
   form: SetOpts
+  fyrunEngine?: boolean
   plugins: ReturnType<typeof useVMPluginSettings>
   rowProps: RowPropsFn
   set: (patch: Partial<SetOpts>) => void
@@ -204,6 +211,7 @@ export const InputAudioSettingsPane: React.FC<InputAudioPaneProps> = ({
   host,
   detail,
   form,
+  fyrunEngine = false,
   plugins,
   rowProps,
   set,
@@ -223,14 +231,24 @@ export const InputAudioSettingsPane: React.FC<InputAudioPaneProps> = ({
 
   return (
     <>
-      {detail.capture_supported && (
+      {(detail.capture_supported || fyrunEngine) && (
         <SetGroup title={tr('catInput')}>
-          <SetRow
-            {...rowProps('capture')}
-            title={tr('captureInput')}
-            desc={tr('captureInputHint')}
-            control={<Switch label={tr('captureInput')} checked={!!form.capture} onChange={(capture) => set({ capture })} />}
-          />
+          {detail.capture_supported && (
+            <SetRow
+              {...rowProps('capture')}
+              title={tr('captureInput')}
+              desc={tr('captureInputHint')}
+              control={<Switch label={tr('captureInput')} checked={!!form.capture} onChange={(capture) => set({ capture })} />}
+            />
+          )}
+          {fyrunEngine && (
+            <SetRow
+              {...rowProps('trackpad')}
+              title={tr('fyrunTrackpadTitle')}
+              desc={tr('fyrunTrackpadDesc')}
+              control={<Switch label={tr('fyrunTrackpadTitle')} checked={!!form.trackpad} onChange={(trackpad) => set({ trackpad })} />}
+            />
+          )}
         </SetGroup>
       )}
       <VMPluginGroup locale={locale} group="keyboard" state={plugins} />

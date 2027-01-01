@@ -67,7 +67,7 @@ func runDriverFixture(args []string) error {
 		return fmt.Errorf("unexpected command %v", args)
 	}
 	if args[1] == "--help" {
-		fmt.Println("--apple-profile --firmware-code --firmware-vars --nvme --nvme-opencore --backing-root --xhci --gpu-dylib --gpu-rom --display --pool-mib --cpus --memory-mib --control --serial-log --quiet-serial --window --window-title --net-mode --net-mac --port-forward --usb-uac --load-state")
+		fmt.Println("--apple-profile --firmware-code --firmware-vars --nvme --nvme-opencore --backing-root --xhci --gpu-dylib --gpu-rom --display --pool-mib --cpus --memory-mib --control --serial-log --quiet-serial --window --window-title --net-mode --net-mac --port-forward --virtio-sound --load-state")
 		return nil
 	}
 	i := slices.Index(args, "--control")

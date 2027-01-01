@@ -273,3 +273,37 @@ func TestFyRunArm64RestoreInstallRequiresCompletePayload(t *testing.T) {
 		}
 	}
 }
+
+func TestReplaceFyRunCleansPartialBackupAndRejectsForeignBackup(t *testing.T) {
+	root := t.TempDir()
+	kindDir := filepath.Join(root, FyRunKind)
+	finalDir := filepath.Join(kindDir, "8a4f9f9")
+	backupDir := finalDir + replaceBackupSuffix
+	if err := os.MkdirAll(filepath.Join(backupDir, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backupDir, "bin", "reims_vgpu_c.dll"), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundleDir := filepath.Join(t.TempDir(), "bundle")
+	writeFakeRuntime(t, bundleDir, Manifest{SchemaVersion: 2, Kind: FyRunKind, Commit: "8a4f9f9"})
+	if err := replaceRuntimeDirectory(bundleDir, finalDir, "8a4f9f9", FyRunKind); err != nil {
+		t.Fatalf("expected partial FyRun backup without manifest to be cleaned: %v", err)
+	}
+	if _, err := os.Stat(backupDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial backup still exists: %v", err)
+	}
+
+	// Foreign files inside .replace.tmp must still be rejected.
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backupDir, "user.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundleDir2 := filepath.Join(t.TempDir(), "bundle2")
+	writeFakeRuntime(t, bundleDir2, Manifest{SchemaVersion: 2, Kind: FyRunKind, Commit: "8a4f9f9"})
+	if err := replaceRuntimeDirectory(bundleDir2, finalDir, "8a4f9f9", FyRunKind); err == nil {
+		t.Fatal("expected foreign file in .replace.tmp to be rejected")
+	}
+}

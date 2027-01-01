@@ -196,7 +196,10 @@ export type AppState = Omit<Model<app.AppState>, 'config' | 'host' | 'optimizati
 }
 
 export type AppUpdateInfo = version.UpdateInfo
-export type VMDetail = reims.VMDetail
+export type VMDetail = reims.VMDetail & {
+  trackpad?: boolean
+  wireless?: boolean
+}
 export type SMBIOSIdentity = opencore.SMBIOSIdentity
 export type VMStats = app.VMStats
 export type VMNetworkSettings = Model<app.VMNetworkSettings>
@@ -223,7 +226,10 @@ export type DiskCompactResult = driver.DiskCompactResult
 export type DiskSnapshot = driver.DiskSnapshot
 export type StorageBreakdown = Model<app.StorageBreakdown>
 export type DiskCache = 'default' | 'writeback' | 'none' | 'unsafe'
-export type SetOpts = reims.SetOpts
+export type SetOpts = reims.SetOpts & {
+  trackpad?: boolean
+  wireless?: boolean
+}
 
 export type CreateOpts = Model<reims.CreateOpts> & {
 	 network_mode?: 'off' | 'nat' | 'bridge'

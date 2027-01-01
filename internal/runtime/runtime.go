@@ -579,32 +579,39 @@ func replaceRuntimeDirectory(bundleDir, finalDir, wantCommit, wantKind string) e
 	if _, err := os.Lstat(backupDir); err == nil {
 		bm, validBackup := readRegularRuntimeManifest(backupDir)
 		if !validBackup {
-			return fmt.Errorf("refusing to overwrite unidentified runtime backup path %s", backupDir)
-		}
-		bCommit, bKind := manifestIdentity(bm, dirCommit, subdirKind)
-		if (wantCommit != "" && bCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(bKind, wantKind)) {
-			return fmt.Errorf("refusing to overwrite runtime backup %s belonging to %s/%s while installing %s/%s", backupDir, bKind, bCommit, wantKind, wantCommit)
-		}
-		if hadRuntime {
-			finalMan, validFinal := isValidActivatedRuntimeDir(finalDir, dirCommit, subdirKind)
-			fCommit, fKind := manifestIdentity(finalMan, dirCommit, subdirKind)
-			if !validFinal || (wantCommit != "" && fCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(fKind, wantKind)) {
-				// Preserve the valid rollback backup until the new bundle is
-				// safely activated; move the damaged target to a unique sibling path.
-				brokenAside = fmt.Sprintf("%s.broken-%d.tmp", finalDir, time.Now().UnixNano())
-				if err := os.Rename(finalDir, brokenAside); err != nil {
-					return fmt.Errorf("move damaged runtime target aside: %w", err)
+			if strings.EqualFold(wantKind, FyRunKind) && isPartialFyRunBackup(backupDir) {
+				if err := removeRuntimeDir(backupDir); err != nil {
+					return fmt.Errorf("clean partial runtime backup %s: %w", backupDir, err)
 				}
-				preservedBackup = true
-				hadRuntime = false
-			} else if err := os.RemoveAll(backupDir); err != nil {
-				return fmt.Errorf("clean previous runtime backup: %w", err)
+			} else {
+				return fmt.Errorf("refusing to overwrite unidentified runtime backup path %s", backupDir)
 			}
 		} else {
-			if err := os.Rename(backupDir, finalDir); err != nil {
-				return fmt.Errorf("recover previous runtime from %s: %w", backupDir, err)
+			bCommit, bKind := manifestIdentity(bm, dirCommit, subdirKind)
+			if (wantCommit != "" && bCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(bKind, wantKind)) {
+				return fmt.Errorf("refusing to overwrite runtime backup %s belonging to %s/%s while installing %s/%s", backupDir, bKind, bCommit, wantKind, wantCommit)
 			}
-			hadRuntime = true
+			if hadRuntime {
+				finalMan, validFinal := isValidActivatedRuntimeDir(finalDir, dirCommit, subdirKind)
+				fCommit, fKind := manifestIdentity(finalMan, dirCommit, subdirKind)
+				if !validFinal || (wantCommit != "" && fCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(fKind, wantKind)) {
+					// Preserve the valid rollback backup until the new bundle is
+					// safely activated; move the damaged target to a unique sibling path.
+					brokenAside = fmt.Sprintf("%s.broken-%d.tmp", finalDir, time.Now().UnixNano())
+					if err := os.Rename(finalDir, brokenAside); err != nil {
+						return fmt.Errorf("move damaged runtime target aside: %w", err)
+					}
+					preservedBackup = true
+					hadRuntime = false
+				} else if err := removeRuntimeDir(backupDir); err != nil {
+					return fmt.Errorf("clean previous runtime backup: %w", err)
+				}
+			} else {
+				if err := os.Rename(backupDir, finalDir); err != nil {
+					return fmt.Errorf("recover previous runtime from %s: %w", backupDir, err)
+				}
+				hadRuntime = true
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect runtime backup: %w", err)
@@ -627,10 +634,10 @@ func replaceRuntimeDirectory(bundleDir, finalDir, wantCommit, wantKind string) e
 		return activateErr
 	}
 	if hadRuntime || preservedBackup {
-		_ = os.RemoveAll(backupDir)
+		_ = removeRuntimeDir(backupDir)
 	}
 	if brokenAside != "" {
-		_ = os.RemoveAll(brokenAside)
+		_ = removeRuntimeDir(brokenAside)
 	}
 	return nil
 }

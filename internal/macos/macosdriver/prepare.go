@@ -593,8 +593,9 @@ func (d *ReimsMacOSDriver) fyLaunchOptions(ctx context.Context, req driver.Start
 	for _, warning := range intent.Warnings {
 		startLog(req.Stderr, warning)
 	}
-	opts.Env = mergeFyRunEnv(doc, cur.GPU, rep, intent.EnvList())
 	opts.Resolution, opts.WindowTitle = intent.DisplayResolution, intent.WindowTitle
+	opts.Env = mergeFyRunEnv(doc, cur.GPU, rep, intent.EnvList())
+	opts.Env = appendFyRunWindowEnv(opts.Env, cur.Directory, rep.Displays, cur.Borderless, opts.Resolution, headless)
 	opts.Network, opts.MACAddress = intent.NetworkMode != builtin.FyRunNetModeOff, intent.MACAddress
 	for _, fwd := range intent.PortForwards {
 		if err = fwd.Validate(); err != nil {
@@ -626,6 +627,22 @@ func (d *ReimsMacOSDriver) fyLaunchOptions(ctx context.Context, req driver.Start
 		}
 		intent.OnCleanup(bridge.Close)
 		opts.BridgeSwitchEndpoint, opts.BridgeWait = endpoint, bridge.WaitConnected
+	}
+	periph := ReadFyRunPeripherals(doc, cur.Directory)
+	opts.Trackpad = periph.Trackpad
+	opts.USBHostPath = periph.USBHostPath
+	opts.VirtioFS = periph.VirtioFS
+	if periph.Wireless {
+		if periph.WirelessBus != "" {
+			opts.WirelessBusEndpoint = periph.WirelessBus
+		} else {
+			ep, stopHub, err := StartFyRunWirelessHub(ctx, exe, cur.Directory)
+			if err != nil {
+				return opts, nil, err
+			}
+			intent.OnCleanup(stopHub)
+			opts.WirelessBusEndpoint = ep
+		}
 	}
 	if err = attachFyInstaller(ctx, cfg, cur, allowed, &opts); err != nil {
 		return opts, nil, err

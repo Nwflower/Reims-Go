@@ -12,6 +12,7 @@ import {
 import { hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
 import { FyRunStatus, InstalledRuntime, Locale, RemoteRuntime, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
+import { FyRunMark } from './FyRunMark'
 import { Segmented, Switch } from '../ui/settings'
 import { api } from '../wails'
 import { TaskProgressInline } from './TaskProgressInline'
@@ -71,6 +72,7 @@ export const FyRunStatusRow: React.FC<FyRunRowProps> = ({ locale, installed, fyr
     <div className="row">
       <div className="row-main">
         <div className="row-title">
+          <FyRunMark size={15} />
           <span>{t(locale, 'fyrunRuntimeLabel')}</span>
           {info.runtime?.commit && (
             <span className="mono runtime-version" title={info.runtime.commit}>{info.runtime.commit}</span>
@@ -197,7 +199,7 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, fyr
     const { info, badgeClass, badgeText, subtitle } = describeFyRunRow(locale, installed, fyrun)
     return (
       <div className="row runtime-heading">
-        <span className="runtime-arch-icon" aria-hidden="true"><Cpu size={19} /></span>
+        <span className="runtime-arch-icon" aria-hidden="true"><FyRunMark size={21} /></span>
         <div className="row-main">
           <div className="row-title">
             <h3>{tr('fyrunRuntimeLabel')}</h3>

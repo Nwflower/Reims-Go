@@ -282,12 +282,14 @@ func fyConfigDetail(name, dir string, c registry.VMConfig) (reims.VMDetail, erro
 	}
 	media := fyString(q["installer"])
 	memory := fyInt(c["memory_mib"])
+	periph := ReadFyRunPeripherals(c, dir)
 	det := reims.VMDetail{Name: name, Directory: dir, Kind: fyString(c["profile"]), State: "stopped", CPUs: fyInt(c["cpus"]), Memory: fmt.Sprintf("%dM", memory),
 		Disk: fyString(c["disk"]), DiskController: configuredStorageBus(c), DiskCache: fyString(q["disk_cache"]),
 		Graphics: cmp.Or(fyString(c["graphics"]), "reims-vgpu"), GPU: fyString(c.Table("gpu")["select"]),
 		Displays: max(1, fyInt(display["count"])), Resolution: fyString(display["resolution"]), Borderless: display["borderless"] == true, Capture: display["capture"] == true,
 		HasOpenCore: fyString(q["opencore"]) != "", HasInstaller: media != "", InstallerPath: resolveVMFilePath(dir, media),
-		Audio: audio["enabled"] == true, AudioBackend: fyString(audio["backend"]), Network: network["enabled"] == true, SSHPort: fyInt(network["ssh_port"]),
+		Audio: audio["enabled"] == true, AudioBackend: fyString(audio["backend"]), Trackpad: periph.Trackpad, Wireless: periph.Wireless,
+		Network: network["enabled"] == true, SSHPort: fyInt(network["ssh_port"]),
 		StopTimeout: fyInt(c["stop_timeout_secs"]), ExtraArgs: reims.JoinShellArgs(args), GuestLang: opencore.ReadSavedGuestLang(dir),
 		Logs: c["logs"] == true, LogLevel: fyString(c["log_level"])}
 	if memory%1024 == 0 {
@@ -435,7 +437,7 @@ func applyFySettings(doc registry.VMConfig, o reims.SetOpts) error {
 		table, key string
 		value      *bool
 	}{
-		{"display", "borderless", o.Borderless}, {"display", "capture", o.Capture}, {"audio", "enabled", o.Audio}, {"network", "enabled", o.Network},
+		{"display", "borderless", o.Borderless}, {"display", "capture", o.Capture}, {"audio", "enabled", o.Audio}, {"input", "trackpad", o.Trackpad}, {"wireless", "enabled", o.Wireless}, {"network", "enabled", o.Network},
 	} {
 		if field.value != nil {
 			fyTable(doc, field.table)[field.key] = *field.value
@@ -475,15 +477,6 @@ func applyFySettings(doc registry.VMConfig, o reims.SetOpts) error {
 
 func mergeFyRunEnv(doc registry.VMConfig, gpuSelect string, rep host.Report, base []string) []string {
 	out := append([]string(nil), base...)
-	hasKey := func(name string) bool {
-		prefix := strings.ToLower(name) + "="
-		for _, kv := range out {
-			if strings.HasPrefix(strings.ToLower(kv), prefix) {
-				return true
-			}
-		}
-		return false
-	}
 	if extra := doc.Table("extra_env"); len(extra) > 0 {
 		keys := make([]string, 0, len(extra))
 		for k := range extra {
@@ -491,17 +484,48 @@ func mergeFyRunEnv(doc registry.VMConfig, gpuSelect string, rep host.Report, bas
 		}
 		slices.Sort(keys)
 		for _, k := range keys {
-			if v, ok := extra[k].(string); ok && strings.TrimSpace(k) != "" && !hasKey(k) {
+			if v, ok := extra[k].(string); ok && strings.TrimSpace(k) != "" && !hasEnvKey(out, k) {
 				out = append(out, k+"="+v)
 			}
 		}
 	}
-	if !hasKey("VK_DRIVER_FILES") {
+	if !hasEnvKey(out, "VK_DRIVER_FILES") {
 		if icd := resolveFyGPUDriverFile(doc, gpuSelect, rep); icd != "" {
 			out = append(out, "VK_DRIVER_FILES="+icd)
 		}
 	}
 	return out
+}
+
+func appendFyRunWindowEnv(env []string, vmDir string, displays []host.DisplayInfo, borderless bool, resolution string, headless bool) []string {
+	if headless {
+		return env
+	}
+	setDefault := func(k, v string) {
+		if !hasEnvKey(env, k) {
+			env = append(env, k+"="+v)
+		}
+	}
+	if borderless {
+		setDefault("REIMS_VGPU_WINDOW_BORDERLESS", "1")
+	}
+	if vmstart.UsesFixedGuestMode(vmDir, displays, borderless, resolution) {
+		setDefault("REIMS_VGPU_WINDOW_FIXED_MODE", "1")
+	}
+	if vmstart.ReadVMDisplay(vmDir).LockAspectRatio {
+		setDefault(vmstart.WindowAspectLockEnv, "1")
+	}
+	return env
+}
+
+func hasEnvKey(env []string, name string) bool {
+	prefix := strings.ToLower(name) + "="
+	for _, kv := range env {
+		if strings.HasPrefix(strings.ToLower(kv), prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveFyGPUDriverFile(doc registry.VMConfig, gpuSelect string, rep host.Report) string {

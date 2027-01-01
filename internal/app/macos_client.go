@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
@@ -108,11 +109,12 @@ func (a *App) activeQemuPath() string {
 		return ""
 	}
 	if a.usesFyRunMacOS() {
-		active, err := macOSRuntime(&cfg)
-		if err != nil {
+		if active, err := macOSRuntime(&cfg); err == nil {
+			return active.ControlPath()
+		}
+		if a.driverFor(driver.VMInfo{DriverID: guest.IDDriver}) != nil {
 			return ""
 		}
-		return active.ControlPath()
 	}
 	active, err := rt.ResolveActive(&cfg)
 	if err != nil || active == nil {
@@ -138,6 +140,9 @@ func (a *App) npcapPluginEnabled() bool {
 // 仅对桥接 VM 获取共享启动锁并准备 Npcap/管理通道；NAT 与无网络 VM 零锁直通。
 func (a *App) prepareManagedVMNetwork(ctx context.Context, name string, resume bool) (release func(), err error) {
 	defer a.localizeNetworkError(&err)
+	if a.usesFyRunMacOS() {
+		return nil, nil
+	}
 	c, err := a.client()
 	if err != nil {
 		return nil, err
@@ -282,6 +287,9 @@ func (a *App) InstallNpcap() (err error) {
 	}
 	ctx, cancel := context.WithTimeout(a.baseCtx(), 20*time.Minute)
 	defer cancel()
+	if a.usesFyRunMacOS() {
+		return a.ensureNpcap(ctx, nil)
+	}
 	cfg := a.runtimeConfig()
 	if _, err := rt.ResolveActive(&cfg); errors.Is(err, rt.ErrNoActiveRuntime) {
 		return a.ensureNpcap(ctx, nil)
@@ -483,9 +491,21 @@ func selectPacketUplink(adapters []packetbridge.Adapter, guid string) (packetbri
 
 func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter, mac, socketPath string, port int) (*packetbridge.Bridge, error) {
 	cfgCopy := a.runtimeConfig()
-	active, err := rt.ResolveActive(&cfgCopy)
-	if err != nil {
-		return nil, err
+	peerPath := ""
+	if a.usesFyRunMacOS() {
+		if active, err := macOSRuntime(&cfgCopy); err == nil {
+			peerPath = active.ControlPath()
+		} else if legacy, lerr := rt.ResolveActive(&cfgCopy); lerr == nil {
+			peerPath = legacy.QemuPath()
+		} else {
+			return nil, err
+		}
+	} else {
+		active, err := rt.ResolveActive(&cfgCopy)
+		if err != nil {
+			return nil, err
+		}
+		peerPath = active.QemuPath()
 	}
 	name := d.Name
 	a.net.packetMu.Lock()
@@ -506,7 +526,7 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 			sameSocketPath(cfg.SocketPath, socketPath) &&
 			cfg.Port == port &&
 			cfg.VMDir == d.Directory &&
-			cfg.QEMUPath == active.QemuPath() {
+			cfg.QEMUPath == peerPath {
 			return existing, nil
 		}
 		existing.Close()
@@ -520,7 +540,7 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 		Port:         port,
 		SocketPath:   socketPath,
 		VMDir:        d.Directory,
-		QEMUPath:     active.QemuPath(),
+		QEMUPath:     peerPath,
 		Wireless:     &wireless,
 	})
 	if err != nil {
@@ -634,7 +654,7 @@ func (a *App) preparePacketNetwork(ctx context.Context, c networkControlClient, 
 }
 
 func (a *App) registerExistingPacketBridges(ctx context.Context) {
-	if ctx.Err() != nil || !a.npcapPluginEnabled() {
+	if ctx.Err() != nil || !a.npcapPluginEnabled() || a.usesFyRunMacOS() {
 		return
 	}
 	c, err := a.client()

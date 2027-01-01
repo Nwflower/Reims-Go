@@ -609,5 +609,10 @@
   "physicalNone": "没有可用的离线整盘。请检查磁盘状态和访问权限。",
   "physicalConfirm": "安装可能清除整块物理盘上的数据。请核对盘号和容量，确认已备份。",
   "physicalUse": "确认使用此盘",
-  "physicalReset": "改用虚拟硬盘"
+  "physicalReset": "改用虚拟硬盘",
+  "usbDeviceFyRunHint": "通过 WinUSB 将 Windows 主机 USB 设备直通给 FyRun（每次最多 1 个设备，仅已绑定 WinUSB 驱动的设备可直接挂载，关机状态下修改并在下次启动生效）",
+  "fyrunTrackpadTitle": "USB 触控板",
+  "fyrunTrackpadDesc": "挂载模拟 Apple Magic Trackpad 2 的 USB 多点触控板设备（下次启动生效）",
+  "fyrunWirelessTitle": "无线与蓝牙（虚拟总线）",
+  "fyrunWirelessDesc": "随虚拟机启动本地无线/蓝牙虚拟总线（PCI WLAN + USB 蓝牙），供客体无线驱动与本地互通使用（不接管宿主机物理蓝牙/Wi-Fi）"
 }

@@ -551,11 +551,11 @@ func normalizeFyRunDisplayResolution(resolution string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("invalid display resolution %q (expected WIDTHxHEIGHT)", resolution)
 	}
-	w, err := parseBoundedInt(wStr, 640, 7680)
+	w, err := parseBoundedInt(wStr, 640, 65535)
 	if err != nil {
 		return "", fmt.Errorf("display resolution %q width: %w", resolution, err)
 	}
-	h, err := parseBoundedInt(hStr, 480, 4320)
+	h, err := parseBoundedInt(hStr, 480, 65535)
 	if err != nil {
 		return "", fmt.Errorf("display resolution %q height: %w", resolution, err)
 	}

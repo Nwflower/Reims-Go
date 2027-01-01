@@ -64,6 +64,10 @@ type LaunchOptions struct {
 	Headless             bool
 	Borderless           bool
 	WindowTitle          string
+	Trackpad             bool
+	USBHostPath          string
+	WirelessBusEndpoint  string
+	VirtioFS             *VirtioFSExport
 	ExtraNVMe            []NVMeAttach
 	Executable           string
 	Graphics             string
@@ -203,33 +207,6 @@ func isRegularNonEmpty(path string) bool {
 	return err == nil && st.Mode().IsRegular() && st.Size() > 0
 }
 
-func parseDisplayMode(resolution string) (string, error) {
-	s := strings.ToLower(strings.TrimSpace(resolution))
-	if s == "" {
-		return "1280x720", nil
-	}
-	if idx := strings.IndexAny(s, " @"); idx > 0 {
-		s = s[:idx]
-	}
-	parts := strings.Split(s, "x")
-	if len(parts) != 2 {
-		return "", fmt.Errorf("invalid display resolution %q (expected WIDTHxHEIGHT)", resolution)
-	}
-	w, err1 := strconv.Atoi(parts[0])
-	h, err2 := strconv.Atoi(parts[1])
-	if err1 != nil || err2 != nil || w < 640 || h < 480 || w > 65535 || h > 65535 {
-		return "", fmt.Errorf("display resolution %q out of supported range 640x480..65535x65535", resolution)
-	}
-	return fmt.Sprintf("%dx%d", w, h), nil
-}
-
-func audioEnabled(opts LaunchOptions) bool {
-	if !opts.Audio {
-		return false
-	}
-	return !strings.EqualFold(strings.TrimSpace(opts.AudioBackend), "none")
-}
-
 // Validate fails closed if opts contains unsupported or inconsistent
 // configuration rather than silently dropping fields.
 func (opts LaunchOptions) Validate() error {
@@ -262,13 +239,16 @@ func (opts LaunchOptions) Validate() error {
 	}
 	if opts.Audio {
 		switch strings.ToLower(strings.TrimSpace(opts.AudioBackend)) {
-		case "", "auto", "uac", "dsound", "none":
+		case "", "auto", "virtio", "wasapi", "uac", "dsound", "none":
 		default:
 			return fmt.Errorf("FyRun does not support audio backend %q", opts.AudioBackend)
 		}
 	}
 	if strings.ContainsAny(opts.WindowTitle, "\x00\r\n") {
 		return errors.New("window title must not contain control characters")
+	}
+	if err := opts.validatePeripherals(); err != nil {
+		return err
 	}
 	for i, extra := range opts.ExtraNVMe {
 		p := strings.TrimSpace(extra.Path)
@@ -370,8 +350,9 @@ func (opts LaunchOptions) CheckManagedHelp(help string) error {
 		}
 	}
 	if audioEnabled(opts) {
-		flags = append(flags, "--usb-uac")
+		flags = append(flags, "--virtio-sound")
 	}
+	flags = append(flags, opts.peripheralHelpFlags()...)
 	if len(opts.ExtraNVMe) > 0 {
 		flags = append(flags, "--nvme-extra")
 	}
@@ -455,8 +436,9 @@ func (opts LaunchOptions) BuildManagedArgs(m GuestMedia, root, endpoint, serialL
 		}
 	}
 	if audioEnabled(opts) {
-		args = append(args, "--usb-uac")
+		args = append(args, "--virtio-sound")
 	}
+	args = opts.appendPeripheralArgs(args)
 	if opts.LoadStatePath != "" {
 		args = append(args, "--load-state", opts.LoadStatePath)
 	}

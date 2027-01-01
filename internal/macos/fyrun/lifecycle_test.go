@@ -21,13 +21,18 @@ func TestManagedArgsAndCapabilityCheck(t *testing.T) {
 		Disk: "disk.qcow2", OpenCore: "opencore.qcow2",
 		FirmwareCode: "OVMF_CODE.fd", Vars: "OVMF_VARS.fd",
 	}
+	sharedDir := t.TempDir()
 	opts := LaunchOptions{
 		Name: "tahoe", Resolution: "1920x1080@60",
 		Network: true, MACAddress: "52:54:00:AB:CD:EF", SSHPort: 2222,
 		Audio: true, AudioBackend: "auto",
-		Headless:    false,
-		Borderless:  true,
-		WindowTitle: "macOS Tahoe",
+		Headless:            false,
+		Borderless:          true,
+		WindowTitle:         "macOS Tahoe",
+		Trackpad:            true,
+		USBHostPath:         `\\?\usb#vid_1234&pid_5678#0001#{a5dcbf10-6530-11d2-901f-00c04fb951ed}`,
+		WirelessBusEndpoint: "reims-rf-test",
+		VirtioFS:            &VirtioFSExport{Tag: "share", HostDir: sharedDir, ReadOnly: true},
 		ExtraNVMe: []NVMeAttach{
 			{Path: "/isos/installer.img", ReadOnly: true},
 			{Path: "/vms/tahoe/data.qcow2", ReadOnly: false},
@@ -46,7 +51,11 @@ func TestManagedArgsAndCapabilityCheck(t *testing.T) {
 	}
 	for _, want := range []string{
 		"--window", "--native-fullscreen", "--window-title", "macOS Tahoe",
-		"--usb-uac", "--net-mode", "nat",
+		"--virtio-sound", "--usb-trackpad",
+		"--usb-host", `\\?\usb#vid_1234&pid_5678#0001#{a5dcbf10-6530-11d2-901f-00c04fb951ed}`,
+		"--wireless-bus", "reims-rf-test",
+		"--virtio-fs", "share=" + filepath.Clean(sharedDir) + ":ro",
+		"--net-mode", "nat",
 		"--net-mac", "52:54:00:ab:cd:ef",
 		"--port-forward", "127.0.0.1:2222:22",
 		"--display", "1920x1080",
@@ -71,7 +80,7 @@ func TestManagedArgsAndCapabilityCheck(t *testing.T) {
 	if err := opts.CheckManagedHelp(help); err != nil {
 		t.Fatalf("CheckManagedHelp failed on full args: %v", err)
 	}
-	for _, required := range []string{"--window", "--native-fullscreen", "--window-title", "--net-mac", "--nvme-extra", "--port-forward", "--usb-uac"} {
+	for _, required := range []string{"--window", "--native-fullscreen", "--window-title", "--net-mac", "--nvme-extra", "--port-forward", "--virtio-sound", "--usb-trackpad", "--usb-host", "--wireless-bus", "--virtio-fs"} {
 		stripped := strings.ReplaceAll(help, required, "--other-flag")
 		if err := opts.CheckManagedHelp(stripped); err == nil {
 			t.Fatalf("expected CheckManagedHelp to fail closed when %s is missing", required)
@@ -80,6 +89,10 @@ func TestManagedArgsAndCapabilityCheck(t *testing.T) {
 
 	opts.Headless = true
 	opts.AudioBackend = "none"
+	opts.Trackpad = false
+	opts.USBHostPath = ""
+	opts.WirelessBusEndpoint = ""
+	opts.VirtioFS = nil
 	opts.Network = false
 	opts.MACAddress = ""
 	opts.SSHPort = 0
@@ -88,7 +101,7 @@ func TestManagedArgsAndCapabilityCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildManagedArgs(headless): %v", err)
 	}
-	for _, forbidden := range []string{"--window", "--window-title", "--usb-uac", "--net-mode", "--net-mac", "--port-forward", "--nvme-extra"} {
+	for _, forbidden := range []string{"--window", "--window-title", "--virtio-sound", "--usb-trackpad", "--usb-host", "--wireless-bus", "--virtio-fs", "--net-mode", "--net-mac", "--port-forward", "--nvme-extra"} {
 		if slices.Contains(headlessArgs, forbidden) {
 			t.Fatalf("unexpected %q in headless/no-net/no-audio args: %q", forbidden, headlessArgs)
 		}

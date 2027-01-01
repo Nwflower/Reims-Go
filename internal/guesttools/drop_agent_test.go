@@ -158,7 +158,7 @@ esac
 			cmd := exec.Command(sh, "-s")
 			cmd.Dir = work
 			cmd.Env = append(os.Environ(), "CASE="+tc.name, "MODE="+tc.mode, "TARGET="+tc.target, "EXPECT=id|"+tc.ack)
-			cmd.Stdin = strings.NewReader(guestDropAgent + `
+			cmd.Stdin = strings.NewReader(normalizeLF(rawGuestCurlHelpers) + guestDropAgent + `
 set -eu
 PATH="$PWD:$PATH"
 APP_DIR=. TMP_DIR=. DROP_CACHE="$PWD/cache" DROP_MOUNT="$PWD/mount"
@@ -200,6 +200,9 @@ unmount_shared_folder() {
 }
 urlencode() { printf '%s' "$1"; }
 curl() {
+    [ "$1" = -K ] && [ "$2" = - ] || return 1
+    for arg do case "$arg" in *fixture-secret*) return 1 ;; esac; done
+    [ "$(cat)" = 'header = "Authorization: Bearer fixture-secret"' ] || return 1
     case "$*" in
         *'/v1/drop-events/ack') [ ! -e "$DROP_INJECT_LOCK" ] && [ "$8" = --data-binary ] && printf '%s' "$9" > ack ;;
         *)

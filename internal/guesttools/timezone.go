@@ -108,7 +108,11 @@ config_timezone() (
 
 const guestTimezoneSelection = guestTimezoneConfig + `
 requested_timezone() (
-    cfg=$(/usr/bin/curl -fsS -m 3 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/config" 2>/dev/null) || return 1
+    auth_cfg=$(reims_curl_auth_header "${REIMS_TOKEN:-}") || return 1
+    cfg=$(/usr/bin/curl -fsS -m 3 -K - "$REIMS_HOST_URL/v1/config" 2>/dev/null <<EOF
+$auth_cfg
+EOF
+) || return 1
     config_timezone "$cfg"
 )
 `
@@ -207,7 +211,7 @@ lock_timezone_files() {
 
 var guestApplyTimezone = strings.NewReplacer(
 	"__REIMS_TIMEZONE_PATH__", guestTimezonePath,
-	"__REIMS_TIMEZONE_FILE_AND_SELECTION__", normalizeLF(guestTimezoneFile+guestTimezoneSelection),
+	"__REIMS_TIMEZONE_FILE_AND_SELECTION__", normalizeLF(rawGuestCurlHelpers+guestTimezoneFile+guestTimezoneSelection),
 	"__REIMS_TIMEZONE_SYSTEM_PATHS__", normalizeLF(guestTimezoneSystemPaths),
 ).Replace(normalizeLF(rawGuestApplyTimezone))
 

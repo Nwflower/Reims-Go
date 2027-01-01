@@ -58,6 +58,9 @@ var rawShareUnmountScript string
 //go:embed scripts/guest_helpers_urlencode.sh
 var rawGuestURLencode string
 
+//go:embed scripts/guest_helpers_curl.sh
+var rawGuestCurlHelpers string
+
 //go:embed scripts/guest_helpers_folder_mount.sh
 var rawFolderMountHelpers string
 
@@ -228,6 +231,7 @@ func ToolsDiskFiles(cfg VMConfig) []ToolsDiskFile {
 func GuestAgentScript() []byte {
 	idHelpers := normalizeLF(rawGuestIdentityHelpers)
 	urlencode := normalizeLF(rawGuestURLencode)
+	curlHelpers := normalizeLF(rawGuestCurlHelpers)
 	folderHelpers := normalizeLF(rawFolderMountHelpers)
 	fileSyncAndDrop := normalizeLF(guestFileSync + guestDropAgent)
 
@@ -235,6 +239,7 @@ func GuestAgentScript() []byte {
 		"__REIMS_TIMEZONE_AGENT__", normalizeLF(guestTimezoneAgent+guestTimezoneConfig),
 		"__REIMS_IDENTITY_HELPERS__", idHelpers,
 		"__REIMS_URLENCODE__", urlencode,
+		"__REIMS_CURL_HELPERS__", curlHelpers,
 		"__REIMS_FOLDER_MOUNT_HELPERS__", folderHelpers,
 		"__REIMS_AGENT_VERSION__", strconv.Itoa(CurrentAgentVersion),
 		"__REIMS_FILE_SYNC_AND_DROP__", fileSyncAndDrop,
@@ -251,6 +256,7 @@ func GuestAgentScript() []byte {
 func GuestInstallScript() []byte {
 	helpers := normalizeLF(rawGuestIdentityHelpers) +
 		normalizeLF(rawGuestURLencode) +
+		normalizeLF(rawGuestCurlHelpers) +
 		normalizeLF(rawFolderMountHelpers) +
 		normalizeLF(rawShareUnmountScript)
 	replacer := strings.NewReplacer(

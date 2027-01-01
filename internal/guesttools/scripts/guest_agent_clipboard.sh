@@ -153,8 +153,7 @@ stage_clip_archive() (
     max_wire=$(($2 + 4194304))
     code=$(
         ulimit -f "$((max_wire / 512))" || exit 1
-        curl -sS -m 15 --max-filesize "$max_wire" -o "$stage/archive.tar" -w '%{http_code}' \
-            -H "Authorization: Bearer $REIMS_TOKEN" \
+        reims_curl -sS -m 15 --max-filesize "$max_wire" -o "$stage/archive.tar" -w '%{http_code}' \
             "$REIMS_HOST_URL/v1/clipboard?format=tar&drop_id=$drop_id" 2>/dev/null
     ) || return 1
     [ "$code" = 200 ] && [ -s "$stage/archive.tar" ] || return 1
@@ -222,8 +221,8 @@ upload_clip_files() (
         [ "$clip_cc" = "$3" ] && ! clipboard_poll_interrupted || return 1
         # Reuse the original base on retry. If the first response was lost
         # after committing, the host comparison will reject the duplicate.
-        code=$(curl -sS -m 60 -X POST -o /dev/null -w '%{http_code}' \
-            -H "Authorization: Bearer $REIMS_TOKEN" -H 'Content-Type: application/x-tar' \
+        code=$(reims_curl -sS -m 60 -X POST -o /dev/null -w '%{http_code}' \
+            -H 'Content-Type: application/x-tar' \
             -H "X-Clip-Base-Seq: $4" --upload-file "$stage/upload.tar" \
             "$REIMS_HOST_URL/v1/clipboard" 2>/dev/null) || code=000
         case "$code" in
@@ -299,7 +298,7 @@ acknowledge_clipboard() {
     case "$ack_request" in ''|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZ234567]*) return 0 ;; esac
     [ "${#new_seq}" -le 10 ] && [ "${#new_hash}" -eq 64 ] &&
         [ "${#ack_generation}" -le 20 ] && [ "${#ack_request}" -eq 26 ] || return 0
-    curl -fsS -m 1 -X POST -H "Authorization: Bearer $REIMS_TOKEN" \
+    reims_curl -fsS -m 1 -X POST \
         -H "X-Clip-Seq: $new_seq" -H "X-Clip-Hash: $new_hash" \
         -H "X-Reims-Clipboard-Generation: $ack_generation" \
         -H "X-Reims-Clipboard-Request: $ack_request" \
@@ -312,7 +311,7 @@ ack_file_clipboard() (
     case "$1" in ''|*[!0-9]*) return 0 ;; esac
     case "$2" in ''|*[!0123456789abcdef]*) return 0 ;; esac
     [ "${#receipt}" -eq 26 ] && [ "${#1}" -le 10 ] && [ "${#2}" -eq 64 ] || return 0
-    curl -fsS -m 2 -X POST -H "Authorization: Bearer $REIMS_TOKEN" \
+    reims_curl -fsS -m 2 -X POST \
         -H "X-Reims-Clipboard-File-Request: $receipt" -H "X-Clip-Seq: $1" -H "X-Clip-Hash: $2" \
         "$REIMS_HOST_URL/v1/clipboard/files/applied" >/dev/null 2>&1 || true
 )

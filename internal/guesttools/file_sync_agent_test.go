@@ -6,7 +6,7 @@ func TestGuestAgentFallbackSync(t *testing.T) {
 	if CurrentAgentVersion <= 23 {
 		t.Fatal("v23 guests need an upgrade prompt for conditional file sync")
 	}
-	out := runShareShell(t, folderShellFixture+fileSyncFixture+guestFileSync+`
+	out := runShareShell(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+`
 printf old >"$SHARE_SYNC/older"
 printf old >"$SHARE_SYNC/same-second"
 printf new >"$SHARE_SYNC/guest-change"
@@ -59,7 +59,7 @@ expect "$(awk -F '\t' '$4 == "unreadable" { print $1, $2, $3 }' "$APP_DIR/file-s
 // A file still being written when its upload starts leaves a truncated host copy
 // with the same timestamp. The next round must upload the finished file.
 func TestGuestAgentFallbackSyncFinishesChangedUpload(t *testing.T) {
-	out := runShareShell(t, folderShellFixture+fileSyncFixture+guestFileSync+`
+	out := runShareShell(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+`
 printf part >"$SHARE_SYNC/growing"
 printf 'old\t"old"\tdigest\tgrowing\n' >"$APP_DIR/file-sync-abcd-root.tsv"
 printf '100\t3\t"old"\tgrowing\n' >listing
@@ -77,7 +77,7 @@ expect "$(cat calls)" "$(printf 'PUT growing\nPUT growing')"
 }
 
 func TestGuestAgentFallbackSyncConditionalListing(t *testing.T) {
-	runShareShell(t, folderShellFixture+fileSyncFixture+guestFileSync+`
+	runShareShell(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+`
 printf old >"$SHARE_SYNC/guest-change"
 printf 'old\t"old"\tdigest\tguest-change\n' >"$APP_DIR/file-sync-abcd-root.tsv"
 printf '100\t3\t"old"\tguest-change\n' >listing
@@ -93,7 +93,7 @@ expect "$(cat calls)" "PUT guest-change"
 // Use the platform's real stat and touch. A host update with an older mtime
 // must still win when the only local change is the timezone.
 func TestGuestAgentFallbackSyncTimezone(t *testing.T) {
-	runShareShell(t, folderShellFixture+fileSyncFixture+guestFileSync+syncTimezoneExercise, nil)
+	runShareShell(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+syncTimezoneExercise, nil)
 }
 
 const syncTimezoneExercise = `
@@ -125,7 +125,7 @@ expect "$(cat calls)" "$(printf 'GET zone\nGET zone\nHEAD zone')"
 `
 
 func TestGuestAgentFallbackSyncBatch(t *testing.T) {
-	runShareShell(t, folderShellFixture+fileSyncFixture+guestFileSync+`
+	runShareShell(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+`
 : > listing
 mkdir "$SHARE_SYNC/with spaces"
 i=0
@@ -191,6 +191,19 @@ curl() {
     auth=
     while [ "$#" -gt 1 ]; do
         case "$1" in
+            -K)
+                [ "$2" = - ] || exit 1
+                while IFS= read -r cfg_line; do
+                    case "$cfg_line" in
+                        'header = "Authorization: Bearer '*)
+                            auth=${cfg_line#header = \"Authorization: Bearer }
+                            auth=${auth%\"}
+                            ;;
+                        *) exit 1 ;;
+                    esac
+                done
+                shift
+                ;;
             -w) shift ;;
             -X) method=$2; shift ;;
             -I) method=HEAD ;;
@@ -199,7 +212,7 @@ curl() {
             -m|--connect-timeout|--speed-time|--speed-limit) limits="$limits $1 $2"; shift ;;
             -H)
                 case "$2" in
-                    'Authorization: Bearer '*) auth=${2#Authorization: Bearer } ;;
+                    'Authorization: Bearer '*) exit 1 ;;
                     'X-Reims-Sync-Scope: '*) scope=${2#X-Reims-Sync-Scope: } ;;
                     'If-None-Match: '*) validator=${2#If-None-Match: } ;;
                     'If-Match: '*) condition=${2#If-Match: } ;;

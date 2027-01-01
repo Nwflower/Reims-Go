@@ -52,6 +52,15 @@ const MIGRATION_ERROR_PATTERNS = [
   'custom EFI detected, restore standard OpenCore before starting FyRun',
 ]
 
+/** Detects StartVM failures caused by a missing or incomplete FyRun macOS runtime. */
+export function isFyRunRuntimeMissingError(err: unknown): boolean {
+  const parsed = parseAppError(err)
+  if (parsed.code === 'E_FYRUN_RUNTIME_MISSING') return true
+  const raw = err instanceof Error ? err.message : String(err ?? '')
+  const text = `${parsed.summary}\n${raw}`.toLowerCase()
+  return text.includes('fyrun x86-macos-q35') || text.includes('install the fyrun macos runtime')
+}
+
 /** Detects StartVM failures caused by an unmigrated legacy macOS VM under FyRun. */
 export function isFyRunMigrationBlockedError(err: unknown): boolean {
   const parsed = parseAppError(err)

@@ -100,7 +100,7 @@ export const HypervisorSettingsSection: React.FC<SectionProps> = ({
 
   const blockingWork = hasHypervisorBlockingWork(state.vms, state.transitions, tasks)
   const hvView = buildHypervisorSettingsView(locale, host, config, blockingWork)
-  const showFyRunNote = hvView.supported && resolveFyRunStatus(state.runtimes, state.fyrun).reported
+  const showFyRunNote = hvView.supported && resolveFyRunStatus(state.runtimes, state.fyrun, host).reported
 
   const toggleGate = async (checked: boolean) => {
     try {

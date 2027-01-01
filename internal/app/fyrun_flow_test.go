@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
@@ -328,5 +330,92 @@ func TestFyRunGuestToolsAttachDetachRecordsPendingChangeWhenRunning(t *testing.T
 		if len(gotDetach) == 0 || gotDetach[len(gotDetach)-1].Field != "guest_tools" || gotDetach[len(gotDetach)-1].To != "ejected" {
 			t.Fatalf("pending changes after detach = %+v, want guest_tools -> ejected", gotDetach)
 		}
+	}
+}
+
+func TestStartHookPayloadReturnsCodedFyRunMissingError(t *testing.T) {
+	if !fyRunMacOSHost() {
+		t.Skip("Windows x64 macOS runtime")
+	}
+	cfg := config.Config{DataRoot: t.TempDir(), Locale: "en-US"}
+	d := macosdriver.NewReimsMacOSDriver(func() config.Config { return cfg }, macosdriver.Options{})
+	a := newDisplayTestApp(t, d)
+	a.cfg = &cfg
+
+	_, err := a.startHookPayload(t.Context(), d, driver.VMInfo{Name: "mac"}, plugin.BeforeStartPayload{})
+	var coded *i18n.CodedError
+	if !errors.As(err, &coded) || coded.Code != "E_FYRUN_RUNTIME_MISSING" {
+		t.Fatalf("startHookPayload without FyRun = %v, want CodedError E_FYRUN_RUNTIME_MISSING", err)
+	}
+	if !errors.Is(err, rt.ErrNoActiveRuntime) {
+		t.Fatalf("startHookPayload err = %v, want wrapped rt.ErrNoActiveRuntime", err)
+	}
+}
+
+func TestMacOSBusyAllowsStoppedNonFyRunDirectoryAndBlocksMalformedState(t *testing.T) {
+	dir := t.TempDir()
+	if macOSBusy(dir) {
+		t.Fatal("macOSBusy returned true for a stopped legacy directory without fyrun.state.json")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fyrun.state.json"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !macOSBusy(dir) {
+		t.Fatal("macOSBusy returned false for a directory with malformed fyrun.state.json")
+	}
+}
+
+func TestRemoveSupersededLegacyRuntimeClearsMemorySelectionIncludingWire2(t *testing.T) {
+	if !fyRunMacOSHost() {
+		t.Skip("Windows x64 macOS runtime")
+	}
+	for _, tc := range []struct {
+		name   string
+		active string
+	}{
+		{name: "plain_commit", active: "old1234"},
+		{name: "wire2_mode", active: "old1234-wire2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cfg := config.Config{DataRoot: root, ActiveRuntime: tc.active}
+			// Install ready FyRun so the legacy default runtime is removable.
+			fyDir := filepath.Join(cfg.RuntimesDir(), rt.FyRunKind, "fyrun-v1.0.0")
+			fyManifest, _ := json.Marshal(rt.Manifest{
+				Kind: rt.FyRunKind, Commit: "fyrun-v1.0.0", RuntimeAPI: rt.FyRunRuntimeAPI,
+				Platform: rt.HostRuntimePlatform(), Capabilities: []string{rt.FyRunMacOSCapability},
+			})
+			for rel, body := range map[string]string{
+				"manifest.json": string(fyManifest), "bin/fyrun.exe": "ok",
+				"bin/reims_vgpu_c.dll": "ok", "share/ReimsGraphics.rom": "ok",
+			} {
+				p := filepath.Join(fyDir, rel)
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Install legacy reims-vgpu runtime.
+			legacyDir := filepath.Join(cfg.RuntimesDir(), "old1234")
+			legacyManifest, _ := json.Marshal(rt.Manifest{
+				Kind: rt.DefaultKind, Commit: "old1234", Platform: rt.HostRuntimePlatform(),
+			})
+			if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(legacyDir, "manifest.json"), legacyManifest, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			a := &App{cfg: &cfg}
+			if err := a.RemoveRuntime("old1234"); err != nil {
+				t.Fatalf("RemoveRuntime(old1234): %v", err)
+			}
+			if a.cfg.ActiveRuntime != "" {
+				t.Fatalf("in-memory ActiveRuntime = %q after removing %s, want empty", a.cfg.ActiveRuntime, tc.active)
+			}
+		})
 	}
 }

@@ -275,7 +275,7 @@ export const App: React.FC = () => {
   const showReadOnly = !!state && !showSetup && !!state.data_root_status?.read_only
 
   const actions = useVMActions({
-    state, vms, selected, selectedVM, selectedFeatures, locale, showReadOnly, vmBusy,
+    state, vms, selected, selectedVM, selectedFeatures, locale, hostPageID: HOST_ID, showReadOnly, vmBusy,
     canSuspendVM, findVM, setSelected, setDetail: setFreshDetail,
     openDriverSettings: (vm) => {
       const id = vm.driver_id ?? ''

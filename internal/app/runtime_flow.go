@@ -28,10 +28,10 @@ func macOSRuntime(cfg *config.Config) (*rt.Installed, error) {
 	}
 	active, err := rt.ResolveForKind(cfg, rt.FyRunKind)
 	if err != nil {
-		return nil, fmt.Errorf("FyRun %s: %w", rt.FyRunMacOSCapability, err)
+		return nil, i18n.NewCodedError(i18n.EffectiveLocale(cfg.Locale), "E_FYRUN_RUNTIME_MISSING", "runtime.fyrun_macos_missing", nil, fmt.Errorf("FyRun %s: %w", rt.FyRunMacOSCapability, err))
 	}
 	if err := active.CheckFyRunMacOS(); err != nil {
-		return nil, err
+		return nil, i18n.NewCodedError(i18n.EffectiveLocale(cfg.Locale), "E_FYRUN_RUNTIME_MISSING", "runtime.fyrun_macos_missing", nil, err)
 	}
 	return active, nil
 }
@@ -134,7 +134,7 @@ func (a *App) RemoveRuntime(commit string) error {
 	}
 	if inst.Kind == rt.DefaultKind && cfg.ActiveRuntime == "" {
 		a.mu.Lock()
-		if a.cfg.DataRoot == cfg.DataRoot && strings.TrimPrefix(a.cfg.ActiveRuntime, rt.DefaultKind+"/") == inst.Commit {
+		if sel := strings.TrimPrefix(a.cfg.ActiveRuntime, rt.DefaultKind+"/"); a.cfg.DataRoot == cfg.DataRoot && (sel == inst.Commit || sel == inst.Commit+"-wire2") {
 			a.cfg.ActiveRuntime = ""
 		}
 		a.mu.Unlock()

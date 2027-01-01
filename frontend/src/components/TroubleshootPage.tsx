@@ -44,7 +44,7 @@ export const TroubleshootPage: React.FC<Props> = ({
   const [confirmForceQuit, setConfirmForceQuit] = useState(false)
   const caps = hostCapabilities(state.host)
   const dataRoot = state.config.data_root || state.host.data_root || ''
-  const fyrunStatus = resolveFyRunStatus(state.runtimes, state.fyrun)
+  const fyrunStatus = resolveFyRunStatus(state.runtimes, state.fyrun, state.host)
   const fyrunActive = isFyRunMacOSActive(state.runtimes, state.active_runtime, state.fyrun)
   const hasLegacyQemu = (state.runtimes ?? []).some(isDefaultRuntime)
     || (!!state.active_runtime && isDefaultRuntime(state.active_runtime))
@@ -125,7 +125,7 @@ export const TroubleshootPage: React.FC<Props> = ({
         <section className="section">
           <div className="section-title">{tr('troubleshootFyRunSection')}</div>
           <div className="list">
-            <FyRunStatusRow locale={locale} installed={state.runtimes} fyrun={state.fyrun} />
+            <FyRunStatusRow locale={locale} installed={state.runtimes} fyrun={state.fyrun} host={state.host} />
             <div className="row">
               <div className="row-main">
                 <div className="row-title">{tr('troubleshootFyRunMigrationTitle')}</div>

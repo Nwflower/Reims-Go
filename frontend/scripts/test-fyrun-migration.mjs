@@ -7,6 +7,7 @@ const {
   canExecuteFyRunMigration,
   fyRunMigrationNeedsAction,
   isFyRunMigrationBlockedError,
+  isFyRunRuntimeMissingError,
 } = await loadTestModule(`export * from './lib/fyrunMigration'`)
 delete globalThis.window
 
@@ -40,6 +41,22 @@ test('isFyRunMigrationBlockedError detects FyRun migration start failures', () =
     true,
   )
   assert.equal(isFyRunMigrationBlockedError('WHP hypervisor not enabled'), false)
+})
+
+test('isFyRunRuntimeMissingError detects structured and raw missing-FyRun startup errors', () => {
+  assert.equal(
+    isFyRunRuntimeMissingError('[E_FYRUN_RUNTIME_MISSING] FyRun runtime with x86-macos-q35 support is required\ndetails: FyRun x86-macos-q35: no active runtime installed'),
+    true,
+  )
+  assert.equal(
+    isFyRunRuntimeMissingError(new Error('FyRun x86-macos-q35: fyrun: no active runtime installed')),
+    true,
+  )
+  assert.equal(
+    isFyRunRuntimeMissingError('install the FyRun macOS runtime: no active runtime installed'),
+    true,
+  )
+  assert.equal(isFyRunRuntimeMissingError('VM migration to FyRun is blocked'), false)
 })
 
 test('canExecuteFyRunMigration allows standard VirtualSMC upgrade', () => {

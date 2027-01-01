@@ -273,6 +273,7 @@
     ]
   },
   "runtime.empty": "尚未安装任何便携运行时。",
+  "runtime.fyrun_macos_missing": "在 Windows x64 上运行 x86-64 macOS 虚拟机需要支持 x86-macos-q35 的 FyRun 运行时，请前往「环境与运行时」安装或导入。",
   "runtime.install_in_use": "停止使用此运行时的虚拟机后再试一次导入",
   "runtime.installed_not_activated": {
     "message": "运行时 {commit} 已安装，点击「激活」重试",

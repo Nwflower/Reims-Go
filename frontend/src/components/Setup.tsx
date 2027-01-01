@@ -286,7 +286,7 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
     }
   }
   const caps = hostCapabilities(host)
-  const fyrunPrimary = isFyRunPrimaryRuntime(state.runtimes, state.active_runtime, state.fyrun)
+  const fyrunPrimary = isFyRunPrimaryRuntime(state.runtimes, state.active_runtime, state.fyrun, host)
   const showArmRuntime = caps.windows_runtime && (!fyrunPrimary || hasInstalledStambhaRuntime(state.runtimes))
   const virt = describeHostVirtualization(locale, host, caps, caps.virtualization === 'ready')
   const virtOK = virt.tone === 'ok'
@@ -364,6 +364,7 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
           locale={locale}
           channel={state.config.runtime_channel === 'alpha' ? 'alpha' : 'stable'}
           installed={state.runtimes ?? []}
+          host={host}
           fyrun={state.fyrun}
           fyrunPrimary={fyrunPrimary}
           task={runtimeTask}

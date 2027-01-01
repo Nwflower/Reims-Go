@@ -1,6 +1,7 @@
 import type { I18nKey } from '../i18n'
 import type { FyRunStatus, InstalledRuntime, MigrationBlocker, MigrationBlockerCode, RemoteRuntime } from '../types'
 import { FYRUN_MACOS_CAPABILITY, FYRUN_RUNTIME_KIND, STAMBHA_RUNTIME_KIND } from './endpoints'
+import type { HostPlatform } from './hostCapabilities'
 
 export function sameRuntimeId(a: string, b: string): boolean {
   const [baseA, revA = ''] = a.split('-', 2)
@@ -39,9 +40,14 @@ export function hasRuntimeCapability(rt: InstalledRuntime | null | undefined, ca
   return rt?.manifest?.capabilities?.some((c) => c.trim().toLowerCase() === target) ?? false
 }
 
+function isFyRunMacOSHost(host?: Pick<HostPlatform, 'os' | 'arch'> | null): boolean {
+  return host?.os === 'windows' && host?.arch === 'amd64'
+}
+
 export function resolveFyRunStatus(
   runtimes?: readonly InstalledRuntime[] | null,
   status?: FyRunStatus | null,
+  host?: Pick<HostPlatform, 'os' | 'arch'> | null,
 ): ResolvedFyRunStatus {
   if (status) {
     const state: ResolvedFyRunStatus['state'] = status.state === 'ready'
@@ -49,11 +55,12 @@ export function resolveFyRunStatus(
       : status.state === 'failed'
         ? 'failed'
         : 'not_ready'
+    const reported = Boolean(status.runtime) || state === 'ready' || isFyRunMacOSHost(host)
     return {
       runtime: status.runtime,
       state,
       macosQ35: Boolean(status[FYRUN_MACOS_CAPABILITY]),
-      reported: true,
+      reported,
     }
   }
   const list = (runtimes ?? []).filter(isFyRunRuntime)
@@ -91,9 +98,30 @@ export function isFyRunPrimaryRuntime(
   runtimes?: readonly InstalledRuntime[] | null,
   activeRuntime?: InstalledRuntime | null,
   status?: FyRunStatus | null,
+  host?: Pick<HostPlatform, 'os' | 'arch'> | null,
 ): boolean {
-  const resolved = resolveFyRunStatus(runtimes, status)
-  return resolved.reported && ((resolved.state === 'ready' && resolved.macosQ35) || resolved.runtime != null || !activeRuntime)
+  const resolved = resolveFyRunStatus(runtimes, status, host)
+  return resolved.reported && ((resolved.state === 'ready' && resolved.macosQ35) || resolved.runtime != null || !activeRuntime || isFyRunMacOSHost(host))
+}
+
+export function describeFyRunRuntimeStatus(
+  runtimes?: readonly InstalledRuntime[] | null,
+  status?: FyRunStatus | null,
+  latest?: RemoteRuntime,
+  host?: Pick<HostPlatform, 'os' | 'arch'> | null,
+): RuntimeStatus & { info: ResolvedFyRunStatus } {
+  const info = resolveFyRunStatus(runtimes, status, host)
+  const fyrunInstalled = (runtimes ?? []).filter((rt) => isFyRunRuntime(rt) && !rt.bundled_with)
+  const active = info.runtime
+  const activeReady = info.state === 'ready' && info.macosQ35 && !!active
+  const latestCommit = latest?.commit ?? ''
+  const activeIsLatest = activeReady && !!latestCommit && sameRuntimeId(active.commit, latestCommit)
+  const latestInstalled = !!latestCommit && fyrunInstalled.some(
+    (rt) => sameRuntimeId(rt.commit, latestCommit) && hasRuntimeCapability(rt, FYRUN_MACOS_CAPABILITY),
+  )
+  const updatable = !!latestCommit && (!latestInstalled || info.state === 'failed' || !activeReady)
+  const switchRecommended = activeReady && !!latestCommit && !activeIsLatest && latestInstalled
+  return { info, active, latestCommit, activeIsLatest, latestInstalled, updatable, switchRecommended }
 }
 
 export function hasInstalledStambhaRuntime(runtimes?: readonly InstalledRuntime[] | null): boolean {

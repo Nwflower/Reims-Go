@@ -208,9 +208,9 @@ export const HostView: React.FC<Props> = ({
 
   // Compute dynamic environment checks instead of static "healthy" badge
   const armReady = hasStambhaRuntime(runtimes)
-  const fyrunStatus = resolveFyRunStatus(runtimes, state.fyrun)
+  const fyrunStatus = resolveFyRunStatus(runtimes, state.fyrun, host)
   const fyrunMacOSReady = hasFyRunMacOSRuntime(runtimes, state.fyrun)
-  const fyrunPrimary = isFyRunPrimaryRuntime(runtimes, state.active_runtime, state.fyrun)
+  const fyrunPrimary = isFyRunPrimaryRuntime(runtimes, state.active_runtime, state.fyrun, host)
   const showArmRuntime = caps.windows_runtime && (!fyrunPrimary || hasInstalledStambhaRuntime(runtimes))
   const hasUsableRuntime = !portableRuntime || Boolean(state.active_runtime) || fyrunMacOSReady || armReady
   const checks: EnvCheckItem[] = [
@@ -334,6 +334,7 @@ export const HostView: React.FC<Props> = ({
           locale={locale}
           channel={config?.runtime_channel === 'alpha' ? 'alpha' : 'stable'}
           installed={runtimes ?? []}
+          host={host}
           fyrun={state.fyrun}
           fyrunPrimary={fyrunPrimary}
           task={runtimeTask}
@@ -361,7 +362,7 @@ export const HostView: React.FC<Props> = ({
                   <div className="row-main">
                     <div className="row-title">
                       <span className="mono">{rt.commit}</span>
-                      {isDefaultRuntime(rt) && latestRuntimeCommit && sameRuntimeId(rt.commit, latestRuntimeCommit) && (
+                      {(isDefaultRuntime(rt) || (fyrunPrimary && isFyRunRuntime(rt))) && latestRuntimeCommit && sameRuntimeId(rt.commit, latestRuntimeCommit) && (
                         <span className="badge rg-p-badge badge-ok">{tr('runtimeLatestBadge')}</span>
                       )}
                     </div>

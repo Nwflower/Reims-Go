@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react'
 import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
 import {
+  describeFyRunRuntimeStatus,
   describeRuntimeStatus,
   formatQemuVersion,
   formatRuntimeVersion,
@@ -10,6 +11,7 @@ import {
   runtimePackages,
 } from '../lib/runtimeStatus'
 import { hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
+import type { HostPlatform } from '../lib/hostCapabilities'
 import { FyRunStatus, InstalledRuntime, Locale, RemoteRuntime, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { FyRunMark } from './FyRunMark'
@@ -21,6 +23,7 @@ interface Props {
   locale: Locale
   channel: 'stable' | 'alpha'
   installed: InstalledRuntime[]
+  host?: Pick<HostPlatform, 'os' | 'arch'> | null
   fyrun?: FyRunStatus | null
   fyrunPrimary?: boolean
   task: Task | null
@@ -37,15 +40,17 @@ interface FyRunRowProps {
   locale: Locale
   installed?: readonly InstalledRuntime[] | null
   fyrun?: FyRunStatus | null
+  host?: Pick<HostPlatform, 'os' | 'arch'> | null
 }
 
 function describeFyRunRow(
   locale: Locale,
   installed?: readonly InstalledRuntime[] | null,
   fyrun?: FyRunStatus | null,
+  host?: Pick<HostPlatform, 'os' | 'arch'> | null,
 ) {
   const tr = (k: I18nKey) => t(locale, k)
-  const info = resolveFyRunStatus(installed, fyrun)
+  const info = resolveFyRunStatus(installed, fyrun, host)
   const badgeClass = info.state === 'ready' && info.macosQ35 ? 'badge-ok' : info.state === 'not_ready' ? '' : 'badge-warn'
   const badgeKey: I18nKey = info.state === 'ready'
     ? (info.macosQ35 ? 'fyrunMacOSQ35Ready' : 'fyrunMacOSQ35Missing')
@@ -65,8 +70,8 @@ function describeFyRunRow(
   }
 }
 
-export const FyRunStatusRow: React.FC<FyRunRowProps> = ({ locale, installed, fyrun }) => {
-  const { info, badgeClass, badgeText, subtitle } = describeFyRunRow(locale, installed, fyrun)
+export const FyRunStatusRow: React.FC<FyRunRowProps> = ({ locale, installed, fyrun, host }) => {
+  const { info, badgeClass, badgeText, subtitle } = describeFyRunRow(locale, installed, fyrun, host)
   if (!info.reported) return null
   return (
     <div className="row">
@@ -167,50 +172,99 @@ export function RuntimeGraphicsModes({ locale, provider, legacy, onActivate }: M
   />
 }
 
-/**
- * The runtime rows: the active runtime and whether it is current (or, with
- * none installed, the newest release to install), then the alpha switch.
- */
-export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, fyrun, fyrunPrimary = false, task, onChannel, onInstall, onActivate, onCancel, onLatestCommit }) => {
+interface ViewProps extends Props {
+  remote: RemoteRuntime[] | null
+  error: string
+  onRetry: () => void
+}
+
+export const RuntimeOnlineView: React.FC<ViewProps> = ({
+  locale, channel, installed, host, fyrun, fyrunPrimary = false, task,
+  remote, error, onRetry, onChannel, onInstall, onActivate, onCancel,
+}) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
-  const [remote, setRemote] = useState<RemoteRuntime[] | null>(null)
-  const [error, setError] = useState('')
-  const [reload, setReload] = useState(0)
-
-  useEffect(() => {
-    if (fyrunPrimary) return
-    let live = true
-    setRemote(null)
-    setError('')
-    api.ListRemoteRuntimes()
-      .then((list) => { if (live) setRemote(list ?? []) })
-      .catch((e) => { if (live) setError(String(e).replace(/^Error:\s*/, '')) })
-    return () => { live = false }
-  }, [fyrunPrimary, channel, task?.status === 'done', reload])
-
   const latest = remote?.[0]
-  const { active, latestCommit, activeIsLatest, updatable, switchRecommended } = describeRuntimeStatus(installed, latest)
+  const status = fyrunPrimary
+    ? describeFyRunRuntimeStatus(installed, fyrun, latest, host)
+    : describeRuntimeStatus(installed, latest)
+  const { active, activeIsLatest, updatable, switchRecommended } = status
 
-  useEffect(() => {
-    if (!fyrunPrimary) onLatestCommit?.(latestCommit)
-  }, [fyrunPrimary, latestCommit, onLatestCommit])
+  const running = task?.status === 'running'
+  const formatError = () => {
+    const isRateLimit = /rate limit|HTTP 403|HTTP 429/i.test(error)
+    return isRateLimit ? tr('runtimeLookupRateLimit') : `${tr('runtimeLookupFailed')}: ${error}`
+  }
+  const releaseSummary = latest
+    ? `${active ? tr('runtimeNewer', { v: latest.commit }) : tr('runtimeLatest', { v: latest.commit })} · ${tr(`runtimeChannel_${latest.channel}` as I18nKey)}${latest.archive_size > 0 ? ` · ${gb(latest.archive_size)}` : ''}`
+    : ''
+  const actionControls = (
+    <div className="row-right">
+      {running && task?.cancelable ? (
+        <IconButton label={tr('pauseDownload')} icon={<Pause size={16} />} onClick={() => onCancel(task.id)} />
+      ) : !running && error ? (
+        <Button icon={<RefreshCw size={14} />} onClick={onRetry}>
+          {tr('runtimeRetry')}
+        </Button>
+      ) : !running && updatable && latest ? (
+        <Button variant="primary" icon={<Download size={14} />} onClick={() => onInstall(latest.commit)}>
+          {tr(active ? 'runtimeUpdate' : 'runtimeInstall')}
+        </Button>
+      ) : null}
+    </div>
+  )
+  const alphaRow = (
+    <div className="row">
+      <div className="row-main">
+        <div className="row-title">{tr('runtimeAlpha')}</div>
+        <div className="row-sub">{tr('runtimeAlphaHint')}</div>
+      </div>
+      <div className="row-right">
+        <Switch label={tr('runtimeAlpha')} checked={channel === 'alpha'} onChange={onChannel} />
+      </div>
+    </div>
+  )
 
   if (fyrunPrimary) {
-    const { info, badgeClass, badgeText, subtitle } = describeFyRunRow(locale, installed, fyrun)
+    const { info, badgeClass, badgeText, subtitle } = describeFyRunRow(locale, installed, fyrun, host)
+    let remoteSub: React.ReactNode = null
+    if (running && task) {
+      remoteSub = <TaskProgressInline task={task} />
+    } else if (switchRecommended && active && latest) {
+      remoteSub = <div className="row-sub">{tr('runtimeRecommendLatest', { v: latest.commit })}</div>
+    } else if (error) {
+      remoteSub = <div className="row-sub" title={error}>{formatError()}</div>
+    } else if (!remote) {
+      remoteSub = <div className="row-sub">…</div>
+    } else if (!latest) {
+      remoteSub = <div className="row-sub">{tr('runtimeNoneOnChannel')}</div>
+    } else if (updatable) {
+      remoteSub = <div className="row-sub">{releaseSummary}</div>
+    }
     return (
-      <div className="row runtime-heading">
-        <span className="runtime-arch-icon" aria-hidden="true"><FyRunMark size={21} /></span>
-        <div className="row-main">
-          <div className="row-title">
-            <h3>{tr('fyrunRuntimeLabel')}</h3>
-            {info.runtime?.commit && (
-              <span className="mono runtime-version" title={info.runtime.commit}>{info.runtime.commit}</span>
-            )}
-            <span className={`badge rg-p-badge${badgeClass ? ` ${badgeClass}` : ''}`}>{badgeText}</span>
+      <>
+        <div className="row runtime-heading">
+          <span className="runtime-arch-icon" aria-hidden="true"><FyRunMark size={21} /></span>
+          <div className="row-main">
+            <div className="row-title">
+              <h3>{tr('fyrunRuntimeLabel')}</h3>
+              {info.runtime?.commit && (
+                <span className="mono runtime-version" title={info.runtime.commit}>{info.runtime.commit}</span>
+              )}
+              <span className={`badge rg-p-badge${badgeClass ? ` ${badgeClass}` : ''}`}>{badgeText}</span>
+              {!running && switchRecommended && (
+                <span className="badge rg-p-badge badge-warn">{tr('runtimeNotLatest')}</span>
+              )}
+              {!running && activeIsLatest && (
+                <span className="badge rg-p-badge badge-ok">{tr('runtimeUpToDate')}</span>
+              )}
+            </div>
+            {!(running && task) && subtitle && <div className="row-sub">{subtitle}</div>}
+            {remoteSub}
           </div>
-          <div className="row-sub">{subtitle}</div>
+          {actionControls}
         </div>
-      </div>
+        {alphaRow}
+      </>
     )
   }
 
@@ -219,7 +273,6 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, fyr
     macosQ35Missing: tr('fyrunMacOSQ35Missing'),
   })
   const activePackage = active && runtimePackages(installed).find(({ runtime, legacy }) => legacy && runtime.commit === (active.bundled_with || active.commit))
-  const running = task?.status === 'running'
 
   let sub: React.ReactNode
   if (running && task) {
@@ -233,21 +286,13 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, fyr
   } else if (active && !updatable) {
     sub = runtimeMeta && <div className="row-sub">{runtimeMeta}</div>
   } else if (error) {
-    const isRateLimit = /rate limit|HTTP 403|HTTP 429/i.test(error)
-    const msg = isRateLimit ? tr('runtimeLookupRateLimit') : `${tr('runtimeLookupFailed')}: ${error}`
-    sub = <div className="row-sub" title={error}>{msg}</div>
+    sub = <div className="row-sub" title={error}>{formatError()}</div>
   } else if (!remote) {
     sub = <div className="row-sub">…</div>
   } else if (!latest) {
     sub = <div className="row-sub">{tr('runtimeNoneOnChannel')}</div>
   } else {
-    sub = (
-      <div className="row-sub">
-        {active ? tr('runtimeNewer', { v: latest.commit }) : tr('runtimeLatest', { v: latest.commit })}
-        {' · '}{tr(`runtimeChannel_${latest.channel}` as I18nKey)}
-        {latest.archive_size > 0 ? ` · ${gb(latest.archive_size)}` : ''}
-      </div>
-    )
+    sub = <div className="row-sub">{releaseSummary}</div>
   }
 
   return (
@@ -269,21 +314,9 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, fyr
           </div>
           {sub}
         </div>
-        <div className="row-right">
-          {running && task?.cancelable ? (
-            <IconButton label={tr('pauseDownload')} icon={<Pause size={16} />} onClick={() => onCancel(task.id)} />
-          ) : !running && error ? (
-            <Button icon={<RefreshCw size={14} />} onClick={() => setReload((n) => n + 1)}>
-              {tr('runtimeRetry')}
-            </Button>
-          ) : !running && updatable ? (
-            <Button variant="primary" icon={<Download size={14} />} onClick={() => onInstall(latest!.commit)}>
-              {tr(active ? 'runtimeUpdate' : 'runtimeInstall')}
-            </Button>
-          ) : null}
-        </div>
+        {actionControls}
       </div>
-      <FyRunStatusRow locale={locale} installed={installed} fyrun={fyrun} />
+      <FyRunStatusRow locale={locale} installed={installed} fyrun={fyrun} host={host} />
       {activePackage?.legacy && (
         <div className="row runtime-mode-row">
           <div className="row-main">
@@ -295,15 +328,39 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, fyr
           </div>
         </div>
       )}
-      <div className="row">
-        <div className="row-main">
-          <div className="row-title">{tr('runtimeAlpha')}</div>
-          <div className="row-sub">{tr('runtimeAlphaHint')}</div>
-        </div>
-        <div className="row-right">
-          <Switch label={tr('runtimeAlpha')} checked={channel === 'alpha'} onChange={onChannel} />
-        </div>
-      </div>
+      {alphaRow}
     </>
   )
+}
+
+/**
+ * The runtime rows: the active runtime and whether it is current (or, with
+ * none installed, the newest release to install), then the alpha switch.
+ */
+export const RuntimeOnline: React.FC<Props> = (props) => {
+  const { channel, installed, host, fyrun, fyrunPrimary = false, task, onLatestCommit } = props
+  const [remote, setRemote] = useState<RemoteRuntime[] | null>(null)
+  const [error, setError] = useState('')
+  const [reload, setReload] = useState(0)
+
+  useEffect(() => {
+    let live = true
+    setRemote(null)
+    setError('')
+    api.ListRemoteRuntimes()
+      .then((list) => { if (live) setRemote(list ?? []) })
+      .catch((e) => { if (live) setError(String(e).replace(/^Error:\s*/, '')) })
+    return () => { live = false }
+  }, [fyrunPrimary, channel, task?.status === 'done', reload])
+
+  const latest = remote?.[0]
+  const { latestCommit } = fyrunPrimary
+    ? describeFyRunRuntimeStatus(installed, fyrun, latest, host)
+    : describeRuntimeStatus(installed, latest)
+
+  useEffect(() => {
+    onLatestCommit?.(latestCommit)
+  }, [latestCommit, onLatestCommit])
+
+  return <RuntimeOnlineView {...props} remote={remote} error={error} onRetry={() => setReload((n) => n + 1)} />
 }

@@ -274,6 +274,7 @@
   },
   "runtime.empty": "No portable runtimes installed.",
   "runtime.fyrun_macos_missing": "FyRun runtime with x86-macos-q35 support is required to run x86-64 macOS VMs on Windows x64. Install or import FyRun in Host & runtime.",
+  "runtime.fyrun_suspend_unsupported": "This VM is running on an engine that cannot save a suspend state yet. The VM is still running; shut it down instead.",
   "runtime.install_in_use": "Stop the VMs using this runtime and try the import again",
   "runtime.installed_not_activated": {
     "message": "Runtime {commit} is installed. Select Activate to retry activation.",

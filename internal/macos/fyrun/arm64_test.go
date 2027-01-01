@@ -52,7 +52,7 @@ func TestArm64LaunchOptionsBuildAndCheckHelp(t *testing.T) {
 	for _, want := range []string{
 		"--machine-profile", "vmapple",
 		"--ecid", "0xbef438ead01a47b6",
-		"--engine", "jit",
+		"--engine", "auto",
 		"--pauth", "full",
 		"--realtime",
 		"--reims-gpu-lib", opts.Graphics,

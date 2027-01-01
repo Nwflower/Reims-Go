@@ -53,6 +53,9 @@ type rpcResponse struct {
 	} `json:"error"`
 }
 
+// errRPCUnsupported marks calls the active execution engine does not implement.
+var errRPCUnsupported = errors.New("FyRun engine does not support this operation")
+
 func callRPC(ctx context.Context, endpoint, method string, params any) (json.RawMessage, error) {
 	conn, err := dialControl(ctx, endpoint)
 	if err != nil {
@@ -87,7 +90,11 @@ func callRPCOnConn(ctx context.Context, conn net.Conn, method string, params any
 			continue
 		}
 		if resp.Error != nil {
-			return nil, fmt.Errorf("fyrun rpc %s (%s): %s", method, resp.Error.Code, resp.Error.Message)
+			err := fmt.Errorf("fyrun rpc %s (%s): %s", method, resp.Error.Code, resp.Error.Message)
+			if resp.Error.Code == "E_UNSUPPORTED" {
+				return nil, fmt.Errorf("%w: %w", errRPCUnsupported, err)
+			}
+			return nil, err
 		}
 		return resp.Result, nil
 	}

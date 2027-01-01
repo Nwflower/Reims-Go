@@ -202,7 +202,7 @@ func (opts Arm64LaunchOptions) BuildManagedArgs(m Arm64Media, root, endpoint, se
 		"--ecid", ecid,
 		"--cpus", strconv.Itoa(m.CPUs),
 		"--memory-mib", strconv.Itoa(m.MemoryMiB),
-		"--engine", "jit",
+		"--engine", "auto",
 		"--pauth", "full",
 		"--realtime",
 		"--vmapple-aux", m.Aux,

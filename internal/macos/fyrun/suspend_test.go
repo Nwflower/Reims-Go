@@ -36,7 +36,7 @@ func TestFyRunSuspendTransaction(t *testing.T) {
 					t.Fatal(path)
 				}
 				if test == "unavailable" {
-					return nil, errors.New("unsupported")
+					return nil, errRPCUnsupported
 				}
 				if err := os.WriteFile(path, []byte("snapshot"), 0600); err != nil {
 					t.Fatal(err)

@@ -28,7 +28,7 @@ import (
 
 const (
 	DefaultReleasesRepo  = "reims-go/reims-vgpu"
-	FyRunReleasesRepo    = "reims-go/fyrun"
+	FyRunReleasesRepo    = "Nwflower/Fyrun"
 	fallbackReleasesRepo = "Nwflower/Reims-Go"
 	DefaultAPIBase       = "https://api.github.com"
 	DefaultWebBase       = "https://github.com"

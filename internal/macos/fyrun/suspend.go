@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
@@ -127,6 +128,13 @@ func (m Manager) savePaused(ctx context.Context, dir string, st RuntimeState, rp
 	}()
 	path := filepath.Join(dir, suspendImage)
 	raw, err := rpc(ctx, st.Endpoint, "vm.snapshot.save", map[string]string{"path": path})
+	if errors.Is(err, errRPCUnsupported) {
+		locale := i18n.Locale("")
+		if m.Config != nil {
+			locale = m.Config.Locale
+		}
+		return nil, i18n.NewCodedError(i18n.EffectiveLocale(locale), "E_FYRUN_SUSPEND_UNSUPPORTED", "runtime.fyrun_suspend_unsupported", nil, err)
+	}
 	if err != nil {
 		return nil, err
 	}

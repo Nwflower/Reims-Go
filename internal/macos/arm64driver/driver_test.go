@@ -161,7 +161,11 @@ func TestConsoleViaClientRPC(t *testing.T) {
 				result = map[string]any{"width": 8, "height": 4, "active": true, "frame_count": 3}
 			case "display.screenshot":
 				if p, _ := req.Params["path"].(string); p != "" {
-					_ = os.WriteFile(p, samplePNG.Bytes(), 0o600)
+					// Like FyRun, publish only to a file that does not exist yet.
+					if f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+						_, _ = f.Write(samplePNG.Bytes())
+						_ = f.Close()
+					}
 				}
 				result = map[string]any{"ok": true, "bytes": samplePNG.Len()}
 			}
@@ -172,7 +176,10 @@ func TestConsoleViaClientRPC(t *testing.T) {
 	}
 
 	client := (fyrun.ConsoleClient{Endpoint: "fake"}).WithDial(dial)
-	shotPath := filepath.Join(t.TempDir(), "out.png")
+	shotPath := filepath.Join(t.TempDir(), "out.frame")
+	if err := os.WriteFile(shotPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	res, err := screenshotViaClient(context.Background(), client, driver.ConsoleScreenshotRequest{
 		Path:    shotPath,
 		MaxEdge: 4,

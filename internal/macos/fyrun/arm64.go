@@ -338,11 +338,15 @@ func resolveArm64BackingRoot(dataRoot, diskPath string) (string, error) {
 	return dir, nil
 }
 
-// ScreenshotToPath writes the active scanout PNG directly to targetPath via
-// FyRun's display.screenshot RPC.
+// ScreenshotToPath writes the active scanout PNG to targetPath, which the
+// caller may already have reserved as an empty file.
 func (c ConsoleClient) ScreenshotToPath(ctx context.Context, targetPath string) error {
 	if strings.TrimSpace(targetPath) == "" {
 		return errors.New("screenshot path is required")
 	}
-	return c.rpc(ctx, "display.screenshot", map[string]string{"path": targetPath}, nil)
+	data, err := c.ScreenshotPNG(ctx)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(targetPath, data, 0o600)
 }

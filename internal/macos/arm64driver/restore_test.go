@@ -2,11 +2,13 @@ package arm64driver
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -60,6 +62,18 @@ func TestArm64RestoreHelperProcess(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(dir, "config.cpio"), PackNewcCPIO([]CPIOEntry{{
 			Name: "config.plist", Data: restorePlist, Mode: 0o100644,
 		}}), 0o600)
+		switch os.Getenv("REIMS_TEST_RESTORE_MODE") {
+		case "too_long_done_exit0":
+			fmt.Println(`{"event":"step","message":"` + strings.Repeat("x", 300*1024) + `"}`)
+			fmt.Println(`{"event":"done","ecid":"0x1122334455667788","version":"27.2.1","build":"26B131"}`)
+			os.Exit(0)
+		case "too_long_exit1":
+			fmt.Println(`{"event":"step","message":"` + strings.Repeat("y", 300*1024) + `"}`)
+			os.Exit(1)
+		case "no_receipt_exit0":
+			fmt.Println(`{"event":"step","message":"finished without done"}`)
+			os.Exit(0)
+		}
 		fmt.Println(`{"event":"step","message":"Signing tickets via Apple TSS"}`)
 		fmt.Println(`{"event":"progress","what":"SystemOS","done":100,"total":100}`)
 		fmt.Println(`{"event":"done","ecid":"0x1122334455667788","version":"27.2.1","build":"26B131"}`)
@@ -383,5 +397,101 @@ func TestZeroEnvResolutionFromInstalledFyRunRuntime(t *testing.T) {
 		if len(entries[want]) == 0 {
 			t.Fatalf("Config-full.cpio missing %s", want)
 		}
+	}
+}
+
+func TestRunRestoreHelperScanErrorsAndKeepDir(t *testing.T) {
+	helper := writeFakeRestoreWrapper(t)
+	ipsw := writeFakeIPSW(t)
+	cases := []struct {
+		mode       string
+		wantErr    error
+		wantKeep   bool
+		rejectText string
+	}{
+		{
+			mode:       "too_long_done_exit0",
+			wantErr:    bufio.ErrTooLong,
+			wantKeep:   true,
+			rejectText: "without returning a restore receipt",
+		},
+		{
+			mode:       "too_long_exit1",
+			wantErr:    bufio.ErrTooLong,
+			wantKeep:   false,
+			rejectText: "without returning a restore receipt",
+		},
+		{
+			mode:     "no_receipt_exit0",
+			wantKeep: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Setenv("REIMS_TEST_RESTORE_MODE", tc.mode)
+			vmDir := t.TempDir()
+			_, err := runRestoreHelper(t.Context(), helper, ipsw, vmDir, 64, "", nil, nil)
+			if err == nil {
+				t.Fatal("expected error from runRestoreHelper")
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if tc.rejectText != "" && strings.Contains(err.Error(), tc.rejectText) {
+				t.Fatalf("err %q masked real cause with %q", err.Error(), tc.rejectText)
+			}
+			if errors.Is(err, errRestoreKeepDir) != tc.wantKeep {
+				t.Fatalf("errRestoreKeepDir = %v, want %v (err=%v)", errors.Is(err, errRestoreKeepDir), tc.wantKeep, err)
+			}
+		})
+	}
+}
+
+func TestCreateFromIPSWPreservesDirOnLongRestoreOutput(t *testing.T) {
+	helper := writeFakeRestoreWrapper(t)
+	ipsw := writeFakeIPSW(t)
+	fwPath := filepath.Join(t.TempDir(), "ambrosia.bin")
+	if err := os.WriteFile(fwPath, []byte("AMBROSIA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REIMS_ARM64_RESTORE_EXE", helper)
+	t.Setenv("REIMS_TEST_RESTORE_MODE", "too_long_done_exit0")
+
+	dataRoot := t.TempDir()
+	cfg := config.Config{DataRoot: dataRoot}
+	drv := New(func() config.Config { return cfg }, driver.ConsoleFrameImages{})
+	err := drv.createFromIPSW(t.Context(), driver.CreateRequest{
+		Name: "keep-on-err",
+		Options: map[string]any{
+			"restore_ipsw": ipsw,
+			"firmware":     fwPath,
+		},
+	}, nil, nil)
+	if !errors.Is(err, bufio.ErrTooLong) {
+		t.Fatalf("createFromIPSW err = %v, want bufio.ErrTooLong", err)
+	}
+	dir, derr := drv.vmDir("keep-on-err")
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, "disk.img")); serr != nil {
+		t.Fatalf("restored disk.img was deleted after stdout ErrTooLong: %v", serr)
+	}
+}
+
+func TestExtractKernelPatchXMLRejectsMalformedPatch(t *testing.T) {
+	if _, err := extractKernelPatchXML([]byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>Kernel</key><dict><key>Patch</key><dict/></dict></dict></plist>`)); err == nil {
+		t.Fatal("expected error when Kernel/Patch is not an array")
+	}
+	if _, err := extractKernelPatchXML([]byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>Kernel</key><dict><key>Patch</key><array></dict></dict></plist>`)); err == nil {
+		t.Fatal("expected error when Kernel/Patch array is unclosed")
+	}
+	got, err := extractKernelPatchXML([]byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>Kernel</key><dict><key>Patch</key><array/></dict></dict></plist>`))
+	if err != nil || got != "" {
+		t.Fatalf("empty Patch array = (%q, %v), want (\"\", nil)", got, err)
+	}
+	got, err = extractKernelPatchXML([]byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>Other</key><dict/></dict></plist>`))
+	if err != nil || got != "" {
+		t.Fatalf("missing Kernel dict = (%q, %v), want (\"\", nil)", got, err)
 	}
 }

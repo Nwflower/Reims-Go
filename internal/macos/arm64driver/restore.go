@@ -28,6 +28,11 @@ const (
 	restoreMinFreeRemoteGB = 64.0
 )
 
+// errRestoreKeepDir signals that reims-restore may have already completed a
+// restore on disk (exited 0 or emitted a done receipt) even though reading or
+// parsing its output failed, so createFromIPSW must not delete the VM dir.
+var errRestoreKeepDir = errors.New("preserving restored VM directory")
+
 // RestoreReceipt captures the verified identity returned by reims-restore.
 type RestoreReceipt struct {
 	ECID    string `json:"ecid"`
@@ -215,8 +220,9 @@ func (d *Driver) createFromIPSW(ctx context.Context, req driver.CreateRequest, s
 		return err
 	}
 	succeeded := false
+	keepDir := false
 	defer func() {
-		if !succeeded {
+		if !succeeded && !keepDir {
 			_ = os.RemoveAll(dir)
 		}
 	}()
@@ -224,6 +230,7 @@ func (d *Driver) createFromIPSW(ctx context.Context, req driver.CreateRequest, s
 	ecidOpt, _ := req.Options["ecid"].(string)
 	receipt, err := runRestoreHelper(ctx, helperExe, ipswPath, dir, diskGiB, strings.TrimSpace(ecidOpt), stdout, stderr)
 	if err != nil {
+		keepDir = errors.Is(err, errRestoreKeepDir)
 		return err
 	}
 	ecidNorm, err := fyrun.ValidateArm64ECID(receipt.ECID)
@@ -368,11 +375,31 @@ func runRestoreHelper(ctx context.Context, helperExe, ipswPath, vmDir string, di
 			gotReceipt = true
 		}
 	}
-	if err := cmd.Wait(); err != nil {
-		return RestoreReceipt{}, fmt.Errorf("reims-restore failed: %w", err)
+	scanErr := sc.Err()
+	if scanErr != nil {
+		// Drain remaining stdout so the child never blocks on a full pipe before exit.
+		_, _ = io.Copy(io.Discard, outPipe)
+	}
+	waitErr := cmd.Wait()
+	if scanErr != nil {
+		err := fmt.Errorf("read reims-restore output: %w", scanErr)
+		if waitErr != nil {
+			err = errors.Join(err, fmt.Errorf("reims-restore exited: %w", waitErr))
+		}
+		if waitErr == nil || gotReceipt {
+			err = errors.Join(errRestoreKeepDir, err)
+		}
+		return RestoreReceipt{}, err
+	}
+	if waitErr != nil {
+		err := fmt.Errorf("reims-restore failed: %w", waitErr)
+		if gotReceipt {
+			err = errors.Join(errRestoreKeepDir, err)
+		}
+		return RestoreReceipt{}, err
 	}
 	if !gotReceipt {
-		return RestoreReceipt{}, errors.New("reims-restore exited without returning a restore receipt")
+		return RestoreReceipt{}, errors.Join(errRestoreKeepDir, errors.New("reims-restore exited without returning a restore receipt"))
 	}
 	return receipt, nil
 }

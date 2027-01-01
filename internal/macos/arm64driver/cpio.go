@@ -103,6 +103,7 @@ func extractKernelPatchXML(plistXML []byte) (string, error) {
 	inPatch := false
 	expectKernelDict := false
 	expectPatchArray := false
+	sawPatchKey := false
 	var patchStart int64 = -1
 	var patchEnd int64 = -1
 	patchArrayDepth := -1
@@ -136,12 +137,24 @@ func extractKernelPatchXML(plistXML []byte) (string, error) {
 					return "", err
 				}
 				depth--
-				expectPatchArray = k == "Patch"
+				if k == "Patch" {
+					sawPatchKey = true
+					expectPatchArray = true
+				} else {
+					expectPatchArray = false
+				}
 			case inKernel && t.Name.Local == "array" && expectPatchArray:
 				inPatch = true
 				expectPatchArray = false
 				patchArrayDepth = depth
 				patchStart = dec.InputOffset()
+			default:
+				if expectKernelDict {
+					expectKernelDict = false
+				}
+				if expectPatchArray {
+					return "", errors.New("config.plist Kernel/Patch is not an array")
+				}
 			}
 		case xml.EndElement:
 			if inPatch && t.Name.Local == "array" && depth == patchArrayDepth {
@@ -156,6 +169,9 @@ func extractKernelPatchXML(plistXML []byte) (string, error) {
 	}
 	if patchStart >= 0 && patchEnd >= patchStart && int(patchEnd) <= len(plistXML) {
 		return strings.TrimSpace(string(plistXML[patchStart:patchEnd])), nil
+	}
+	if sawPatchKey {
+		return "", errors.New("config.plist Kernel/Patch array could not be parsed")
 	}
 	return "", nil
 }

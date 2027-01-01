@@ -285,6 +285,24 @@ func TestReplaceFyRunCleansPartialBackupAndRejectsForeignBackup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(backupDir, "bin", "reims_vgpu_c.dll"), []byte("partial"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	for _, rel := range []string{
+		"bin/reims-restore.exe",
+		"share/arm64/ReimsGraphics.elf",
+		"share/arm64/Graft-arm64e.kext/Contents/Info.plist",
+		"share/arm64/Graft-arm64e.kext/Contents/MacOS/Graft",
+		"share/arm64/ReimsGraphics.kext/Contents/Info.plist",
+		"share/arm64/ReimsGraphics.kext/Contents/MacOS/ReimsGraphics",
+		"share/arm64/RgfxGate.kext/Contents/Info.plist",
+		"share/arm64/RgfxGate.kext/Contents/MacOS/RgfxGate",
+	} {
+		dst := filepath.Join(backupDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte("arm64-partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	bundleDir := filepath.Join(t.TempDir(), "bundle")
 	writeFakeRuntime(t, bundleDir, Manifest{SchemaVersion: 2, Kind: FyRunKind, Commit: "8a4f9f9"})
 	if err := replaceRuntimeDirectory(bundleDir, finalDir, "8a4f9f9", FyRunKind); err != nil {

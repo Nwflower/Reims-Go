@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,17 +48,36 @@ func PrepareRelocation(ctx context.Context, source string, target *config.Config
 	}
 	target.DefaultGPU = move(target.DefaultGPU)
 	var img relocationImageTool
+	var fyRunErr error
 	if rt.HostRuntimePlatform() == "windows-x86_64" {
 		active, err := rt.ResolveForKind(target, rt.FyRunKind)
-		if err == nil && active.CheckFyRunMacOS() == nil {
+		if err == nil {
+			err = active.CheckFyRunMacOS()
+		}
+		if err == nil {
 			img = fyrun.ImgClient{Exe: active.ControlPath()}
 			if err := prepareFyRunCopies(ctx, source, target, img, move); err != nil {
 				return err
 			}
+		} else {
+			fyRunErr = err
+			targets, preErr := collectFyRunCopies(target, move)
+			if preErr != nil {
+				return preErr
+			}
+			if len(targets) > 0 {
+				log.Printf("[datamigrate] FyRun macOS image tool unavailable (%v); falling back to legacy relocation path", fyRunErr)
+			}
 		}
 	}
-	if err := reims.PrepareRelocatedVMs(ctx, source, target, move); err != nil {
+	wrapFallbackErr := func(err error) error {
+		if err != nil && fyRunErr != nil {
+			return fmt.Errorf("%w (FyRun macOS tool unavailable: %v)", err, fyRunErr)
+		}
 		return err
+	}
+	if err := reims.PrepareRelocatedVMs(ctx, source, target, move); err != nil {
+		return wrapFallbackErr(err)
 	}
 	// A converted or cloned image may outlive the VM that created it.
 	if err := filepath.WalkDir(target.ImagesDir(), func(path string, entry os.DirEntry, err error) error {
@@ -78,7 +98,7 @@ func PrepareRelocation(ctx context.Context, source string, target *config.Config
 		if img != nil {
 			return rebaseFyRunChain(ctx, img, target.DataRoot, old, path, move)
 		}
-		return reims.RelocateBackingChain(ctx, target, old, path, move)
+		return wrapFallbackErr(reims.RelocateBackingChain(ctx, target, old, path, move))
 	}); err != nil {
 		return err
 	}
@@ -201,18 +221,24 @@ type relocationImageTool interface {
 	Rebase(context.Context, fyrun.ImgRebaseOptions) error
 }
 
-// Rewrite native copies before the common registry/deferred-migration pass.
-// Its existing chain verification then sees the intended links and never
-// needs to invoke qemu-img for a native VM.
-func prepareFyRunCopies(ctx context.Context, source string, target *config.Config, img relocationImageTool, move func(string) string) error {
+type fyRunCopyTarget struct {
+	name string
+	dir  string
+	rel  string
+	cfg  registry.VMConfig
+}
+
+func collectFyRunCopies(target *config.Config, move func(string) string) ([]fyRunCopyTarget, error) {
 	if os.Getenv("REIMS_CTL_CONFIG_DIR") != "" || os.Getenv("REIMS_CTL_DATA_DIR") != "" {
-		return errors.New("clear REIMS_CTL_CONFIG_DIR and REIMS_CTL_DATA_DIR before moving the data folder")
+		return nil, errors.New("clear REIMS_CTL_CONFIG_DIR and REIMS_CTL_DATA_DIR before moving the data folder")
 	}
 	store := registry.Store{Dir: registry.Dir(target.DataRoot)}
 	entries, err := store.ListRegistered()
 	if err != nil {
-		return err
+		return nil, err
 	}
+	manager := fyrun.Manager{}
+	var targets []fyRunCopyTarget
 	for _, vm := range entries {
 		dir := move(vm.Dir)
 		rel, copied := config.RelativeDataPath(target.DataRoot, dir)
@@ -221,40 +247,54 @@ func prepareFyRunCopies(ctx context.Context, source string, target *config.Confi
 		}
 		cfg, err := registry.ReadVMConfig(dir)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if profile, _ := cfg["profile"].(string); profile != "" && profile != "q35-x86_64" {
 			continue
 		}
 		state, err := registry.InspectLegacyState(dir)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		manager := fyrun.Manager{}
 		if state.ActivePID {
-			return registry.ErrActiveVM
+			return nil, registry.ErrActiveVM
 		}
 		if err := manager.CheckStopped(dir); err != nil {
-			return err
+			return nil, err
 		}
 		saved, err := manager.InspectSuspendState(dir)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if saved != nil || state.Suspended() {
-			return registry.ErrSuspended
+			return nil, registry.ErrSuspended
 		}
-		disk, _ := cfg["disk"].(string)
+		targets = append(targets, fyRunCopyTarget{name: vm.Name, dir: dir, rel: rel, cfg: cfg})
+	}
+	return targets, nil
+}
+
+// Rewrite native copies before the common registry/deferred-migration pass.
+// Precheck all VMs before mutating any disk or config so a running/suspended
+// VM never leaves earlier VMs partially rewritten.
+func prepareFyRunCopies(ctx context.Context, source string, target *config.Config, img relocationImageTool, move func(string) string) error {
+	targets, err := collectFyRunCopies(target, move)
+	if err != nil {
+		return err
+	}
+	store := registry.Store{Dir: registry.Dir(target.DataRoot)}
+	for _, vm := range targets {
+		disk, _ := vm.cfg["disk"].(string)
 		if disk != "" && !host.IsWindowsRawDevicePath(disk) {
 			if !filepath.IsAbs(disk) {
-				disk = filepath.Join(source, rel, disk)
+				disk = filepath.Join(source, vm.rel, disk)
 			}
 			if err := rebaseFyRunChain(ctx, img, target.DataRoot, disk, move(disk), move); err != nil {
-				return fmt.Errorf("%s: %w", vm.Name, err)
+				return fmt.Errorf("%s: %w", vm.name, err)
 			}
 		}
-		if moveFyRunSettings(cfg, move) {
-			if err := store.UpdateVMConfig(ctx, dir, func(c registry.VMConfig) error {
+		if moveFyRunSettings(vm.cfg, move) {
+			if err := store.UpdateVMConfig(ctx, vm.dir, func(c registry.VMConfig) error {
 				moveFyRunSettings(c, move)
 				return nil
 			}); err != nil {

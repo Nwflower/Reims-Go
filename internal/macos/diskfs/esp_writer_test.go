@@ -46,6 +46,10 @@ func TestBuildESPImageGPTAndFAT32RoundTrip(t *testing.T) {
 		name := "EFI/OC/Resources/Font/LongFontResourceEntry_" + string(rune('A'+i)) + "_2x.png"
 		files[name] = []byte("font-entry-" + string(rune('A'+i)))
 	}
+	// Exact multiples of 13 UTF-16 code units (13 and 26) must follow the
+	// Microsoft FAT32 specification: no NUL terminator and no extra LFN entry.
+	files["EFI/OC/Kexts/Exact13Ch.txt"] = []byte("exact-13-payload")
+	files["EFI/OC/Kexts/Exact26CharactersName!.txt"] = []byte("exact-26-payload")
 
 	dst := filepath.Join(t.TempDir(), "opencore-esp.img")
 	if err := BuildESPImage(dst, 64, files); err != nil {
@@ -305,5 +309,67 @@ func TestESPBuilderValidationAndCustomOptions(t *testing.T) {
 	tooSmall := NewESPBuilder(16)
 	if _, err := tooSmall.BuildBytes(); err == nil {
 		t.Fatal("expected error for <40 MiB FAT32 ESP")
+	}
+}
+
+func TestFAT32LFNExactMultipleOf13SpecAndRoundTrip(t *testing.T) {
+	// Per Microsoft FAT32 specification (fatgen103.doc), names whose UTF-16
+	// length is an exact multiple of 13 fill all 13 character slots of the final
+	// LFN entry with no 0x0000 NUL terminator, no 0xFFFF padding, and no extra entry.
+	for _, tc := range []struct {
+		name      string
+		wantParts int
+	}{
+		{"Exact13Ch.txt", 1},
+		{"Exact26CharactersName!.txt", 2},
+	} {
+		if len(tc.name) != tc.wantParts*13 {
+			t.Fatalf("test fixture %q len = %d, want %d", tc.name, len(tc.name), tc.wantParts*13)
+		}
+		var short [11]byte
+		copy(short[:], "EXACT~1 TXT")
+		utf16Name := make([]uint16, len(tc.name))
+		for i, r := range tc.name {
+			utf16Name[i] = uint16(r)
+		}
+		entries := encodeLFNEntries(utf16Name, short)
+		if len(entries) != tc.wantParts {
+			t.Fatalf("%q: encodeLFNEntries len = %d, want %d", tc.name, len(entries), tc.wantParts)
+		}
+		for _, e := range entries {
+			for _, off := range lfnCharOffsets {
+				v := binary.LittleEndian.Uint16(e[off : off+2])
+				if v == 0x0000 || v == 0xffff {
+					t.Fatalf("%q: unexpected terminator/padding 0x%04x in exact 13-multiple LFN entry", tc.name, v)
+				}
+			}
+		}
+
+		b := NewESPBuilder(40)
+		wantData := []byte("payload-" + tc.name)
+		if err := b.AddFile("EFI/OC/"+tc.name, wantData); err != nil {
+			t.Fatalf("AddFile(%q): %v", tc.name, err)
+		}
+		raw, err := b.BuildBytes()
+		if err != nil {
+			t.Fatalf("BuildBytes(%q): %v", tc.name, err)
+		}
+		disk := memDisk(raw)
+		esp, err := FindGPTPartitionByType(disk, ESPTypeGUID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fs, err := OpenFAT32(disk, esp.ByteOffset())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ent, err := fs.FindPath("EFI/OC/" + tc.name)
+		if err != nil || ent == nil || ent.Name != tc.name {
+			t.Fatalf("FindPath(%q) = (%+v, %v)", tc.name, ent, err)
+		}
+		got, err := fs.ReadFile("EFI/OC/" + tc.name)
+		if err != nil || !bytes.Equal(got, wantData) {
+			t.Fatalf("ReadFile(%q) = (%q, %v), want %q", tc.name, got, err, wantData)
+		}
 	}
 }

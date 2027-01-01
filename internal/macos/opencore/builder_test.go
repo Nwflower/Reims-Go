@@ -544,6 +544,65 @@ func TestInspectVirtualSMCDetectsMissingWrongOrderDisabledAndCustomEFI(t *testin
 	if acpiSt.Classification != EFIClassCustom {
 		t.Fatalf("custom ACPI status = %+v, want EFIClassCustom", acpiSt)
 	}
+
+	// 7. User-edited quirks, security, boot, APFS, output, ConnectDrivers, NVRAM,
+	// or disabled standard ACPI/UEFI entries must be classified as EFIClassCustom
+	// so UpgradeVirtualSMC never silently overwrites user choices.
+	customCases := []struct {
+		name   string
+		mutate func(root *plistNode, files map[string][]byte)
+	}{
+		{"Kernel Quirks", func(root *plistNode, _ map[string][]byte) {
+			root.ensureDict("Kernel", "Quirks").set("ProvideCurrentCpuInfo", newBoolNode(false))
+		}},
+		{"Booter Quirks", func(root *plistNode, _ map[string][]byte) {
+			root.ensureDict("Booter", "Quirks").set("SetupVirtualMap", newBoolNode(true))
+		}},
+		{"Misc Security", func(root *plistNode, _ map[string][]byte) {
+			root.ensureDict("Misc", "Security").set("SecureBootModel", newStringNode("Default"))
+		}},
+		{"Misc Boot HideAuxiliary", func(root *plistNode, _ map[string][]byte) {
+			root.ensureDict("Misc", "Boot").set("HideAuxiliary", newBoolNode(true))
+		}},
+		{"UEFI Output Resolution", func(root *plistNode, _ map[string][]byte) {
+			root.ensureDict("UEFI", "Output").set("Resolution", newStringNode("1920x1080"))
+		}},
+		{"UEFI APFS MinVersion", func(root *plistNode, _ map[string][]byte) {
+			root.ensureDict("UEFI", "APFS").set("MinVersion", newIntNode(0))
+		}},
+		{"UEFI ConnectDrivers", func(root *plistNode, _ map[string][]byte) {
+			root.ensureDict("UEFI").set("ConnectDrivers", newBoolNode(false))
+		}},
+		{"Disabled standard ACPI entry", func(root *plistNode, _ map[string][]byte) {
+			if arr := root.lookupPath("ACPI", "Add"); arr != nil && len(arr.arr) > 0 {
+				arr.arr[0].set("Enabled", newBoolNode(false))
+			}
+		}},
+		{"Disabled standard UEFI driver", func(root *plistNode, _ map[string][]byte) {
+			if arr := root.lookupPath("UEFI", "Drivers"); arr != nil && len(arr.arr) > 0 {
+				arr.arr[0].set("Enabled", newBoolNode(false))
+			}
+		}},
+		{"Custom NVRAM variable", func(root *plistNode, _ map[string][]byte) {
+			root.ensureDict("NVRAM", "Add", AppleNVRAMGUID).set("custom-var", newStringNode("1"))
+		}},
+		{"Custom NVRAM GUID", func(root *plistNode, _ map[string][]byte) {
+			root.ensureDict("NVRAM", "Add", "11111111-2222-3333-4444-555555555555").set("foo", newStringNode("bar"))
+		}},
+	}
+	for _, tc := range customCases {
+		t.Run(tc.name, func(t *testing.T) {
+			imgPath := filepath.Join(t.TempDir(), "custom-edit.img")
+			buildMutatedTestESP(t, ocDir, liluDir, vsmcDir, imgPath, tc.mutate)
+			got, err := InspectVirtualSMC(imgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Classification != EFIClassCustom || got.CanAutoUpgrade || len(got.CustomReasons) == 0 {
+				t.Fatalf("%s: status = %+v, want EFIClassCustom", tc.name, got)
+			}
+		})
+	}
 }
 
 func buildMutatedTestESP(t *testing.T, ocDir, liluDir, vsmcDir, dst string, mutate func(root *plistNode, files map[string][]byte)) {

@@ -141,3 +141,105 @@ func TestFyRunCopiedRegistryNeedsNoLegacyTool(t *testing.T) {
 		t.Fatalf("unexpected operations: %+v", img.calls)
 	}
 }
+
+func TestPrepareFyRunCopiesPrechecksAllVMsBeforeMutatingAny(t *testing.T) {
+	t.Setenv("REIMS_CTL_CONFIG_DIR", "")
+	t.Setenv("REIMS_CTL_DATA_DIR", "")
+	source := t.TempDir()
+	target := &config.Config{DataRoot: t.TempDir()}
+	store := registry.Store{Dir: registry.Dir(target.DataRoot)}
+	move := func(path string) string {
+		if rel, ok := config.RelativeDataPath(source, path); ok {
+			return filepath.Join(target.DataRoot, rel)
+		}
+		return path
+	}
+
+	// Register VM1 (stopped, has backing chain + absolute disk path) before VM2 (suspended).
+	src1, dst1 := mkVM(t, source, "vm1", nil), mkVM(t, target.DataRoot, "vm1", nil)
+	src2, dst2 := mkVM(t, source, "vm2", nil), mkVM(t, target.DataRoot, "vm2", nil)
+	parent := filepath.Join(src1, "parent.qcow2")
+	for _, dir := range []string{src1, dst1} {
+		if err := writeBackingHeader(filepath.Join(dir, "parent.qcow2"), ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeBackingHeader(filepath.Join(dir, "disk.qcow2"), parent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []struct {
+		name, src, dst string
+	}{
+		{"vm1", src1, dst1},
+		{"vm2", src2, dst2},
+	} {
+		if err := store.RegisterVM(t.Context(), item.name, item.src); err != nil {
+			t.Fatal(err)
+		}
+		cfg := registry.VMConfig{
+			"name": item.name, "profile": "q35-x86_64", "cpus": 4, "memory_mib": 8192,
+			"disk": filepath.Join(item.src, "disk.qcow2"),
+			"q35": map[string]any{
+				"disk_controller": "nvme", "opencore": "opencore.qcow2",
+				"firmware_code": "OVMF_CODE.fd", "firmware_vars": "OVMF_VARS.fd",
+			},
+		}
+		if err := store.CreateVMConfig(t.Context(), item.dst, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Put VM2 in suspended state (partial suspend marker).
+	if err := os.WriteFile(filepath.Join(dst2, "fyrun.vmstate"), []byte("snap"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	img := &fakeRebase{}
+	if err := prepareFyRunCopies(t.Context(), source, target, img, move); err == nil {
+		t.Fatal("expected error when second VM has FyRun suspend state")
+	}
+	if len(img.calls) != 0 {
+		t.Fatalf("earlier VM was rebased before failing precheck on later VM: %+v", img.calls)
+	}
+	got1, err := registry.ReadVMConfig(dst1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1["disk"] != filepath.Join(src1, "disk.qcow2") {
+		t.Fatalf("earlier VM vm.toml was mutated despite later VM failing precheck: %#v", got1["disk"])
+	}
+}
+
+func TestCollectFyRunCopiesBlocksSuspendedVMWithoutRuntime(t *testing.T) {
+	t.Setenv("REIMS_CTL_CONFIG_DIR", "")
+	t.Setenv("REIMS_CTL_DATA_DIR", "")
+	source := t.TempDir()
+	target := &config.Config{DataRoot: t.TempDir()}
+	store := registry.Store{Dir: registry.Dir(target.DataRoot)}
+	src, dst := mkVM(t, source, "mac", nil), mkVM(t, target.DataRoot, "mac", nil)
+	if err := store.RegisterVM(t.Context(), "mac", src); err != nil {
+		t.Fatal(err)
+	}
+	cfg := registry.VMConfig{
+		"name": "mac", "profile": "q35-x86_64", "cpus": 4, "memory_mib": 8192,
+		"disk": "disk.qcow2",
+		"q35": map[string]any{
+			"disk_controller": "nvme", "opencore": "opencore.qcow2",
+			"firmware_code": "OVMF_CODE.fd", "firmware_vars": "OVMF_VARS.fd",
+		},
+	}
+	if err := store.CreateVMConfig(t.Context(), dst, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "fyrun.state.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	move := func(path string) string {
+		if rel, ok := config.RelativeDataPath(source, path); ok {
+			return filepath.Join(target.DataRoot, rel)
+		}
+		return path
+	}
+	if _, err := collectFyRunCopies(target, move); err == nil {
+		t.Fatal("expected collectFyRunCopies to reject unreadable fyrun.state.json even without FyRun runtime")
+	}
+}

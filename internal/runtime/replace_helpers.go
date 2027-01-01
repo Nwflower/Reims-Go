@@ -46,16 +46,25 @@ func isPartialFyRunBackup(dir string) bool {
 		return false
 	}
 	allowed := map[string]bool{
-		"bin/fyrun.exe":              true,
-		"bin/fyrun":                  true,
-		"bin/reims-vmm.exe":          true,
-		"bin/reims-vmm":              true,
-		"bin/reims_vgpu_c.dll":       true,
-		"bin/reims-vgpu-compile.exe": true,
-		"bin/reims-vgpu-compile":     true,
-		"share/reimsgraphics.rom":    true,
-		"license":                    true,
-		"third_party_notices.md":     true,
+		"bin/fyrun.exe":                                        true,
+		"bin/fyrun":                                            true,
+		"bin/reims-vmm.exe":                                    true,
+		"bin/reims-vmm":                                        true,
+		"bin/reims_vgpu_c.dll":                                 true,
+		"bin/reims-vgpu-compile.exe":                           true,
+		"bin/reims-vgpu-compile":                               true,
+		"bin/reims-restore.exe":                                true,
+		"bin/reims-restore":                                    true,
+		"share/reimsgraphics.rom":                              true,
+		"share/arm64/reimsgraphics.elf":                        true,
+		"share/arm64/graft-arm64e.kext/contents/info.plist":    true,
+		"share/arm64/graft-arm64e.kext/contents/macos/graft":   true,
+		"share/arm64/reimsgraphics.kext/contents/info.plist":   true,
+		"share/arm64/reimsgraphics.kext/contents/macos/reimsgraphics": true,
+		"share/arm64/rgfxgate.kext/contents/info.plist":        true,
+		"share/arm64/rgfxgate.kext/contents/macos/rgfxgate":    true,
+		"license":                                              true,
+		"third_party_notices.md":                               true,
 	}
 	ok := true
 	err = filepath.WalkDir(dir, func(p string, d os.DirEntry, walkErr error) error {

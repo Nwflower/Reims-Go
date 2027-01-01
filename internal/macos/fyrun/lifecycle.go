@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -132,24 +131,7 @@ func (m Manager) CheckStopped(dir string) error {
 
 // ResolveExecutable resolves the installed FyRun runtime binary (or REIMS_FYRUN_EXE override).
 func (m Manager) ResolveExecutable() (exePath, runtimeDir string, err error) {
-	if envExe := strings.TrimSpace(os.Getenv("REIMS_FYRUN_EXE")); envExe != "" {
-		abs, absErr := filepath.Abs(envExe)
-		if absErr != nil {
-			return "", "", absErr
-		}
-		if !isRegularNonEmpty(abs) {
-			return "", "", fmt.Errorf("REIMS_FYRUN_EXE is not a regular file: %s", abs)
-		}
-		return abs, filepath.Dir(filepath.Dir(abs)), nil
-	}
-	inst, err := rt.ResolveForKind(m.Config, rt.FyRunKind)
-	if err != nil {
-		return "", "", fmt.Errorf("install FyRun runtime for macOS: %w", err)
-	}
-	if err = inst.CheckFyRunMacOS(); err != nil {
-		return "", "", err
-	}
-	return inst.ControlPath(), inst.Dir, nil
+	return m.resolveExecutable("install FyRun runtime for macOS", (*rt.Installed).CheckFyRunMacOS)
 }
 
 // ResolveGraphics locates the trusted native reims-vgpu library and PCI option ROM
@@ -210,42 +192,12 @@ func isRegularNonEmpty(path string) bool {
 // Validate fails closed if opts contains unsupported or inconsistent
 // configuration rather than silently dropping fields.
 func (opts LaunchOptions) Validate() error {
-	if _, err := parseDisplayMode(opts.Resolution); err != nil {
+	if err := opts.validateCommon(
+		[]string{"", "auto", "virtio", "wasapi", "uac", "dsound", "none"},
+		"SSH port forwarding requires networking enabled",
+		"FyRun does not support audio backend",
+	); err != nil {
 		return err
-	}
-	if ep := opts.BridgeSwitchEndpoint; ep != "" && (!opts.Network || strings.TrimSpace(ep) == "" || strings.HasPrefix(ep, "switch:") || strings.ContainsAny(ep, "\x00\r\n")) {
-		return errors.New("invalid FyRun network switch endpoint")
-	}
-	if opts.LoadStatePath != "" && (strings.TrimSpace(opts.LoadStatePath) == "" || strings.ContainsAny(opts.LoadStatePath, "\x00\r\n")) {
-		return errors.New("invalid FyRun resume path")
-	}
-	if opts.SSHPort < 0 || opts.SSHPort > 65535 {
-		return fmt.Errorf("invalid SSH port %d (expected 0..65535)", opts.SSHPort)
-	}
-	if (opts.SSHPort > 0 || len(opts.PortForwards) > 0) && !opts.Network {
-		return errors.New("SSH port forwarding requires networking enabled")
-	}
-	if mac := strings.TrimSpace(opts.MACAddress); mac != "" {
-		if !opts.Network {
-			return errors.New("MAC address requires networking enabled")
-		}
-		hw, err := net.ParseMAC(mac)
-		if err != nil || len(hw) != 6 {
-			return fmt.Errorf("invalid MAC address %q (expected xx:xx:xx:xx:xx:xx)", opts.MACAddress)
-		}
-		if hw[0]&1 != 0 || (hw[0]|hw[1]|hw[2]|hw[3]|hw[4]|hw[5]) == 0 {
-			return fmt.Errorf("MAC address %q must be a nonzero unicast address", opts.MACAddress)
-		}
-	}
-	if opts.Audio {
-		switch strings.ToLower(strings.TrimSpace(opts.AudioBackend)) {
-		case "", "auto", "virtio", "wasapi", "uac", "dsound", "none":
-		default:
-			return fmt.Errorf("FyRun does not support audio backend %q", opts.AudioBackend)
-		}
-	}
-	if strings.ContainsAny(opts.WindowTitle, "\x00\r\n") {
-		return errors.New("window title must not contain control characters")
 	}
 	if err := opts.validatePeripherals(); err != nil {
 		return err
@@ -331,47 +283,11 @@ func (opts LaunchOptions) CheckManagedHelp(help string) error {
 		"--gpu-dylib", "--gpu-rom", "--display", "--pool-mib",
 		"--cpus", "--memory-mib", "--control", "--serial-log", "--quiet-serial",
 	}
-	if !opts.Headless {
-		flags = append(flags, "--window")
-		if opts.Borderless {
-			flags = append(flags, "--native-fullscreen")
-		}
-		if strings.TrimSpace(opts.WindowTitle) != "" {
-			flags = append(flags, "--window-title")
-		}
-	}
-	if opts.Network {
-		flags = append(flags, "--net-mode")
-		if strings.TrimSpace(opts.MACAddress) != "" {
-			flags = append(flags, "--net-mac")
-		}
-		if opts.SSHPort > 0 || len(opts.PortForwards) > 0 {
-			flags = append(flags, "--port-forward")
-		}
-	}
-	if audioEnabled(opts) {
-		flags = append(flags, "--virtio-sound")
-	}
-	flags = append(flags, opts.peripheralHelpFlags()...)
+	extraFlags := opts.peripheralHelpFlags()
 	if len(opts.ExtraNVMe) > 0 {
-		flags = append(flags, "--nvme-extra")
+		extraFlags = append(extraFlags, "--nvme-extra")
 	}
-	if opts.BridgeSwitchEndpoint != "" && !strings.Contains(help, "switch:") {
-		return errors.New("installed FyRun runtime does not advertise switch: networking")
-	}
-	if opts.LoadStatePath != "" {
-		flags = append(flags, "--load-state")
-	}
-	found := map[string]bool{}
-	for _, tok := range strings.Fields(help) {
-		found[strings.Trim(tok, "[],:")] = true
-	}
-	for _, flag := range flags {
-		if !found[flag] {
-			return fmt.Errorf("installed FyRun runtime does not advertise %s", flag)
-		}
-	}
-	return nil
+	return opts.checkCommonHelp(help, flags, audioEnabled(opts), "--virtio-sound", extraFlags, "")
 }
 
 // BuildManagedArgs constructs the FyRun CLI invocation for a managed macOS VM
@@ -410,39 +326,7 @@ func (opts LaunchOptions) BuildManagedArgs(m GuestMedia, root, endpoint, serialL
 		}
 		args = append(args, "--nvme-extra", val)
 	}
-	if !opts.Headless {
-		args = append(args, "--window")
-		if opts.Borderless {
-			args = append(args, "--native-fullscreen")
-		}
-		if title := strings.TrimSpace(opts.WindowTitle); title != "" {
-			args = append(args, "--window-title", title)
-		}
-	}
-	if opts.Network {
-		mode := "nat"
-		if opts.BridgeSwitchEndpoint != "" {
-			mode = "switch:" + opts.BridgeSwitchEndpoint
-		}
-		args = append(args, "--net-mode", mode)
-		for _, fwd := range opts.PortForwards {
-			args = append(args, "--port-forward", fwd)
-		}
-		if mac := strings.TrimSpace(opts.MACAddress); mac != "" {
-			args = append(args, "--net-mac", strings.ToLower(mac))
-		}
-		if opts.SSHPort > 0 {
-			args = append(args, "--port-forward", fmt.Sprintf("127.0.0.1:%d:22", opts.SSHPort))
-		}
-	}
-	if audioEnabled(opts) {
-		args = append(args, "--virtio-sound")
-	}
-	args = opts.appendPeripheralArgs(args)
-	if opts.LoadStatePath != "" {
-		args = append(args, "--load-state", opts.LoadStatePath)
-	}
-	return args, nil
+	return opts.appendCommonArgs(args, audioEnabled(opts), "--virtio-sound", opts.appendPeripheralArgs(nil)), nil
 }
 
 func persistStateOrKill(
@@ -538,13 +422,9 @@ func (m Manager) LaunchVM(ctx context.Context, opts LaunchOptions, attempt int) 
 		return nil, err
 	}
 
-	logsDir := filepath.Join(opts.VMDir, "logs")
-	logPath := filepath.Join(logsDir, "fyrun.log")
-	serialPath := filepath.Join(logsDir, "fyrun-serial.log")
-	if attempt > 1 {
-		if err := os.Remove(serialPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
+	logPath, serialPath, err := prepareManagedLogs(opts.VMDir, attempt)
+	if err != nil {
+		return nil, err
 	}
 	if m.Config == nil || m.Config.DataRoot == "" {
 		return nil, errors.New("missing FyRun data root")
@@ -558,17 +438,7 @@ func (m Manager) LaunchVM(ctx context.Context, opts LaunchOptions, attempt int) 
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	launcher := ExecLauncher{Executable: exe, Args: args, Dir: opts.VMDir, Endpoint: endpoint, Headless: opts.Headless, LogPath: logPath, SerialLog: serialPath, Env: append(os.Environ(), opts.Env...)}
-	// ExecLauncher must not wait for a ping. RVS1 checks our state before
-	// permitting the network connection that can unblock the first ping.
-	p, err := launcher.Launch(ctx, attempt)
-	if err != nil {
-		return nil, err
-	}
-	return publishAndWait(ctx, opts, p, waitControlReady)
+	return launchManagedProcess(ctx, opts, exe, endpoint, args, logPath, serialPath, opts.Env, attempt)
 }
 
 func publishAndWait(ctx context.Context, opts LaunchOptions, p ManagedProcess, ping func(context.Context, string, int, int64, time.Duration) error) (ManagedProcess, error) {

@@ -178,7 +178,12 @@ func generateMAC() (string, error) {
 	return fmt.Sprintf("52:54:00:%02x:%02x:%02x", buf[0], buf[1], buf[2]), nil
 }
 
-func parseMemoryMiB(val any) (int, error) {
+type sizeUnit struct {
+	suffix string
+	mult   int
+}
+
+func parseSizeValue(val any, kind string, units []sizeUnit, invalidFormat string) (int, error) {
 	switch v := val.(type) {
 	case nil:
 		return 0, nil
@@ -194,28 +199,27 @@ func parseMemoryMiB(val any) (int, error) {
 			return 0, nil
 		}
 		mult := 1
-		switch {
-		case strings.HasSuffix(s, "GIB"):
-			mult, s = 1024, strings.TrimSuffix(s, "GIB")
-		case strings.HasSuffix(s, "GB"):
-			mult, s = 1024, strings.TrimSuffix(s, "GB")
-		case strings.HasSuffix(s, "G"):
-			mult, s = 1024, strings.TrimSuffix(s, "G")
-		case strings.HasSuffix(s, "MIB"):
-			s = strings.TrimSuffix(s, "MIB")
-		case strings.HasSuffix(s, "MB"):
-			s = strings.TrimSuffix(s, "MB")
-		case strings.HasSuffix(s, "M"):
-			s = strings.TrimSuffix(s, "M")
+		for _, u := range units {
+			if strings.HasSuffix(s, u.suffix) {
+				mult, s = u.mult, strings.TrimSpace(strings.TrimSuffix(s, u.suffix))
+				break
+			}
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(s))
+		n, err := strconv.Atoi(s)
 		if err != nil {
-			return 0, fmt.Errorf("invalid memory value %q", v)
+			return 0, fmt.Errorf(invalidFormat, v)
 		}
 		return n * mult, nil
 	default:
-		return 0, fmt.Errorf("unsupported memory type %T", val)
+		return 0, fmt.Errorf("unsupported %s type %T", kind, val)
 	}
+}
+
+func parseMemoryMiB(val any) (int, error) {
+	return parseSizeValue(val, "memory", []sizeUnit{
+		{"GIB", 1024}, {"GB", 1024}, {"G", 1024},
+		{"MIB", 1}, {"MB", 1}, {"M", 1},
+	}, "invalid memory value %q")
 }
 
 func parseIntOption(val any) (int, bool, error) {
@@ -280,34 +284,9 @@ func validateMAC(mac string) error {
 }
 
 func parseDiskGiB(val any) (int, error) {
-	switch v := val.(type) {
-	case nil:
-		return 0, nil
-	case int:
-		return v, nil
-	case int64:
-		return int(v), nil
-	case float64:
-		return int(v), nil
-	case string:
-		s := strings.ToUpper(strings.TrimSpace(v))
-		if s == "" {
-			return 0, nil
-		}
-		for _, suffix := range []string{"GIB", "GB", "G"} {
-			if strings.HasSuffix(s, suffix) {
-				s = strings.TrimSpace(strings.TrimSuffix(s, suffix))
-				break
-			}
-		}
-		n, err := strconv.Atoi(s)
-		if err != nil {
-			return 0, fmt.Errorf("invalid disk size %q (expected GiB, e.g. 64G)", v)
-		}
-		return n, nil
-	default:
-		return 0, fmt.Errorf("unsupported disk size type %T", val)
-	}
+	return parseSizeValue(val, "disk size", []sizeUnit{
+		{"GIB", 1}, {"GB", 1}, {"G", 1},
+	}, "invalid disk size %q (expected GiB, e.g. 64G)")
 }
 
 // HasEACSFirstBoot reports whether vmDir holds reims-restore's pre-EACS markers

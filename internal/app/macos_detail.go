@@ -86,20 +86,26 @@ func (a *App) ChangeVMExtraDevice(name, action, value string) ([]reims.ExtraDevi
 	return devices, err
 }
 
+func withFyRunUSB(a *App, name string, timeout time.Duration, fn func(context.Context, config.Config, string, string) (reims.USBStatus, error)) (reims.USBStatus, error) {
+	ctx, cancel := context.WithTimeout(a.baseCtx(), timeout)
+	defer cancel()
+	vm, err := a.nativeMacOSDetail(ctx, name)
+	if err != nil {
+		return reims.USBStatus{}, err
+	}
+	cfg := a.runtimeConfig()
+	active, err := macOSRuntime(&cfg)
+	if err != nil {
+		return reims.USBStatus{}, err
+	}
+	return fn(ctx, cfg, active.ControlPath(), vm.Directory)
+}
+
 func (a *App) GetVMUSB(name string) (reims.USBStatus, error) {
 	if a.usesFyRunMacOS() {
-		ctx, cancel := context.WithTimeout(a.baseCtx(), 10*time.Second)
-		defer cancel()
-		vm, err := a.nativeMacOSDetail(ctx, name)
-		if err != nil {
-			return reims.USBStatus{}, err
-		}
-		cfg := a.runtimeConfig()
-		active, err := macOSRuntime(&cfg)
-		if err != nil {
-			return reims.USBStatus{}, err
-		}
-		return macosdriver.ListFyRunUSB(ctx, active.ControlPath(), vm.Directory)
+		return withFyRunUSB(a, name, 10*time.Second, func(ctx context.Context, _ config.Config, ctl, dir string) (reims.USBStatus, error) {
+			return macosdriver.ListFyRunUSB(ctx, ctl, dir)
+		})
 	}
 	c, err := a.client()
 	if err != nil {
@@ -117,18 +123,9 @@ func (a *App) SetVMUSB(name, id string, selected bool) (reims.USBStatus, error) 
 			return reims.USBStatus{}, err
 		}
 		defer releaseStart()
-		ctx, cancel := context.WithTimeout(a.baseCtx(), 30*time.Second)
-		defer cancel()
-		vm, err := a.nativeMacOSDetail(ctx, name)
-		if err != nil {
-			return reims.USBStatus{}, err
-		}
-		cfg := a.runtimeConfig()
-		active, err := macOSRuntime(&cfg)
-		if err != nil {
-			return reims.USBStatus{}, err
-		}
-		status, err := macosdriver.SetFyRunUSB(ctx, cfg.DataRoot, active.ControlPath(), vm.Directory, id, selected)
+		status, err := withFyRunUSB(a, name, 30*time.Second, func(ctx context.Context, cfg config.Config, ctl, dir string) (reims.USBStatus, error) {
+			return macosdriver.SetFyRunUSB(ctx, cfg.DataRoot, ctl, dir, id, selected)
+		})
 		if errors.Is(err, macosdriver.ErrFyRunVMRunning) {
 			return reims.USBStatus{}, errors.New(i18n.T(a.locale(), "devices.stop"))
 		}

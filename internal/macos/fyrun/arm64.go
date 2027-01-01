@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -126,46 +125,32 @@ func (m Arm64Media) Validate() error {
 	return nil
 }
 
+func (opts Arm64LaunchOptions) baseOptions() LaunchOptions {
+	return LaunchOptions{
+		VMDir:                opts.VMDir,
+		Resolution:           opts.Resolution,
+		Network:              opts.Network,
+		MACAddress:           opts.MACAddress,
+		SSHPort:              opts.SSHPort,
+		PortForwards:         opts.PortForwards,
+		Audio:                opts.Audio,
+		AudioBackend:         opts.AudioBackend,
+		Headless:             opts.Headless,
+		Borderless:           opts.Borderless,
+		WindowTitle:          opts.WindowTitle,
+		BridgeSwitchEndpoint: opts.BridgeSwitchEndpoint,
+		BridgeWait:           opts.BridgeWait,
+		LoadStatePath:        opts.LoadStatePath,
+	}
+}
+
 // Validate fails closed if opts contains unsupported or inconsistent fields.
 func (opts Arm64LaunchOptions) Validate() error {
-	if _, err := parseDisplayMode(opts.Resolution); err != nil {
-		return err
-	}
-	if ep := opts.BridgeSwitchEndpoint; ep != "" && (!opts.Network || strings.TrimSpace(ep) == "" || strings.HasPrefix(ep, "switch:") || strings.ContainsAny(ep, "\x00\r\n")) {
-		return errors.New("invalid FyRun network switch endpoint")
-	}
-	if opts.LoadStatePath != "" && (strings.TrimSpace(opts.LoadStatePath) == "" || strings.ContainsAny(opts.LoadStatePath, "\x00\r\n")) {
-		return errors.New("invalid FyRun resume path")
-	}
-	if opts.SSHPort < 0 || opts.SSHPort > 65535 {
-		return fmt.Errorf("invalid SSH port %d (expected 0..65535)", opts.SSHPort)
-	}
-	if (opts.SSHPort > 0 || len(opts.PortForwards) > 0) && !opts.Network {
-		return errors.New("port forwarding requires networking enabled")
-	}
-	if mac := strings.TrimSpace(opts.MACAddress); mac != "" {
-		if !opts.Network {
-			return errors.New("MAC address requires networking enabled")
-		}
-		hw, err := net.ParseMAC(mac)
-		if err != nil || len(hw) != 6 {
-			return fmt.Errorf("invalid MAC address %q (expected xx:xx:xx:xx:xx:xx)", opts.MACAddress)
-		}
-		if hw[0]&1 != 0 || (hw[0]|hw[1]|hw[2]|hw[3]|hw[4]|hw[5]) == 0 {
-			return fmt.Errorf("MAC address %q must be a nonzero unicast address", opts.MACAddress)
-		}
-	}
-	if opts.Audio {
-		switch strings.ToLower(strings.TrimSpace(opts.AudioBackend)) {
-		case "", "auto", "uac", "dsound", "none":
-		default:
-			return fmt.Errorf("FyRun ARM64 does not support audio backend %q", opts.AudioBackend)
-		}
-	}
-	if strings.ContainsAny(opts.WindowTitle, "\x00\r\n") {
-		return errors.New("window title must not contain control characters")
-	}
-	return nil
+	return opts.baseOptions().validateCommon(
+		[]string{"", "auto", "uac", "dsound", "none"},
+		"port forwarding requires networking enabled",
+		"FyRun ARM64 does not support audio backend",
+	)
 }
 
 // CheckManagedHelp verifies that `fyrun arm64 --help` advertises every flag
@@ -183,43 +168,7 @@ func (opts Arm64LaunchOptions) CheckManagedHelp(help string, media Arm64Media) e
 	if strings.TrimSpace(media.ConfigBlob) != "" {
 		flags = append(flags, "--load-blob")
 	}
-	if !opts.Headless {
-		flags = append(flags, "--window")
-		if opts.Borderless {
-			flags = append(flags, "--native-fullscreen")
-		}
-		if strings.TrimSpace(opts.WindowTitle) != "" {
-			flags = append(flags, "--window-title")
-		}
-	}
-	if opts.Network {
-		flags = append(flags, "--net-mode")
-		if strings.TrimSpace(opts.MACAddress) != "" {
-			flags = append(flags, "--net-mac")
-		}
-		if opts.SSHPort > 0 || len(opts.PortForwards) > 0 {
-			flags = append(flags, "--port-forward")
-		}
-	}
-	if arm64AudioEnabled(opts) {
-		flags = append(flags, "--usb-uac")
-	}
-	if opts.BridgeSwitchEndpoint != "" && !strings.Contains(help, "switch:") {
-		return errors.New("installed FyRun runtime does not advertise switch: networking")
-	}
-	if opts.LoadStatePath != "" {
-		flags = append(flags, "--load-state")
-	}
-	found := map[string]bool{}
-	for _, tok := range strings.Fields(help) {
-		found[strings.Trim(tok, "[],:")] = true
-	}
-	for _, flag := range flags {
-		if !found[flag] {
-			return fmt.Errorf("installed FyRun runtime does not advertise %s for arm64", flag)
-		}
-	}
-	return nil
+	return opts.baseOptions().checkCommonHelp(help, flags, arm64AudioEnabled(opts), "--usb-uac", nil, " for arm64")
 }
 
 // BuildManagedArgs constructs the `fyrun arm64` CLI invocation for a managed
@@ -269,61 +218,13 @@ func (opts Arm64LaunchOptions) BuildManagedArgs(m Arm64Media, root, endpoint, se
 	if blob := strings.TrimSpace(m.ConfigBlob); blob != "" {
 		args = append(args, "--load-blob", blob)
 	}
-	if !opts.Headless {
-		args = append(args, "--window")
-		if opts.Borderless {
-			args = append(args, "--native-fullscreen")
-		}
-		if title := strings.TrimSpace(opts.WindowTitle); title != "" {
-			args = append(args, "--window-title", title)
-		}
-	}
-	if opts.Network {
-		mode := "nat"
-		if opts.BridgeSwitchEndpoint != "" {
-			mode = "switch:" + opts.BridgeSwitchEndpoint
-		}
-		args = append(args, "--net-mode", mode)
-		for _, fwd := range opts.PortForwards {
-			args = append(args, "--port-forward", fwd)
-		}
-		if mac := strings.TrimSpace(opts.MACAddress); mac != "" {
-			args = append(args, "--net-mac", strings.ToLower(mac))
-		}
-		if opts.SSHPort > 0 {
-			args = append(args, "--port-forward", fmt.Sprintf("127.0.0.1:%d:22", opts.SSHPort))
-		}
-	}
-	if arm64AudioEnabled(opts) {
-		args = append(args, "--usb-uac")
-	}
-	if opts.LoadStatePath != "" {
-		args = append(args, "--load-state", opts.LoadStatePath)
-	}
-	return args, nil
+	return opts.baseOptions().appendCommonArgs(args, arm64AudioEnabled(opts), "--usb-uac", nil), nil
 }
 
 // ResolveArm64Executable resolves the installed FyRun binary for ARM64 vmapple
 // (or REIMS_FYRUN_EXE override for local development).
 func (m Manager) ResolveArm64Executable() (exePath, runtimeDir string, err error) {
-	if envExe := strings.TrimSpace(os.Getenv("REIMS_FYRUN_EXE")); envExe != "" {
-		abs, absErr := filepath.Abs(envExe)
-		if absErr != nil {
-			return "", "", absErr
-		}
-		if !isRegularNonEmpty(abs) {
-			return "", "", fmt.Errorf("REIMS_FYRUN_EXE is not a regular file: %s", abs)
-		}
-		return abs, filepath.Dir(filepath.Dir(abs)), nil
-	}
-	inst, err := rt.ResolveForKind(m.Config, rt.FyRunKind)
-	if err != nil {
-		return "", "", fmt.Errorf("install FyRun runtime for ARM64 macOS: %w", err)
-	}
-	if err = inst.CheckFyRunArm64MacOS(); err != nil {
-		return "", "", err
-	}
-	return inst.ControlPath(), inst.Dir, nil
+	return m.resolveExecutable("install FyRun runtime for ARM64 macOS", (*rt.Installed).CheckFyRunArm64MacOS)
 }
 
 // ResolveArm64Graphics locates reims_vgpu_c.dll for ARM64 vmapple without
@@ -403,41 +304,16 @@ func (m Manager) LaunchArm64VM(ctx context.Context, opts Arm64LaunchOptions, med
 	if err != nil {
 		return nil, err
 	}
-	logsDir := filepath.Join(opts.VMDir, "logs")
-	logPath := filepath.Join(logsDir, "fyrun.log")
-	serialPath := filepath.Join(logsDir, "fyrun-serial.log")
-	if attempt > 1 {
-		if err := os.Remove(serialPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
+	logPath, serialPath, err := prepareManagedLogs(opts.VMDir, attempt)
+	if err != nil {
+		return nil, err
 	}
 	endpoint := ControlEndpoint(opts.VMDir)
 	args, err := opts.BuildManagedArgs(media, root, endpoint, serialPath)
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	launcher := ExecLauncher{
-		Executable: exe,
-		Args:       args,
-		Dir:        opts.VMDir,
-		Endpoint:   endpoint,
-		Headless:   opts.Headless,
-		LogPath:    logPath,
-		SerialLog:  serialPath,
-		Env:        append(os.Environ(), opts.Env...),
-	}
-	p, err := launcher.Launch(ctx, attempt)
-	if err != nil {
-		return nil, err
-	}
-	pubOpts := LaunchOptions{
-		VMDir:      opts.VMDir,
-		BridgeWait: opts.BridgeWait,
-	}
-	return publishAndWait(ctx, pubOpts, p, waitControlReady)
+	return launchManagedProcess(ctx, opts.baseOptions(), exe, endpoint, args, logPath, serialPath, opts.Env, attempt)
 }
 
 // resolveArm64BackingRoot keeps --backing-root confined to DataRoot when the

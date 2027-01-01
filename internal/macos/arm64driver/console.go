@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/draw"
 	"image/png"
 	"os"
 	"strings"
@@ -83,21 +82,9 @@ func transformPNG(path string, region *driver.ConsoleRegion, maxEdge int, images
 	}
 	bounds := img.Bounds()
 	srcW, srcH = bounds.Dx(), bounds.Dy()
-	cur := img
-	if region != nil {
-		if region.Width <= 0 || region.Height <= 0 || region.X < 0 || region.Y < 0 {
-			return 0, 0, 0, 0, fmt.Errorf("invalid screenshot region %+v", *region)
-		}
-		crop := image.Rect(
-			bounds.Min.X+region.X, bounds.Min.Y+region.Y,
-			bounds.Min.X+region.X+region.Width, bounds.Min.Y+region.Y+region.Height,
-		).Intersect(bounds)
-		if crop.Empty() {
-			return 0, 0, 0, 0, fmt.Errorf("screenshot region outside %dx%d frame", srcW, srcH)
-		}
-		dst := image.NewNRGBA(image.Rect(0, 0, crop.Dx(), crop.Dy()))
-		draw.Draw(dst, dst.Bounds(), cur, crop.Min, draw.Src)
-		cur = dst
+	cur, err := driver.CropConsoleFrame(img, region)
+	if err != nil {
+		return 0, 0, 0, 0, err
 	}
 	if maxEdge > 0 {
 		if images.Scale != nil {

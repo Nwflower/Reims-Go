@@ -22,7 +22,7 @@ import (
 
 func switchFixture(t *testing.T, wrongExe bool) (*Bridge, int64) {
 	t.Helper()
-	dir := socketdir.New(t)
+	dir := socketdir.NewAbsolute(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

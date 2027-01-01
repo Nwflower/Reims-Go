@@ -18,6 +18,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/registry"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
+	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
 )
 
 func TestCLICreateRespectsGUILockBeforeTargetExists(t *testing.T) {
@@ -103,7 +104,7 @@ func TestCLICreateRecordsReleaseExceptForDiskImports(t *testing.T) {
 }
 
 func TestNewMacOSConsoleManagerDispatchesFyRunEndpoint(t *testing.T) {
-	vmDir := t.TempDir()
+	vmDir := socketdir.NewAbsolute(t)
 	endpoint := fyrun.ControlEndpoint(vmDir)
 	ln, err := listenTestFyRunControl(endpoint)
 	if err != nil {

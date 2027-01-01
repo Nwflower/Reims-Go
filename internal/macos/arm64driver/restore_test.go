@@ -92,8 +92,13 @@ func writeFakeRestoreWrapper(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrapper := filepath.Join(t.TempDir(), "reims-restore.cmd")
-	content := fmt.Sprintf("@echo off\r\nset GO_WANT_ARM64_RESTORE_HELPER=1\r\n\"%s\" -test.run=TestArm64RestoreHelperProcess -- %%*\r\n", exe)
+	name := "reims-restore"
+	content := fmt.Sprintf("#!/bin/sh\nGO_WANT_ARM64_RESTORE_HELPER=1 exec '%s' -test.run=TestArm64RestoreHelperProcess -- \"$@\"\n", exe)
+	if goruntime.GOOS == "windows" {
+		name += ".cmd"
+		content = fmt.Sprintf("@echo off\r\nset GO_WANT_ARM64_RESTORE_HELPER=1\r\n\"%s\" -test.run=TestArm64RestoreHelperProcess -- %%*\r\n", exe)
+	}
+	wrapper := filepath.Join(t.TempDir(), name)
 	if err := os.WriteFile(wrapper, []byte(content), 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -47,6 +47,8 @@ func (s *fyRunSession) Execute(command string, args any) error {
 		down  bool
 	}
 	var keys []transition
+	var keyParseErr error
+	hasPress := false
 	x, y, buttons := s.x, s.y, s.buttons
 	var scroll int32
 	var pointer bool
@@ -57,9 +59,17 @@ func (s *fyRunSession) Execute(command string, args any) error {
 			if d.Down == nil || d.Key.Type != "qcode" {
 				return errors.New("expected QKeyCode transition")
 			}
+			if *d.Down {
+				hasPress = true
+			}
 			usage, err := s.client.HIDUsage(d.Key.Data)
 			if err != nil {
-				return err
+				if *d.Down {
+					return err
+				}
+				// Release-only reports must still release every other held input.
+				keyParseErr = errors.Join(keyParseErr, err)
+				continue
 			}
 			keys = append(keys, transition{usage, *d.Down})
 		case "abs":
@@ -112,6 +122,9 @@ func (s *fyRunSession) Execute(command string, args any) error {
 	// Validate the entire report first. Keep releasing the remaining inputs
 	// if a press or earlier release fails, but never continue a partially
 	// applied press.
+	if hasPress && keyParseErr != nil {
+		return keyParseErr
+	}
 	var result error
 	for _, k := range keys {
 		if k.down && result != nil {
@@ -130,7 +143,7 @@ func (s *fyRunSession) Execute(command string, args any) error {
 			result = errors.Join(result, s.pointer(x, y, buttons, scroll))
 		}
 	}
-	return result
+	return errors.Join(keyParseErr, result)
 }
 
 func (s *fyRunSession) key(usage uint16, down bool) error {

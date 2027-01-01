@@ -81,3 +81,46 @@ func TestFyRunExecuteStillSendsKeyUpAfterDownFailure(t *testing.T) {
 		t.Fatalf("subsequent press 'v' should not be sent after earlier press failed: %+v", r.keys)
 	}
 }
+
+func TestFyRunReleaseInputsContinuesAfterHIDError(t *testing.T) {
+	m, r, dir := newFyRunManager(t)
+	_ = m
+	bFalse := false
+	report := map[string]any{
+		"events": []map[string]any{
+			{"type": "key", "data": map[string]any{"down": &bFalse, "key": map[string]any{"type": "qcode", "data": "bad-usb-key"}}},
+			{"type": "key", "data": map[string]any{"down": &bFalse, "key": map[string]any{"type": "qcode", "data": "a"}}},
+			{"type": "btn", "data": map[string]any{"down": &bFalse, "button": "left"}},
+		},
+	}
+	s := &fyRunSession{fyRunState: &fyRunState{client: r, endpoint: "test", buttons: 1, held: map[uint16]bool{4: true}}, ctx: t.Context()}
+	_ = dir
+	err := s.Execute("input-send-event", report)
+	if err == nil {
+		t.Fatal("expected HID mapping error to be reported")
+	}
+	if !slices.Equal(r.keys, []keyReport{{4, false}}) {
+		t.Fatalf("valid key release skipped after HID error: keys=%+v", r.keys)
+	}
+	if len(r.pointers) != 1 || r.pointers[0].buttons != 0 {
+		t.Fatalf("valid button release skipped after HID error: pointers=%+v", r.pointers)
+	}
+}
+
+func TestFyRunExecutePressStillFailsAtomicallyOnHIDError(t *testing.T) {
+	_, r, _ := newFyRunManager(t)
+	bTrue := true
+	report := map[string]any{
+		"events": []map[string]any{
+			{"type": "key", "data": map[string]any{"down": &bTrue, "key": map[string]any{"type": "qcode", "data": "bad-usb-key"}}},
+			{"type": "key", "data": map[string]any{"down": &bTrue, "key": map[string]any{"type": "qcode", "data": "a"}}},
+		},
+	}
+	s := &fyRunSession{fyRunState: &fyRunState{client: r, endpoint: "test"}, ctx: t.Context()}
+	if err := s.Execute("input-send-event", report); err == nil {
+		t.Fatal("expected HID mapping error for press report")
+	}
+	if len(r.keys) != 0 {
+		t.Fatalf("press report sent partial keys after HID error: %+v", r.keys)
+	}
+}

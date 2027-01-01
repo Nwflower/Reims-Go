@@ -5,14 +5,12 @@ package installer
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
@@ -89,33 +87,6 @@ func (c RestoreCache) download(ctx context.Context, r Release, name string, clie
 		}
 		return &Result{Image: final, Version: r.Version, Build: r.Build}, nil
 	})
-}
-
-type restoreHeaders struct {
-	size   int64
-	digest string
-}
-
-func restoreHeader(ctx context.Context, client *http.Client, rawURL string) (restoreHeaders, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, nil)
-	if err != nil {
-		return restoreHeaders{}, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return restoreHeaders{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return restoreHeaders{}, fmt.Errorf("Apple restore metadata: HTTP %d", resp.StatusCode)
-	}
-	meta := restoreHeaders{size: max(0, resp.ContentLength)}
-	if digest := resp.Header.Get("x-amz-meta-digest-sha256"); fetch.IsSHA256Hex(digest) {
-		meta.digest = strings.ToLower(digest)
-	}
-	return meta, nil
 }
 
 func verifyRestoreFile(ctx context.Context, path string, size int64, digest string) error {

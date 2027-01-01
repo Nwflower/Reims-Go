@@ -2,6 +2,7 @@ package installer
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -174,4 +175,39 @@ func (c RestoreCache) withLockedDownload(
 	}
 	defer release()
 	return fn(dir, onUpdate)
+}
+
+type restoreHeaders struct {
+	size   int64
+	digest string
+}
+
+func isHexDigest(s string, wantLen int) bool {
+	if len(s) != wantLen {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func restoreHeader(ctx context.Context, client *http.Client, rawURL string) (restoreHeaders, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, nil)
+	if err != nil {
+		return restoreHeaders{}, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return restoreHeaders{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return restoreHeaders{}, fmt.Errorf("Apple restore metadata: HTTP %d", resp.StatusCode)
+	}
+	meta := restoreHeaders{size: max(0, resp.ContentLength)}
+	if digest := resp.Header.Get("x-amz-meta-digest-sha256"); isHexDigest(digest, 64) {
+		meta.digest = strings.ToLower(digest)
+	}
+	return meta, nil
 }

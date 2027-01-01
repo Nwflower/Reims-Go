@@ -5,15 +5,21 @@ package installer
 import (
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/downloader"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 // LatestRestore fetches the newest supported VirtualMac2,1 macOS IPSW release.
@@ -25,18 +31,44 @@ func LatestRestore(ctx context.Context) (Release, error) {
 	return PickARM64RestoreRelease(list, "latest")
 }
 
+func hasValidIPSWDigest(digest string) bool {
+	return isHexDigest(digest, 40) || isHexDigest(digest, 64)
+}
+
 func (c RestoreCache) Download(ctx context.Context, r Release, onUpdate func(Update)) (*Result, error) {
 	name, err := validateIPSWReleaseURL(r, false)
 	if err != nil {
 		return nil, err
 	}
+	client := restoreHTTPClient()
+	if r.Size == 0 || !hasValidIPSWDigest(r.Digest) {
+		if meta, err := restoreHeader(ctx, client, r.URL); err == nil {
+			if r.Size == 0 && meta.size > 0 {
+				r.Size = meta.size
+			}
+			if !hasValidIPSWDigest(r.Digest) && meta.digest != "" {
+				r.Digest = meta.digest
+			}
+		}
+	}
 	if r.Size > maxRestoreBytes {
 		return nil, errors.New("Apple restore image exceeds the download size limit")
 	}
-	return c.download(ctx, r, name, restoreHTTPClient(), onUpdate)
+	return c.download(ctx, r, name, client, onUpdate)
 }
 
 func (c RestoreCache) download(ctx context.Context, r Release, name string, client *http.Client, onUpdate func(Update)) (*Result, error) {
+	if !hasValidIPSWDigest(r.Digest) {
+		if meta, err := restoreHeader(ctx, client, r.URL); err == nil && meta.digest != "" {
+			r.Digest = meta.digest
+			if r.Size == 0 && meta.size > 0 {
+				r.Size = meta.size
+			}
+		}
+	}
+	if !hasValidIPSWDigest(r.Digest) {
+		return nil, errors.New("Apple restore image is missing a verified SHA-1 or SHA-256 digest")
+	}
 	return c.withLockedDownload(ctx, onUpdate, func(dir string, onUpdate func(Update)) (*Result, error) {
 		final := filepath.Join(dir, name)
 		if info, err := os.Stat(final); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
@@ -52,8 +84,10 @@ func (c RestoreCache) download(ctx context.Context, r Release, name string, clie
 		}
 		onUpdate(Update{Kind: KindStep, Message: "Checking macOS restore image", Percent: -1})
 		if err := verifyIPSWFile(ctx, part, r); err != nil {
-			_ = os.Remove(part)
-			_ = os.Remove(part + ".etag")
+			if ctx.Err() == nil {
+				_ = os.Remove(part)
+				_ = os.Remove(part + ".etag")
+			}
 			return nil, err
 		}
 		if err := os.Rename(part, final); err != nil {
@@ -64,71 +98,102 @@ func (c RestoreCache) download(ctx context.Context, r Release, name string, clie
 	})
 }
 
-func resumeIPSWFile(ctx context.Context, client *http.Client, rawURL, partPath string, expectedSize int64, onUpdate func(Update)) error {
-	var offset int64
-	if st, err := os.Stat(partPath); err == nil && st.Mode().IsRegular() {
-		offset = st.Size()
-		if expectedSize > 0 && offset == expectedSize {
-			return nil
-		}
-		if expectedSize > 0 && offset > expectedSize {
-			_ = os.Remove(partPath)
-			_ = os.Remove(partPath + ".etag")
-			offset = 0
-		}
-	}
+func isStrongETag(tag string) bool {
+	return len(tag) >= 2 && len(tag) <= 1024 && tag[0] == '"' && tag[len(tag)-1] == '"'
+}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", ipswUserAgent)
+func discardIPSWPartial(partPath string) {
+	_ = os.Remove(partPath)
+	_ = os.Remove(partPath + ".etag")
+}
+
+func resumeIPSWFile(ctx context.Context, client *http.Client, rawURL, partPath string, expectedSize int64, onUpdate func(Update)) error {
 	etagPath := partPath + ".etag"
-	if offset > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
-		if saved, err := os.ReadFile(etagPath); err == nil {
-			if tag := strings.TrimSpace(string(saved)); tag != "" {
-				req.Header.Set("If-Range", tag)
+	var offset int64
+	var savedETag string
+	if st, err := os.Stat(partPath); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+		if rawTag, err := os.ReadFile(etagPath); err == nil {
+			if tag := strings.TrimSpace(string(rawTag)); isStrongETag(tag) && (expectedSize <= 0 || st.Size() <= expectedSize) {
+				offset, savedETag = st.Size(), tag
 			}
 		}
+		if offset == 0 {
+			discardIPSWPartial(partPath)
+		}
+	}
+	retry, err := transferIPSWAttempt(ctx, client, rawURL, partPath, etagPath, savedETag, offset, expectedSize, onUpdate)
+	if retry && err == nil {
+		discardIPSWPartial(partPath)
+		_, err = transferIPSWAttempt(ctx, client, rawURL, partPath, etagPath, "", 0, expectedSize, onUpdate)
+	}
+	return err
+}
+
+func transferIPSWAttempt(
+	ctx context.Context,
+	client *http.Client,
+	rawURL, partPath, etagPath, savedETag string,
+	offset, expectedSize int64,
+	onUpdate func(Update),
+) (retryFull bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("User-Agent", ipswUserAgent)
+	if offset > 0 && savedETag != "" {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		req.Header.Set("If-Range", savedETag)
 	}
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
 
+	respETag := strings.TrimSpace(resp.Header.Get("ETag"))
 	var f *os.File
 	var total int64
 	switch resp.StatusCode {
+	case http.StatusRequestedRangeNotSatisfiable:
+		if offset > 0 && respETag == savedETag && strings.TrimSpace(resp.Header.Get("Content-Range")) == "bytes */"+strconv.FormatInt(offset, 10) {
+			return false, nil
+		}
+		if offset > 0 {
+			return true, nil
+		}
+		return false, fmt.Errorf("Apple restore download HTTP %d", resp.StatusCode)
 	case http.StatusPartialContent:
 		if offset == 0 {
-			return errors.New("unexpected HTTP 206 without range request")
+			return false, errors.New("unexpected HTTP 206 without range request")
 		}
-		if resp.ContentLength > 0 {
-			total = offset + resp.ContentLength
-		} else {
-			total = expectedSize
+		first, last, rangeTotal, ok := downloader.ContentRange(resp)
+		if !ok || first != offset || last != rangeTotal-1 || resp.ContentLength <= 0 || offset+resp.ContentLength != rangeTotal || respETag != savedETag {
+			return true, nil
 		}
+		total = rangeTotal
 		f, err = os.OpenFile(partPath, os.O_WRONLY|os.O_APPEND, 0o600)
 	case http.StatusOK:
 		offset = 0
 		total = max(resp.ContentLength, expectedSize)
+		discardIPSWPartial(partPath)
+		if isStrongETag(respETag) {
+			if err := atomicfile.Write(etagPath, []byte(respETag), 0o600); err != nil {
+				return false, err
+			}
+		}
 		f, err = os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	default:
-		return fmt.Errorf("Apple restore download HTTP %d", resp.StatusCode)
+		return false, fmt.Errorf("Apple restore download HTTP %d", resp.StatusCode)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer f.Close()
 
 	if total > maxRestoreBytes {
-		return errors.New("Apple restore image exceeds the download size limit")
-	}
-	if tag := strings.TrimSpace(resp.Header.Get("ETag")); tag != "" {
-		_ = os.WriteFile(etagPath, []byte(tag), 0o600)
+		return false, errors.New("Apple restore image exceeds the download size limit")
 	}
 
 	buf := make([]byte, 256<<10)
@@ -136,15 +201,15 @@ func resumeIPSWFile(ctx context.Context, client *http.Client, rawURL, partPath s
 	lastReport := time.Now()
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if done+int64(n) > maxRestoreBytes {
-				return errors.New("Apple restore image exceeded maximum allowed size")
+				return false, errors.New("Apple restore image exceeded maximum allowed size")
 			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
-				return werr
+				return false, werr
 			}
 			done += int64(n)
 			if total > 0 && (time.Since(lastReport) >= 250*time.Millisecond || done == total) {
@@ -156,10 +221,10 @@ func resumeIPSWFile(ctx context.Context, client *http.Client, rawURL, partPath s
 			break
 		}
 		if readErr != nil {
-			return readErr
+			return false, readErr
 		}
 	}
-	return f.Sync()
+	return false, f.Sync()
 }
 
 func verifyIPSWFile(ctx context.Context, filePath string, r Release) error {
@@ -170,14 +235,25 @@ func verifyIPSWFile(ctx context.Context, filePath string, r Release) error {
 	if r.Size > 0 && info.Size() != r.Size {
 		return fmt.Errorf("IPSW size %d does not match expected %d bytes", info.Size(), r.Size)
 	}
-	if len(r.Digest) == 40 {
-		got, err := fileSHA1Ctx(ctx, filePath)
+	switch {
+	case isHexDigest(r.Digest, 64):
+		got, err := fileHashCtx(ctx, filePath, sha256.New())
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(got, r.Digest) {
+			return fmt.Errorf("IPSW SHA-256 %s does not match expected %s", got, r.Digest)
+		}
+	case isHexDigest(r.Digest, 40):
+		got, err := fileHashCtx(ctx, filePath, sha1.New())
 		if err != nil {
 			return err
 		}
 		if !strings.EqualFold(got, r.Digest) {
 			return fmt.Errorf("IPSW SHA-1 %s does not match expected %s", got, r.Digest)
 		}
+	default:
+		return errors.New("IPSW release is missing a verified SHA-1 or SHA-256 digest")
 	}
 	manifest, err := InspectIPSWManifest(filePath)
 	if err != nil {
@@ -195,13 +271,12 @@ func verifyIPSWFile(ctx context.Context, filePath string, r Release) error {
 	return nil
 }
 
-func fileSHA1Ctx(ctx context.Context, filePath string) (string, error) {
+func fileHashCtx(ctx context.Context, filePath string, h hash.Hash) (string, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	h := sha1.New()
 	buf := make([]byte, 256<<10)
 	for {
 		if err := ctx.Err(); err != nil {

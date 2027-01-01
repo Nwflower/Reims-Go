@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,5 +132,87 @@ func TestEnsureRawInstallerMediaPassthroughAndUnsupportedCodec(t *testing.T) {
 	lzfseDMG := buildSyntheticUDIFDMG(t, make([]byte, 1024), 0x80000008)
 	if _, err := EnsureRawInstallerMedia(context.Background(), lzfseDMG, t.TempDir()); err == nil || !strings.Contains(err.Error(), "0x80000008") {
 		t.Fatalf("expected unsupported compression error, got %v", err)
+	}
+}
+
+func TestUnpackMishTableRejectsOverflowAndOutOfBounds(t *testing.T) {
+	dir := t.TempDir()
+	src, err := os.CreateTemp(dir, "src-*.dmg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	if _, err := src.Write(make([]byte, 1024)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.CreateTemp(dir, "out-*.img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	koly := udifKoly{fileSize: 1024, sectorCount: 4}
+
+	// 1. Huge count (0xFFFFFFFF) must fail cleanly without overflow or panic.
+	mishMaxCount := make([]byte, udifMishHeaderSize+udifMishEntrySize)
+	copy(mishMaxCount[0:4], "mish")
+	binary.BigEndian.PutUint32(mishMaxCount[200:204], math.MaxUint32)
+	if err := unpackMishTable(context.Background(), src, out, koly, mishMaxCount); err == nil {
+		t.Fatal("expected error for count=0xFFFFFFFF")
+	}
+
+	// 2. baseSector + relSector uint64 wraparound must be rejected.
+	mishWrap := make([]byte, udifMishHeaderSize+udifMishEntrySize)
+	copy(mishWrap[0:4], "mish")
+	binary.BigEndian.PutUint64(mishWrap[8:16], math.MaxUint64)
+	binary.BigEndian.PutUint32(mishWrap[200:204], 1)
+	e := mishWrap[udifMishHeaderSize:]
+	binary.BigEndian.PutUint32(e[0:4], udifBlockRaw)
+	binary.BigEndian.PutUint64(e[8:16], 1) // wraps MaxUint64+1 -> 0
+	binary.BigEndian.PutUint64(e[16:24], 1)
+	binary.BigEndian.PutUint64(e[24:32], 0)
+	binary.BigEndian.PutUint64(e[32:40], 512)
+	if err := unpackMishTable(context.Background(), src, out, koly, mishWrap); err == nil {
+		t.Fatal("expected error for baseSector+relSector uint64 wraparound")
+	}
+
+	// 3. Source chunk range beyond fileSize must be rejected.
+	mishOOB := make([]byte, udifMishHeaderSize+udifMishEntrySize)
+	copy(mishOOB[0:4], "mish")
+	binary.BigEndian.PutUint32(mishOOB[200:204], 1)
+	e2 := mishOOB[udifMishHeaderSize:]
+	binary.BigEndian.PutUint32(e2[0:4], udifBlockRaw)
+	binary.BigEndian.PutUint64(e2[8:16], 0)
+	binary.BigEndian.PutUint64(e2[16:24], 1)
+	binary.BigEndian.PutUint64(e2[24:32], 900)
+	binary.BigEndian.PutUint64(e2[32:40], 512)
+	if err := unpackMishTable(context.Background(), src, out, koly, mishOOB); err == nil {
+		t.Fatal("expected error for source range exceeding DMG file size")
+	}
+}
+
+func TestEnsureRawInstallerMediaRebuildsWhenSameSizeDifferentDMGSelected(t *testing.T) {
+	payloadA := bytes.Repeat([]byte("A"), 1024)
+	payloadB := bytes.Repeat([]byte("B"), 1024)
+	dmgA := buildSyntheticUDIFDMG(t, payloadA, udifBlockRaw)
+	dmgB := buildSyntheticUDIFDMG(t, payloadB, udifBlockRaw)
+	vmDir := t.TempDir()
+
+	rawPath, err := EnsureRawInstallerMedia(context.Background(), dmgA, vmDir)
+	if err != nil {
+		t.Fatalf("first DMG: %v", err)
+	}
+	gotA, err := os.ReadFile(rawPath)
+	if err != nil || !bytes.Equal(gotA, payloadA) {
+		t.Fatalf("first unpacked bytes mismatch: err=%v", err)
+	}
+
+	// Second DMG has identical koly trailer and XML length, but different payload.
+	rawPath2, err := EnsureRawInstallerMedia(context.Background(), dmgB, vmDir)
+	if err != nil {
+		t.Fatalf("second DMG: %v", err)
+	}
+	gotB, err := os.ReadFile(rawPath2)
+	if err != nil || !bytes.Equal(gotB, payloadB) {
+		t.Fatalf("cache reused stale installer.img instead of unpacking second DMG")
 	}
 }

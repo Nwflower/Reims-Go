@@ -244,3 +244,80 @@ func TestStartFyRunWirelessHubDrainsStdoutAfterReady(t *testing.T) {
 		t.Fatalf("wireless hub was killed instead of receiving quit after stdout flood: %v", err)
 	}
 }
+
+func TestCloneFyRunSkipsOfflineEntryAndFailsClosedOnCorruptConfig(t *testing.T) {
+	d, dir := newFyDriver(t)
+	cfg := d.getConfig()
+	if err := os.WriteFile(filepath.Join(dir, "disk.qcow2"), []byte("stub"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Register a live VM on port 2202 and an offline/missing VM directory.
+	liveDir := filepath.Join(cfg.DataRoot, "live-other")
+	if err := os.Mkdir(liveDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	liveDoc, err := initialFyConfig(reims.CreateOpts{Name: "live-other", CPUs: 4, Memory: "8G", DiskController: "nvme", SSHPort: 2202})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.store().CreateVMConfig(t.Context(), liveDir, liveDoc); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.store().RegisterVM(t.Context(), "live-other", liveDir); err != nil {
+		t.Fatal(err)
+	}
+	offlineDir := filepath.Join(cfg.DataRoot, "offline-drive-unplugged")
+	if err := d.store().RegisterVM(t.Context(), "offline-vm", offlineDir); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := d.store().ListRegistered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved, err := collectFyReservedSSHPorts(entries)
+	if err != nil {
+		t.Fatalf("collectFyReservedSSHPorts with offline entry failed: %v", err)
+	}
+	if !reserved[2201] || !reserved[2202] {
+		t.Fatalf("reserved ports = %v, want 2201 and 2202 preserved", reserved)
+	}
+
+	// End-to-end cloneFyRun must pass SSH port collection despite offline-vm (reaching missing FyRun runtime error).
+	err = d.cloneFyRun(t.Context(), "mac", "mac-clone", nil)
+	if err == nil || strings.Contains(err.Error(), "offline-vm") || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cloneFyRun with offline entry = %v, want runtime error past port scan", err)
+	}
+
+	// Corrupt vm.toml in another registered VM must fail closed instead of risking SSH port collision.
+	corruptDir := filepath.Join(cfg.DataRoot, "corrupt-vm")
+	if err := os.Mkdir(corruptDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corruptDir, "vm.toml"), []byte("broken = ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.store().RegisterVM(t.Context(), "corrupt-vm", corruptDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collectFyReservedSSHPorts(append(entries, registry.Entry{Name: "corrupt-vm", Dir: corruptDir})); err == nil || !strings.Contains(err.Error(), "corrupt-vm") {
+		t.Fatalf("collectFyReservedSSHPorts with corrupt vm.toml = %v, want fail-closed error", err)
+	}
+
+	// createFyOverlay must also fail closed on corrupt vm.toml while skipping offline entries.
+	stage := t.TempDir()
+	img := fyrun.ImgClient{Exe: "nonexistent-fyrun"}
+	opts := reims.CreateOpts{Name: "clone-b", Disk: filepath.Join(dir, "disk.qcow2"), CPUs: 4, Memory: "8G", DiskController: "nvme", SSHPort: 2203}
+	reg := &registry.Registry{VMs: []registry.Entry{
+		{Name: "mac", Dir: dir},
+		{Name: "offline-vm", Dir: offlineDir},
+		{Name: "corrupt-vm", Dir: corruptDir},
+	}}
+	if rel, err := d.createFyOverlay(t.Context(), img, stage, "mac", opts, reg); err == nil || !strings.Contains(err.Error(), "corrupt-vm") {
+		if rel != nil {
+			rel()
+		}
+		t.Fatalf("createFyOverlay with corrupt vm.toml = %v, want fail-closed error", err)
+	}
+}

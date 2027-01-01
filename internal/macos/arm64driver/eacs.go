@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -196,7 +197,7 @@ func (d *Driver) SuperviseInstall(ctx context.Context, name string, opts driver.
 				},
 			},
 		})
-		if err := d.runHeadlessEACSAttempt(ctx, dir, poll, bootTimeout, opts); err != nil {
+		if err := d.runHeadlessEACSAttempt(ctx, dir, boots, poll, bootTimeout, opts); err != nil {
 			return err
 		}
 	}
@@ -217,13 +218,17 @@ func (d *Driver) SuperviseInstall(ctx context.Context, name string, opts driver.
 	return d.waitDesktopFrameReady(ctx, dir, boots, poll, opts)
 }
 
-func (d *Driver) runHeadlessEACSAttempt(ctx context.Context, dir string, poll, timeout time.Duration, opts driver.SuperviseOptions) error {
+func (d *Driver) runHeadlessEACSAttempt(ctx context.Context, dir string, attempt int, poll, timeout time.Duration, opts driver.SuperviseOptions) error {
 	p, err := readProfile(dir)
 	if err != nil {
 		return err
 	}
 	if p.InstallState != nil && p.InstallState.BaseConfig != "" {
 		p.ConfigBlob = p.InstallState.BaseConfig + ambrosiaConfigLoad
+	}
+	serialPath := filepath.Join(dir, "logs", "fyrun-serial.log")
+	if err := os.Remove(serialPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("reset EACS serial log before attempt %d: %w", attempt, err)
 	}
 	if opts.StartNext != nil && opts.LivePID != nil {
 		// Test hook path: allow unit tests to drive headless boots without spawning fyrun.exe.
@@ -235,13 +240,65 @@ func (d *Driver) runHeadlessEACSAttempt(ctx context.Context, dir string, poll, t
 
 	mgr := d.manager()
 	launchOpts := d.buildLaunchOptions(dir, p, true, "", nil)
-	proc, err := mgr.LaunchArm64VM(ctx, launchOpts, p.media(dir), 1)
+	proc, err := mgr.LaunchArm64VM(ctx, launchOpts, p.media(dir), attempt)
 	if err != nil {
 		return err
 	}
 	return waitHeadlessEACSProcess(ctx, proc, dir, poll, timeout, func() error {
 		return mgr.StopVM(context.Background(), dir, true, 5*time.Second)
 	})
+}
+
+type eraserCrashScanner struct {
+	path     string
+	offset   int64
+	tail     string
+	seenEACS bool
+}
+
+func (s *eraserCrashScanner) Check() bool {
+	f, err := os.Open(s.path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	if info.Size() < s.offset {
+		s.offset = 0
+		s.tail = ""
+		s.seenEACS = false
+	}
+	if info.Size() == s.offset {
+		return false
+	}
+	if _, err := f.Seek(s.offset, io.SeekStart); err != nil {
+		return false
+	}
+	chunk, err := io.ReadAll(f)
+	if err != nil || len(chunk) == 0 {
+		return false
+	}
+	s.offset += int64(len(chunk))
+	window := s.tail + string(chunk)
+	if detectEraserCrash(window) {
+		return true
+	}
+	if strings.Contains(window, "com.apple.eacs") {
+		s.seenEACS = true
+	}
+	if s.seenEACS && (strings.Contains(window, "EXC_CRASH") || strings.Contains(window, "Service exited due to SIG")) {
+		return true
+	}
+	const overlap = 128
+	if len(window) > overlap {
+		s.tail = window[len(window)-overlap:]
+	} else {
+		s.tail = window
+	}
+	return false
 }
 
 func waitHeadlessEACSProcess(
@@ -277,7 +334,7 @@ func waitHeadlessEACSProcess(
 	defer deadline.Stop()
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
-	serialPath := filepath.Join(dir, "logs", "fyrun-serial.log")
+	scanner := eraserCrashScanner{path: filepath.Join(dir, "logs", "fyrun-serial.log")}
 
 	for {
 		select {
@@ -290,7 +347,7 @@ func waitHeadlessEACSProcess(
 			stopAndWait()
 			return nil
 		case <-ticker.C:
-			if raw, err := os.ReadFile(serialPath); err == nil && detectEraserCrash(string(raw)) {
+			if scanner.Check() {
 				stopAndWait()
 				return nil
 			}
@@ -303,13 +360,13 @@ func (d *Driver) waitHookedEACSAttempt(ctx context.Context, dir string, poll, ti
 	defer deadline.Stop()
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
-	serialPath := filepath.Join(dir, "logs", "fyrun-serial.log")
+	scanner := eraserCrashScanner{path: filepath.Join(dir, "logs", "fyrun-serial.log")}
 	for {
 		pid, err := opts.LivePID(dir)
 		if err != nil || pid <= 0 {
 			return nil
 		}
-		if raw, err := os.ReadFile(serialPath); err == nil && detectEraserCrash(string(raw)) {
+		if scanner.Check() {
 			if opts.KillProcess != nil {
 				_ = opts.KillProcess(dir)
 			}

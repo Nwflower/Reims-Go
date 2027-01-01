@@ -235,6 +235,23 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 	return nil
 }
 
+func collectFyReservedSSHPorts(entries []registry.Entry) (map[int]bool, error) {
+	reserved := map[int]bool{}
+	for _, entry := range entries {
+		doc, err := registry.ReadVMConfig(entry.Dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect SSH port of registered VM %q: %w", entry.Name, err)
+		}
+		if p := fyInt(doc.Table("network")["ssh_port"]); p > 0 {
+			reserved[p] = true
+		}
+	}
+	return reserved, nil
+}
+
 func (d *ReimsMacOSDriver) cloneFyRun(ctx context.Context, source, name string, log io.Writer) error {
 	src, release, err := d.lockFyVM(ctx, source, true)
 	if err != nil {
@@ -251,13 +268,9 @@ func (d *ReimsMacOSDriver) cloneFyRun(ctx context.Context, source, name string, 
 	if err != nil {
 		return err
 	}
-	reserved := map[int]bool{}
-	for _, entry := range entries {
-		cur, _, err := d.fyDetail(entry.Name, entry.Dir)
-		if err != nil {
-			return err
-		}
-		reserved[cur.SSHPort] = true
+	reserved, err := collectFyReservedSSHPorts(entries)
+	if err != nil {
+		return err
 	}
 	port, err := cloneSSHPort(src.SSHPort, reserved, portInUse)
 	if err != nil {
@@ -291,8 +304,11 @@ func (d *ReimsMacOSDriver) createFyOverlay(ctx context.Context, img fyrun.ImgCli
 				continue
 			}
 			doc, rerr := registry.ReadVMConfig(entry.Dir)
-			if rerr != nil {
+			if errors.Is(rerr, os.ErrNotExist) {
 				continue
+			}
+			if rerr != nil {
+				return nil, fmt.Errorf("inspect SSH port of registered VM %q: %w", entry.Name, rerr)
 			}
 			if fyInt(doc.Table("network")["ssh_port"]) == o.SSHPort {
 				return nil, fmt.Errorf("allocated clone SSH port %d is already in use by %s", o.SSHPort, entry.Name)

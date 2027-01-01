@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -200,4 +202,77 @@ func TestWaitHeadlessEACSProcessWaitsForExitOnTimeoutAndCancel(t *testing.T) {
 			t.Fatal("returned from cancel branch before child process finished exiting")
 		}
 	})
+}
+
+func TestEraserCrashScannerIncrementalAndReset(t *testing.T) {
+	dir := t.TempDir()
+	serialPath := filepath.Join(dir, "fyrun-serial.log")
+	scanner := eraserCrashScanner{path: serialPath}
+
+	if scanner.Check() {
+		t.Fatal("unexpected crash on absent file")
+	}
+	// Chunk 1: contains com.apple.eacs only.
+	if err := os.WriteFile(serialPath, []byte("booting com.apple.eacs service\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if scanner.Check() {
+		t.Fatal("unexpected crash before crash signal appears")
+	}
+	// Unchanged file: no false trigger.
+	if scanner.Check() {
+		t.Fatal("unexpected crash on unchanged file")
+	}
+	// Chunk 2: append EXC_CRASH later in the same attempt.
+	f, err := os.OpenFile(serialPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("process terminated with EXC_CRASH\n")
+	_ = f.Close()
+	if !scanner.Check() {
+		t.Fatal("expected incremental scanner to detect crash across chunks")
+	}
+}
+
+func TestRunHeadlessEACSAttemptClearsStaleCrashLogBeforeRetry(t *testing.T) {
+	dir := t.TempDir()
+	p := Profile{Name: "arm-eacs", CPUs: 4, MemoryMiB: 4096, ECID: "0x1"}
+	if err := writeProfile(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	serialPath := filepath.Join(dir, "logs", "fyrun-serial.log")
+	if err := os.MkdirAll(filepath.Dir(serialPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Leave a stale crash signature from a prior attempt on disk.
+	if err := os.WriteFile(serialPath, []byte("AppleKeyStore: eraser crashed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	drv := &Driver{}
+	killed := atomic.Bool{}
+	polls := atomic.Int32{}
+	err := drv.runHeadlessEACSAttempt(t.Context(), dir, 2, 5*time.Millisecond, time.Second, driver.SuperviseOptions{
+		StartNext: func(context.Context) error {
+			// New attempt does not overwrite fyrun-serial.log immediately.
+			return nil
+		},
+		LivePID: func(string) (int, error) {
+			if polls.Add(1) < 3 {
+				return 0x7ffffff0, nil
+			}
+			return 0, nil
+		},
+		KillProcess: func(string) error {
+			killed.Store(true)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("runHeadlessEACSAttempt: %v", err)
+	}
+	if killed.Load() {
+		t.Fatal("stale crash log from prior attempt falsely killed retry attempt")
+	}
 }

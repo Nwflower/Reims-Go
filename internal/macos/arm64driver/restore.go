@@ -266,7 +266,14 @@ func (d *Driver) createFromIPSW(ctx context.Context, req driver.CreateRequest, s
 			_, _ = fmt.Fprintln(stdout, "Saving a temporary sparse copy for first-boot recovery")
 		}
 		if err := saveFirstBootDisk(ctx, dir); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return err
+			}
+			// The copy only helps if the first boot is cut short. The restore
+			// itself succeeded, so keep it.
+			if stdout != nil {
+				_, _ = fmt.Fprintf(stdout, "Warning: continuing without it: %v\n", err)
+			}
 		}
 		p.ConfigBlob = baseRel + ambrosiaConfigLoad
 		p.InstallState = &InstallState{

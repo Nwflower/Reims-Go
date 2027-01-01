@@ -138,7 +138,8 @@ func (d *Driver) prepareBootLocked(ctx context.Context, dir string, automatic bo
 	if state != nil {
 		if outcome.Status == "first_boot_left" && p.Disk == "disk.img" {
 			if _, err := os.Stat(filepath.Join(dir, firstBootDisk)); os.IsNotExist(err) {
-				if err := saveFirstBootDisk(ctx, dir); err != nil {
+				// Best effort, as after the restore: a full volume must not block the boot.
+				if err := saveFirstBootDisk(ctx, dir); err != nil && ctx.Err() != nil {
 					return p, err
 				}
 			}

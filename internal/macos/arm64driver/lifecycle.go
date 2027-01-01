@@ -308,32 +308,53 @@ func (d *Driver) stopManaged(ctx context.Context, name string, force, graceful b
 	if err != nil {
 		return err
 	}
+	mgr := d.manager()
+	return d.stopWith(ctx, dir, mgr.IsRunning, func() error {
+		if graceful {
+			return requestGracefulShutdown(ctx, dir, timeout, mgr.IsRunning, mgr.StopVM)
+		}
+		return mgr.StopVM(ctx, dir, force, timeout)
+	})
+}
+
+// stopWith records the stop under the VM lock but waits for the guest without
+// it: a graceful shutdown can take 90 seconds, and the user must be able to
+// force the VM off meanwhile. The recorded stop keeps automatic restarts away.
+func (d *Driver) stopWith(ctx context.Context, dir string, isRunning func(string) bool, stop func() error) error {
+	done, err := d.recordStop(ctx, dir)
+	if err != nil {
+		return err
+	}
+	err = stop()
+	// Another request may have stopped the VM while this one gave up waiting.
+	stopped := err == nil || errors.Is(err, driver.ErrVMNotRunning) || !isRunning(dir)
+	done(stopped)
+	if !stopped {
+		err = errors.Join(err, d.setUserStopped(context.WithoutCancel(ctx), dir, false))
+	}
+	return err
+}
+
+func (d *Driver) recordStop(ctx context.Context, dir string) (func(stopped bool), error) {
+	if err := d.setUserStopped(ctx, dir, true); err != nil {
+		return nil, err
+	}
+	return d.markSupervisorStopping(dir), nil
+}
+
+// setUserStopped is a no-op for a VM that has finished installing.
+func (d *Driver) setUserStopped(ctx context.Context, dir string, stopped bool) error {
 	unlock, err := d.lockVM(ctx, dir)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	mgr := d.manager()
-	p, readErr := readProfile(dir)
-	if readErr == nil && p.InstallState != nil {
-		p.InstallState.UserStopped = true
-		if err := writeProfile(dir, p); err != nil {
-			return err
-		}
+	p, err := readProfile(dir)
+	if err != nil || p.InstallState == nil {
+		return nil
 	}
-	done := d.markSupervisorStopping(dir)
-	if graceful {
-		err = requestGracefulShutdown(ctx, dir, timeout, mgr.IsRunning, mgr.StopVM)
-	} else {
-		err = mgr.StopVM(ctx, dir, force, timeout)
-	}
-	stopped := err == nil || errors.Is(err, driver.ErrVMNotRunning)
-	done(stopped)
-	if !stopped && p.InstallState != nil {
-		p.InstallState.UserStopped = false
-		err = errors.Join(err, writeProfile(dir, p))
-	}
-	return err
+	p.InstallState.UserStopped = stopped
+	return writeProfile(dir, p)
 }
 
 func requestGracefulShutdown(

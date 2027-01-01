@@ -306,6 +306,55 @@ func TestEraserCrashScannerMatchesMarkersInEitherOrder(t *testing.T) {
 	}
 }
 
+func TestStopLeavesRoomForForceStop(t *testing.T) {
+	cfg := config.Config{DataRoot: t.TempDir()}
+	drv := New(func() config.Config { return cfg }, driver.ConsoleFrameImages{})
+	dir, err := drv.vmDir("stopping")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProfile(dir, Profile{Name: "stopping", CPUs: 4, MemoryMiB: 8192, Disk: "disk.img", Firmware: "fw.bin", Aux: "aux.img", InstallState: &InstallState{NeedsEACS: true}}); err != nil {
+		t.Fatal(err)
+	}
+	userStopped := func() bool {
+		p, err := readProfile(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.InstallState.UserStopped
+	}
+	running := true
+	isRunning := func(string) bool { return running }
+	timeout := errors.New("still shutting down")
+
+	// The guest ignores the request and nobody forces it off.
+	if err := drv.stopWith(t.Context(), dir, isRunning, func() error { return timeout }); !errors.Is(err, timeout) {
+		t.Fatalf("stop = %v", err)
+	}
+	if userStopped() {
+		t.Fatal("a VM that kept running is recorded as stopped")
+	}
+
+	// A forced stop gets through while the graceful one is still waiting.
+	err = drv.stopWith(t.Context(), dir, isRunning, func() error {
+		short, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := drv.stopWith(short, dir, isRunning, func() error { running = false; return nil }); err != nil {
+			t.Errorf("forced stop: %v", err)
+		}
+		return timeout
+	})
+	if !errors.Is(err, timeout) {
+		t.Fatalf("stop = %v", err)
+	}
+	if !userStopped() {
+		t.Fatal("the forced stop was forgotten")
+	}
+}
+
 func TestDeleteRetriesLeftoverTrash(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "vm")

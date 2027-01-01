@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,11 +17,11 @@ import (
 )
 
 type fakeManagedProc struct {
-	state   fyrun.RuntimeState
-	done    chan struct{}
-	waited  atomic.Bool
-	killed  atomic.Bool
-	onKill  func()
+	state  fyrun.RuntimeState
+	done   chan struct{}
+	waited atomic.Bool
+	killed atomic.Bool
+	onKill func()
 }
 
 func newFakeManagedProc() *fakeManagedProc {
@@ -274,5 +275,28 @@ func TestRunHeadlessEACSAttemptClearsStaleCrashLogBeforeRetry(t *testing.T) {
 	}
 	if killed.Load() {
 		t.Fatal("stale crash log from prior attempt falsely killed retry attempt")
+	}
+}
+
+func TestEraserCrashScannerMatchesMarkersInEitherOrder(t *testing.T) {
+	for _, parts := range [][2]string{
+		{"com.apple.eacs", "EXC_CRASH"},
+		{"Service exited due to SIGABRT", "com.apple.eacs"},
+	} {
+		path := filepath.Join(t.TempDir(), "serial.log")
+		s := eraserCrashScanner{path: path}
+		text := parts[0] + strings.Repeat(" ", 512)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if s.Check() {
+			t.Fatalf("%q alone reported a crash", parts[0])
+		}
+		if err := os.WriteFile(path, []byte(text+parts[1]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !s.Check() {
+			t.Fatalf("missed %q followed by %q", parts[0], parts[1])
+		}
 	}
 }

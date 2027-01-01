@@ -62,12 +62,12 @@ type SupervisorResult struct {
 // ExecLauncher launches real OS FyRun subprocesses with host.HideConsole,
 // log redirection, and optional control-plane readiness checks.
 type ExecLauncher struct {
-	Executable   string
-	Args         []string
-	Dir          string
-	Env          []string
-	Endpoint     string
-	Headless     bool
+	Executable      string
+	Args            []string
+	Dir             string
+	Env             []string
+	Endpoint        string
+	Headless        bool
 	LogPath         string
 	SerialLog       string
 	ReadyTimeout    time.Duration // when > 0 and Endpoint != "", waits for RPC ping before returning

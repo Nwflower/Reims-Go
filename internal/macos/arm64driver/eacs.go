@@ -250,10 +250,11 @@ func (d *Driver) runHeadlessEACSAttempt(ctx context.Context, dir string, attempt
 }
 
 type eraserCrashScanner struct {
-	path     string
-	offset   int64
-	tail     string
-	seenEACS bool
+	path      string
+	offset    int64
+	tail      string
+	seenEACS  bool
+	seenCrash bool
 }
 
 func (s *eraserCrashScanner) Check() bool {
@@ -270,6 +271,7 @@ func (s *eraserCrashScanner) Check() bool {
 		s.offset = 0
 		s.tail = ""
 		s.seenEACS = false
+		s.seenCrash = false
 	}
 	if info.Size() == s.offset {
 		return false
@@ -286,10 +288,10 @@ func (s *eraserCrashScanner) Check() bool {
 	if detectEraserCrash(window) {
 		return true
 	}
-	if strings.Contains(window, "com.apple.eacs") {
-		s.seenEACS = true
-	}
-	if s.seenEACS && (strings.Contains(window, "EXC_CRASH") || strings.Contains(window, "Service exited due to SIG")) {
+	// The two markers can be far apart and arrive in either order.
+	s.seenEACS = s.seenEACS || strings.Contains(window, "com.apple.eacs")
+	s.seenCrash = s.seenCrash || strings.Contains(window, "EXC_CRASH") || strings.Contains(window, "Service exited due to SIG")
+	if s.seenEACS && s.seenCrash {
 		return true
 	}
 	const overlap = 128

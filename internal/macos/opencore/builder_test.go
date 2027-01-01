@@ -56,13 +56,13 @@ func writeMockOpenCoreDir(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	files := map[string][]byte{
-		"X64/EFI/BOOT/BOOTx64.efi":              []byte("BOOTX64"),
-		"X64/EFI/BOOT/.contentFlavour":          []byte("OpenCore"),
-		"X64/EFI/OC/OpenCore.efi":               []byte("OPENCORE"),
-		"X64/EFI/OC/Drivers/OpenRuntime.efi":    []byte("OpenRuntime"),
-		"X64/EFI/OC/Drivers/OpenHfsPlus.efi":    []byte("OpenHfsPlus"),
-		"X64/EFI/OC/Drivers/OpenCanopy.efi":     []byte("OpenCanopy"),
-		"X64/EFI/OC/Drivers/AudioDxe.efi":       []byte("AudioDxe"),
+		"X64/EFI/BOOT/BOOTx64.efi":                []byte("BOOTX64"),
+		"X64/EFI/BOOT/.contentFlavour":            []byte("OpenCore"),
+		"X64/EFI/OC/OpenCore.efi":                 []byte("OPENCORE"),
+		"X64/EFI/OC/Drivers/OpenRuntime.efi":      []byte("OpenRuntime"),
+		"X64/EFI/OC/Drivers/OpenHfsPlus.efi":      []byte("OpenHfsPlus"),
+		"X64/EFI/OC/Drivers/OpenCanopy.efi":       []byte("OpenCanopy"),
+		"X64/EFI/OC/Drivers/AudioDxe.efi":         []byte("AudioDxe"),
 		"X64/EFI/OC/Drivers/OpenPartitionDxe.efi": []byte("OpenPartitionDxe"),
 		"X64/EFI/OC/Drivers/ResetNvramEntry.efi":  []byte("ResetNvramEntry"),
 	}
@@ -306,17 +306,17 @@ func TestBuildESPFromZipsAndRawFAT32Inspect(t *testing.T) {
 	tmp := t.TempDir()
 	ocZip := filepath.Join(tmp, "OpenCore.zip")
 	writeMockZip(t, ocZip, map[string][]byte{
-		"X64/EFI/BOOT/BOOTx64.efi":            []byte("BOOTX64"),
-		"X64/EFI/OC/OpenCore.efi":             []byte("OPENCORE"),
-		"X64/EFI/OC/Drivers/OpenRuntime.efi":  []byte("OpenRuntime"),
-		"X64/EFI/OC/Drivers/OpenHfsPlus.efi":  []byte("OpenHfsPlus"),
-		"X64/EFI/OC/Drivers/OpenCanopy.efi":   []byte("OpenCanopy"),
+		"X64/EFI/BOOT/BOOTx64.efi":           []byte("BOOTX64"),
+		"X64/EFI/OC/OpenCore.efi":            []byte("OPENCORE"),
+		"X64/EFI/OC/Drivers/OpenRuntime.efi": []byte("OpenRuntime"),
+		"X64/EFI/OC/Drivers/OpenHfsPlus.efi": []byte("OpenHfsPlus"),
+		"X64/EFI/OC/Drivers/OpenCanopy.efi":  []byte("OpenCanopy"),
 	})
 	resZip := filepath.Join(tmp, "OcBinaryData.zip")
 	writeMockZip(t, resZip, map[string][]byte{
-		"OcBinaryData-abc/Resources/Audio/OCEFIAudio_VoiceOver_Boot.mp3":                   []byte("chime"),
-		"OcBinaryData-abc/Resources/Image/Acidanthera/GoldenGate/HardDrive.icns":           []byte("icon"),
-		"OcBinaryData-abc/Resources/Image/Acidanthera/Syrah/HardDrive.icns":                []byte("ignored-theme"),
+		"OcBinaryData-abc/Resources/Audio/OCEFIAudio_VoiceOver_Boot.mp3":         []byte("chime"),
+		"OcBinaryData-abc/Resources/Image/Acidanthera/GoldenGate/HardDrive.icns": []byte("icon"),
+		"OcBinaryData-abc/Resources/Image/Acidanthera/Syrah/HardDrive.icns":      []byte("ignored-theme"),
 	})
 
 	kextRoot := t.TempDir()
@@ -395,15 +395,15 @@ func TestInspectVirtualSMCDetectsMissingWrongOrderDisabledAndCustomEFI(t *testin
 	legacySMBIOS, _ := GenerateSMBIOS("iMacPro1,1")
 	legacySMBIOS.ROM = "AA:BB:CC:DD:EE:FF"
 	if err := BuildESP(BuildOptions{
-		OpenCoreDir:  ocDir,
-		ExtraKexts:   []KextSpec{{Path: gfxDir}},
-		SMBIOS:       legacySMBIOS,
-		GuestLang:    "ja-JP:0",
-		SIPEnabled:   true,
-		ShowPicker:   true,
+		OpenCoreDir:   ocDir,
+		ExtraKexts:    []KextSpec{{Path: gfxDir}},
+		SMBIOS:        legacySMBIOS,
+		GuestLang:     "ja-JP:0",
+		SIPEnabled:    true,
+		ShowPicker:    true,
 		PickerTimeout: 9,
-		BootArgs:     "keepsyms=1 debug=0x100",
-		HideVM:       true,
+		BootArgs:      "keepsyms=1 debug=0x100",
+		HideVM:        true,
 		PrebootInput: PrebootInputConfig{
 			KeySupport:       &keySupport,
 			PollAppleHotKeys: &pollHotKeys,

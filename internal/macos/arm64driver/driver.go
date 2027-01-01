@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -22,6 +23,7 @@ import (
 type Driver struct {
 	getConfig func() config.Config
 	images    driver.ConsoleFrameImages
+	pointers  sync.Map // control endpoint -> *pointerState
 }
 
 var (

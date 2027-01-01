@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -190,7 +191,7 @@ func TestConsoleViaClientRPC(t *testing.T) {
 	if res.Width != 4 || res.Height != 2 || res.SourceWidth != 8 || res.SourceHeight != 4 {
 		t.Fatalf("unexpected screenshot result: %+v", res)
 	}
-	if err := pointerViaClient(context.Background(), client, driver.ConsolePointerRequest{
+	if err := pointerViaClient(context.Background(), client, &pointerState{}, driver.ConsolePointerRequest{
 		Action: "click", X: 4, Y: 2, Width: 8, Height: 4, Button: "left",
 	}); err != nil {
 		t.Fatalf("pointerViaClient: %v", err)
@@ -230,5 +231,54 @@ func TestConsoleViaClientRPC(t *testing.T) {
 		if keyEvents[i] != wantKeys[i] {
 			t.Fatalf("keyEvents[%d] = %v, want %v", i, keyEvents[i], wantKeys[i])
 		}
+	}
+}
+
+func TestPointerKeepsPositionAndHeldButtons(t *testing.T) {
+	var got [][4]int
+	dial := func(context.Context, string) (net.Conn, error) {
+		clientConn, serverConn := net.Pipe()
+		go func() {
+			defer serverConn.Close()
+			line, err := bufio.NewReader(serverConn).ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Params struct{ X, Y, Buttons, Scroll int }
+			}
+			_ = json.Unmarshal(line, &req)
+			got = append(got, [4]int{req.Params.X, req.Params.Y, req.Params.Buttons, req.Params.Scroll})
+			resp, _ := json.Marshal(map[string]any{"id": req.ID, "result": map[string]any{}})
+			_, _ = serverConn.Write(append(resp, '\n'))
+		}()
+		return clientConn, nil
+	}
+	client := (fyrun.ConsoleClient{Endpoint: "fake"}).WithDial(dial)
+	up, state := false, &pointerState{}
+	for _, req := range []driver.ConsolePointerRequest{
+		{Action: "move", X: 100, Y: 50, Width: 101, Height: 101},
+		{Action: "click"},
+		{Action: "button", Button: "left"},
+		{Action: "move", X: 0, Y: 100, Width: 101, Height: 101},
+		{Action: "button", Button: "left", Down: &up},
+		{Action: "scroll", Delta: -3},
+	} {
+		if err := pointerViaClient(context.Background(), client, state, req); err != nil {
+			t.Fatalf("%+v: %v", req, err)
+		}
+	}
+	const last, mid = tabletAbsMax, (50*tabletAbsMax + 50) / 100
+	want := [][4]int{
+		{last, mid, 0, 0},
+		{last, mid, 1, 0}, {last, mid, 0, 0},
+		{last, mid, 1, 0},
+		{0, last, 1, 0},
+		{0, last, 0, 0},
+		{0, last, 0, -3},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("pointer events = %v, want %v", got, want)
 	}
 }

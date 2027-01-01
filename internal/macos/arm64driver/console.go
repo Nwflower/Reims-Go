@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -126,48 +127,73 @@ func scaleNearest(src image.Image, maxEdge int) image.Image {
 	return dst
 }
 
+// pointerState is the tablet state the guest last saw. VM use sends the move and
+// the click as separate requests, and only the move carries coordinates.
+type pointerState struct {
+	mu      sync.Mutex
+	x, y    uint32
+	buttons uint8
+}
+
+func (d *Driver) pointerState(endpoint string) *pointerState {
+	state, _ := d.pointers.LoadOrStore(endpoint, &pointerState{})
+	return state.(*pointerState)
+}
+
 func (d *Driver) ConsolePointer(ctx context.Context, name string, req driver.ConsolePointerRequest) error {
 	client, err := d.consoleClient(name)
 	if err != nil {
 		return err
 	}
-	return pointerViaClient(ctx, client, req)
+	return pointerViaClient(ctx, client, d.pointerState(client.Endpoint), req)
 }
 
-func pointerViaClient(ctx context.Context, client fyrun.ConsoleClient, req driver.ConsolePointerRequest) error {
-	w, h := req.Width, req.Height
-	if w <= 0 || h <= 0 {
-		if info, err := client.DisplayInfo(ctx); err == nil && info.Width > 0 && info.Height > 0 {
-			w, h = int(info.Width), int(info.Height)
+func pointerViaClient(ctx context.Context, client fyrun.ConsoleClient, state *pointerState, req driver.ConsolePointerRequest) error {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "move" || req.Width > 0 || req.Height > 0 || req.X != 0 || req.Y != 0 {
+		w, h := req.Width, req.Height
+		if w <= 0 || h <= 0 {
+			if info, err := client.DisplayInfo(ctx); err == nil && info.Width > 0 && info.Height > 0 {
+				w, h = int(info.Width), int(info.Height)
+			} else {
+				w, h = 1280, 720
+			}
 		}
+		state.x, state.y = scaleTabletCoord(req.X, w), scaleTabletCoord(req.Y, h)
 	}
-	if w <= 0 || h <= 0 {
-		w, h = 1280, 720
-	}
-	absX := scaleTabletCoord(req.X, w)
-	absY := scaleTabletCoord(req.Y, h)
 	mask := pointerButtonMask(req.Button)
 
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	switch action {
 	case "move":
-		return client.SendPointer(ctx, absX, absY, 0, 0)
+		return client.SendPointer(ctx, state.x, state.y, state.buttons, 0)
 	case "button":
-		buttons := uint8(0)
-		if req.Down == nil || *req.Down {
-			buttons = mask
+		if mask == 0 {
+			return fmt.Errorf("unsupported pointer button %q", req.Button)
 		}
-		return client.SendPointer(ctx, absX, absY, buttons, 0)
+		if req.Down == nil || *req.Down {
+			state.buttons |= mask
+		} else {
+			state.buttons &^= mask
+		}
+		return client.SendPointer(ctx, state.x, state.y, state.buttons, 0)
 	case "click":
 		if mask == 0 {
-			mask = 1
+			return fmt.Errorf("unsupported pointer button %q", req.Button)
 		}
-		if err := client.SendPointer(ctx, absX, absY, mask, 0); err != nil {
+		if err := client.SendPointer(ctx, state.x, state.y, state.buttons|mask, 0); err != nil {
 			return err
 		}
-		time.Sleep(25 * time.Millisecond)
-		return client.SendPointer(ctx, absX, absY, 0, 0)
+		time.Sleep(40 * time.Millisecond)
+		state.buttons &^= mask
+		return client.SendPointer(ctx, state.x, state.y, state.buttons, 0)
 	case "scroll":
-		return client.SendPointer(ctx, absX, absY, 0, int32(req.Delta))
+		if req.Horizontal {
+			return errors.New("horizontal scroll is not supported by the FyRun tablet")
+		}
+		return client.SendPointer(ctx, state.x, state.y, state.buttons, int32(req.Delta))
 	default:
 		return fmt.Errorf("unsupported pointer action %q", req.Action)
 	}

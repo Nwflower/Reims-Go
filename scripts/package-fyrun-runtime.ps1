@@ -2,9 +2,15 @@
 .SYNOPSIS
 Packages a self-contained FyRun runtime archive for Reims-Go (Windows x64),
 bundling bin/fyrun.exe, bin/reims_vgpu_c.dll, share/ReimsGraphics.rom,
-bin/reims-restore.exe, and share/arm64/ (ReimsGraphics.elf + ARM64e kexts) so
-both x86-64 Q35 and ARM64 vmapple macOS work out of the box with zero
-environment variables.
+bin/reims-restore.exe, share/arm64/ (ReimsGraphics.elf + ARM64e kexts), and
+share/rootstock.bin (+ share/rootstock/ license/version/source metadata) so
+x86-64 Q35, ARM64 vmapple macOS, and ARM64 Monitor work out of the box with
+zero environment variables.
+
+.DESCRIPTION
+Wraps FyRun's tools/release/package_runtime.py. Packaging for windows-x86_64
+requires -RootstockBin, -RootstockLicense, -RootstockVersion, and
+-RootstockSource so official releases cannot silently omit ARM64 Monitor.
 #>
 [CmdletBinding()]
 param(
@@ -20,6 +26,11 @@ param(
     [string]$Arm64RestoreExe = '',
     [string]$Arm64AssetsDir = '',
     [string]$Arm64GraphicsElf = '',
+    [string]$RootstockBin = '',
+    [string]$RootstockLicense = '',
+    [string]$RootstockVersion = '',
+    [string]$RootstockSource = '',
+    [string]$Platform = 'windows-x86_64',
 
     [ValidateSet('zip', 'tar.zst')]
     [string]$Format = 'zip',
@@ -31,6 +42,32 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+$hasRootstockBin = -not [string]::IsNullOrWhiteSpace($RootstockBin)
+$hasRootstockMeta = (-not [string]::IsNullOrWhiteSpace($RootstockLicense)) -or
+    (-not [string]::IsNullOrWhiteSpace($RootstockVersion)) -or
+    (-not [string]::IsNullOrWhiteSpace($RootstockSource))
+if (-not $hasRootstockBin -and $hasRootstockMeta) {
+    throw '-RootstockLicense, -RootstockVersion, and -RootstockSource require -RootstockBin.'
+}
+if ($Platform -eq 'windows-x86_64') {
+    $missing = @()
+    if (-not $hasRootstockBin) { $missing += '-RootstockBin' }
+    if ([string]::IsNullOrWhiteSpace($RootstockLicense)) { $missing += '-RootstockLicense' }
+    if ([string]::IsNullOrWhiteSpace($RootstockVersion)) { $missing += '-RootstockVersion' }
+    if ([string]::IsNullOrWhiteSpace($RootstockSource)) { $missing += '-RootstockSource' }
+    if ($missing.Count -gt 0) {
+        throw "Packaging windows-x86_64 FyRun runtime requires ARM64 Monitor inputs ($($missing -join ', ')) to avoid omitting share/rootstock.bin."
+    }
+} elseif ($hasRootstockBin) {
+    $missing = @()
+    if ([string]::IsNullOrWhiteSpace($RootstockLicense)) { $missing += '-RootstockLicense' }
+    if ([string]::IsNullOrWhiteSpace($RootstockVersion)) { $missing += '-RootstockVersion' }
+    if ([string]::IsNullOrWhiteSpace($RootstockSource)) { $missing += '-RootstockSource' }
+    if ($missing.Count -gt 0) {
+        throw "-RootstockBin requires $($missing -join ', ')."
+    }
+}
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($FyRunRepo)) {
@@ -54,7 +91,7 @@ $argsList = @(
     '--kind', 'fyrun',
     '--format', $Format,
     '--channel', $Channel,
-    '--platform', 'windows-x86_64'
+    '--platform', $Platform
 )
 
 if (-not [string]::IsNullOrWhiteSpace($GpuDll)) {
@@ -71,6 +108,12 @@ if (-not [string]::IsNullOrWhiteSpace($Arm64AssetsDir)) {
 }
 if (-not [string]::IsNullOrWhiteSpace($Arm64GraphicsElf)) {
     $argsList += @('--arm64-graphics-elf', (Resolve-Path -LiteralPath $Arm64GraphicsElf).Path)
+}
+if ($hasRootstockBin) {
+    $argsList += @('--rootstock-bin', (Resolve-Path -LiteralPath $RootstockBin).Path)
+    $argsList += @('--rootstock-license', (Resolve-Path -LiteralPath $RootstockLicense).Path)
+    $argsList += @('--rootstock-version', (Resolve-Path -LiteralPath $RootstockVersion).Path)
+    $argsList += @('--rootstock-source', $RootstockSource.Trim())
 }
 if ($NoSource) {
     $argsList += '--no-source'

@@ -194,10 +194,8 @@ func (a *App) populateMacOSDisplaySettings(detail *reims.VMDetail, pid int, samp
 }
 
 func (a *App) usesFyRunMacOS() bool {
-	if drv := a.driverFor(driver.VMInfo{DriverID: guest.IDDriver}); drv != nil {
-		return drv.RuntimeKind() == rt.FyRunKind
-	}
-	return fyRunMacOSHost()
+	drv := a.driverFor(driver.VMInfo{DriverID: guest.IDDriver})
+	return drv == nil && fyRunMacOSHost() || drv != nil && drv.RuntimeKind() == rt.FyRunKind
 }
 
 func (a *App) nativeMacOSDetail(ctx context.Context, name string) (reims.VMDetail, error) {

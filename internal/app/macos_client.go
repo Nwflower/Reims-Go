@@ -492,20 +492,19 @@ func selectPacketUplink(adapters []packetbridge.Adapter, guid string) (packetbri
 func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter, mac, socketPath string, port int) (*packetbridge.Bridge, error) {
 	cfgCopy := a.runtimeConfig()
 	peerPath := ""
-	if a.usesFyRunMacOS() {
-		if active, err := macOSRuntime(&cfgCopy); err == nil {
-			peerPath = active.ControlPath()
-		} else if legacy, lerr := rt.ResolveActive(&cfgCopy); lerr == nil {
-			peerPath = legacy.QemuPath()
-		} else {
-			return nil, err
-		}
-	} else {
-		active, err := rt.ResolveActive(&cfgCopy)
-		if err != nil {
-			return nil, err
-		}
+	active, err := rt.ResolveActive(&cfgCopy)
+	if err == nil {
 		peerPath = active.QemuPath()
+	}
+	if a.usesFyRunMacOS() {
+		if native, nativeErr := macOSRuntime(&cfgCopy); nativeErr == nil {
+			peerPath, err = native.ControlPath(), nil
+		} else if err != nil {
+			err = nativeErr
+		}
+	}
+	if err != nil {
+		return nil, err
 	}
 	name := d.Name
 	a.net.packetMu.Lock()

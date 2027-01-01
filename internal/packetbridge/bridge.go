@@ -265,6 +265,15 @@ func (h *uplinkHub) dispatchInbound(frame []byte) {
 	if len(frame) < 14 {
 		return
 	}
+	// Npcap 可能在过滤后根据 Wi-Fi 元数据补上 802.1Q 优先级标签，只剥离单层 VID 0。
+	if binary.BigEndian.Uint16(frame[12:14]) == 0x8100 {
+		if len(frame) < 18 || binary.BigEndian.Uint16(frame[14:16])&0x0fff != 0 {
+			return
+		}
+		// capture.read 已复制整帧，只需将两个 MAC 地址移到内层协议字段前。
+		copy(frame[4:16], frame[:12])
+		frame = frame[4:]
+	}
 	bridges := h.snapshotBridges()
 	// 物理发送与宿主接收注入都会被捕获，不能再次回送到客体。
 	for _, b := range bridges {

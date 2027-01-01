@@ -515,14 +515,14 @@ export const App: React.FC = () => {
     const custom = vmIcons[key]
     if (custom) return <CustomVMIconsBadge choice={custom} size={size} />
     const family = guestFamilyOf(vm)
-    if (hasGuestArt(family)) return <GuestArt family={family} shape="tile" />
+    if (hasGuestArt(family, vm.driver_id)) return <GuestArt family={family} shape="tile" />
     return <VersionArt shape="tile" major={macosMajors[key] ?? null} name={displayNames[key] || vm.name} />
   }, [vmIcons, macosMajors, displayNames])
 
   const renderVMScreenNode = useCallback((vm: VMListItem) => {
     const key = vmRefKey(vm)
     const family = guestFamilyOf(vm)
-    if (hasGuestArt(family)) return <GuestArt family={family} shape="screen" className="vm-screen-art" />
+    if (hasGuestArt(family, vm.driver_id)) return <GuestArt family={family} shape="screen" className="vm-screen-art" />
     return <VersionArt shape="screen" className="vm-screen-art" major={macosMajors[key] ?? null} name={displayNames[key] || vm.name} />
   }, [macosMajors, displayNames])
 

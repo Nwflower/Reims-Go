@@ -105,7 +105,8 @@ func isIPSWCreateRequest(opts map[string]any) bool {
 	}
 	ipsw, _ := opts["restore_ipsw"].(string)
 	ver, _ := opts["macos_version"].(string)
-	return strings.TrimSpace(ipsw) != "" || strings.TrimSpace(ver) != ""
+	disk, _ := opts["disk"].(string)
+	return strings.TrimSpace(ipsw) != "" || (strings.TrimSpace(disk) == "" && strings.TrimSpace(ver) != "")
 }
 
 func validateIPSWCreate(cfg config.Config, opts map[string]any) []driver.ValidationIssue {
@@ -254,12 +255,19 @@ func (d *Driver) createFromIPSW(ctx context.Context, req driver.CreateRequest, s
 	p.Aux = "aux.img.trimmed"
 	p.Firmware = firmwarePath
 	p.ECID = ecidNorm
+	p.Version = receipt.Version
 	baseRel := filepath.Base(baseCfg)
 	fullRel := ""
 	if fullCfg != "" {
 		fullRel = filepath.Base(fullCfg)
 	}
 	if HasEACSFirstBoot(dir) {
+		if stdout != nil {
+			_, _ = fmt.Fprintln(stdout, "Saving a temporary sparse copy for first-boot recovery")
+		}
+		if err := saveFirstBootDisk(ctx, dir); err != nil {
+			return err
+		}
 		p.ConfigBlob = baseRel + ambrosiaConfigLoad
 		p.InstallState = &InstallState{
 			Stage:      driver.InstallStageRestorePending,
@@ -410,6 +418,9 @@ func runFinishEACS(ctx context.Context, helperExe, vmDir string) (EACSOutcome, e
 	cmd.Dir = vmDir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if strings.Contains(string(out), "first boot was cut short before it made its Data volume") && strings.Contains(string(out), "holds no copy of the restored disk") {
+			err = errors.Join(err, errInterruptedFirstBoot)
+		}
 		return EACSOutcome{}, fmt.Errorf("reims-restore finish-eacs failed: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 	var outcome EACSOutcome

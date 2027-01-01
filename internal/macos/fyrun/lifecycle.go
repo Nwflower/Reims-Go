@@ -26,6 +26,8 @@ const (
 	maxLogBytes   = 4 << 20
 )
 
+var ErrAlreadyRunning = errors.New("VM is already running under FyRun")
+
 // ErrShutdownTimeout is returned by Manager.StopVM when a non-forced graceful
 // shutdown times out without the FyRun process exiting.
 var ErrShutdownTimeout = errors.New("FyRun VM did not shut down within")
@@ -86,8 +88,8 @@ type Manager struct {
 	Config *config.Config
 }
 
-// InspectRunning returns the live RuntimeState for vmDir, cleaning up any stale
-// state file left by an exited process.
+// InspectRunning is read-only. A poller racing a restart must never unlink
+// the new state file after inspecting the old one.
 func (Manager) InspectRunning(vmDir string) (RuntimeState, bool) {
 	if strings.TrimSpace(vmDir) == "" {
 		return RuntimeState{}, false
@@ -102,7 +104,6 @@ func (Manager) InspectRunning(vmDir string) (RuntimeState, bool) {
 		return RuntimeState{}, false
 	}
 	if !isProcessAlive(st.PID, st.CreatedAt) {
-		removeStateIfOwned(path, st.PID, st.CreatedAt)
 		return RuntimeState{}, false
 	}
 	return st, true
@@ -120,17 +121,25 @@ func (m Manager) CheckStopped(dir string) error {
 	if strings.TrimSpace(dir) == "" {
 		return errors.New("missing FyRun VM directory")
 	}
-	if m.IsRunning(dir) {
-		return errors.New("VM is already running under FyRun")
-	}
-	_, err := os.Lstat(filepath.Join(dir, stateFileName))
+	raw, err := os.ReadFile(filepath.Join(dir, stateFileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return errors.New("cannot verify FyRun process state, check fyrun.state.json")
+	var st RuntimeState
+	if json.Unmarshal(raw, &st) != nil || st.PID <= 0 {
+		return errors.New("cannot verify FyRun process state, check fyrun.state.json")
+	}
+	if isProcessAlive(st.PID, st.CreatedAt) {
+		return ErrAlreadyRunning
+	}
+	if st.CreatedAt <= 0 {
+		return errors.New("cannot verify FyRun process creation time, check fyrun.state.json")
+	}
+	// A new launch atomically replaces the verified stale record.
+	return nil
 }
 
 // ResolveExecutable resolves the installed FyRun runtime binary (or REIMS_FYRUN_EXE override).
@@ -548,6 +557,19 @@ func (m Manager) StopVM(ctx context.Context, vmDir string, force bool, timeout t
 	if force {
 		if err := killVerifiedProcess(st.PID, st.CreatedAt); err != nil {
 			return err
+		}
+		// TerminateProcess is asynchronous. Keep the state visible until the
+		// old process can no longer write to its disk.
+		deadline := time.Now().Add(DefaultKillWaitTimeout)
+		for isProcessAlive(st.PID, st.CreatedAt) {
+			if time.Now().After(deadline) {
+				return errors.New("FyRun is still exiting after force stop")
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(25 * time.Millisecond):
+			}
 		}
 		removeStateIfOwned(filepath.Join(vmDir, stateFileName), st.PID, st.CreatedAt)
 		return nil

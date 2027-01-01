@@ -119,15 +119,23 @@ func (d *Driver) startManaged(ctx context.Context, name string, headless bool, e
 	defer unlock()
 
 	mgr := d.manager()
-	if err := mgr.CheckStopped(dir); err != nil {
-		return driver.StartResult{}, err
+	original, automatic := ctx.Value(continuationKey{}).(os.FileInfo)
+	if automatic && !sameVM(dir, original) {
+		return driver.StartResult{}, context.Canceled
 	}
-	p, err := readProfile(dir)
+	if automatic && mgr.IsRunning(dir) {
+		return driver.StartResult{}, nil
+	}
+	p, err := d.prepareBootLocked(ctx, dir, automatic)
 	if err != nil {
+		saveInstallErrorLocked(dir, err)
 		return driver.StartResult{}, err
 	}
-	if err := d.finishEACSBeforeStart(ctx, dir, &p); err != nil {
-		return driver.StartResult{}, err
+	if !automatic {
+		original, err = os.Stat(dir)
+		if err != nil {
+			return driver.StartResult{}, err
+		}
 	}
 	resumePath, err := mgr.ResumeStatePath(dir)
 	if err != nil {
@@ -137,6 +145,7 @@ func (d *Driver) startManaged(ctx context.Context, name string, headless bool, e
 	opts := d.buildLaunchOptions(dir, p, headless, resumePath, extraEnv)
 	proc, err := mgr.LaunchArm64VM(ctx, opts, media, 1)
 	if err != nil {
+		saveInstallErrorLocked(dir, err)
 		return driver.StartResult{}, err
 	}
 	st := proc.State()
@@ -164,7 +173,7 @@ func (d *Driver) startManaged(ctx context.Context, name string, headless bool, e
 		return driver.StartResult{}, err
 	}
 	supCtx, supHandle := d.registerSupervisor(dir)
-	go d.supervise(supCtx, supHandle, dir, p, headless, extraEnv, proc)
+	go d.supervise(supCtx, supHandle, dir, original, headless, extraEnv, proc)
 	return driver.StartResult{}, nil
 }
 
@@ -225,12 +234,12 @@ func confirmArm64Running(
 	}
 }
 
-func (d *Driver) supervise(supCtx context.Context, h *supervisorHandle, dir string, p Profile, headless bool, extraEnv []string, first fyrun.ManagedProcess) {
+func (d *Driver) supervise(supCtx context.Context, h *supervisorHandle, dir string, original os.FileInfo, headless bool, extraEnv []string, first fyrun.ManagedProcess) {
 	defer d.finishSupervisor(dir, h)
 	mgr := d.manager()
-	media := p.media(dir)
 	sup := fyrun.Supervisor{
-		VMDir: dir,
+		VMDir:       dir,
+		LockCleanup: d.lockVM,
 		// LaunchArm64VM already published fyrun.state.json before the control
 		// handshake. Validate ownership instead of rewriting and risking a
 		// kill after a successful resume.
@@ -264,11 +273,18 @@ func (d *Driver) supervise(supCtx context.Context, h *supervisorHandle, dir stri
 			if h.stopRequested.Load() {
 				return nil, context.Canceled
 			}
-			if driver.ReadOwnerDriver(dir) != DriverID {
+			if !sameVM(dir, original) {
 				return nil, errors.New("ARM64 VM is no longer owned; aborting supervisor reboot")
 			}
+			p, err := d.prepareBootLocked(ctx, dir, true)
+			if err != nil {
+				saveInstallErrorLocked(dir, err)
+				return nil, err
+			}
 			opts := d.buildLaunchOptions(dir, p, headless, "", extraEnv)
-			return mgr.LaunchArm64VM(ctx, opts, media, attempt)
+			proc, err := mgr.LaunchArm64VM(ctx, opts, p.media(dir), attempt)
+			saveInstallErrorLocked(dir, err)
+			return proc, err
 		},
 	}
 	_, _ = sup.Run(supCtx)
@@ -279,25 +295,43 @@ func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.Sta
 }
 
 func (d *Driver) Stop(ctx context.Context, name string, force bool, _, _ io.Writer) error {
-	dir, err := d.vmDir(name)
-	if err != nil {
-		return err
-	}
-	done := d.markSupervisorStopping(dir)
-	err = d.manager().StopVM(ctx, dir, force, 90*time.Second)
-	done(err == nil)
-	return err
+	return d.stopManaged(ctx, name, force, false, 90*time.Second)
 }
 
 func (d *Driver) RequestGracefulShutdown(ctx context.Context, name string, waitTimeout time.Duration) error {
+	return d.stopManaged(ctx, name, false, true, waitTimeout)
+}
+
+func (d *Driver) stopManaged(ctx context.Context, name string, force, graceful bool, timeout time.Duration) error {
 	dir, err := d.vmDir(name)
 	if err != nil {
 		return err
 	}
+	unlock, err := d.lockVM(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	mgr := d.manager()
+	p, readErr := readProfile(dir)
+	if readErr == nil && p.InstallState != nil {
+		p.InstallState.UserStopped = true
+		if err := writeProfile(dir, p); err != nil {
+			return err
+		}
+	}
 	done := d.markSupervisorStopping(dir)
-	err = requestGracefulShutdown(ctx, dir, waitTimeout, mgr.IsRunning, mgr.StopVM)
-	done(err == nil)
+	if graceful {
+		err = requestGracefulShutdown(ctx, dir, timeout, mgr.IsRunning, mgr.StopVM)
+	} else {
+		err = mgr.StopVM(ctx, dir, force, timeout)
+	}
+	stopped := err == nil || errors.Is(err, driver.ErrVMNotRunning)
+	done(stopped)
+	if !stopped && p.InstallState != nil {
+		p.InstallState.UserStopped = false
+		err = errors.Join(err, writeProfile(dir, p))
+	}
 	return err
 }
 
@@ -324,14 +358,7 @@ func requestGracefulShutdown(
 }
 
 func (d *Driver) ForceStop(ctx context.Context, name string, _ uint64) error {
-	dir, err := d.vmDir(name)
-	if err != nil {
-		return err
-	}
-	done := d.markSupervisorStopping(dir)
-	err = d.manager().StopVM(ctx, dir, true, 5*time.Second)
-	done(err == nil)
-	return err
+	return d.stopManaged(ctx, name, true, false, 5*time.Second)
 }
 
 func (d *Driver) Suspend(ctx context.Context, req driver.SuspendRequest) (driver.SuspendResult, error) {
@@ -388,6 +415,11 @@ func (d *Driver) InvokeAction(ctx context.Context, vmName, action string, params
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := d.lockVM(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	p, err := readProfile(dir)
 	if err != nil {
 		return nil, err

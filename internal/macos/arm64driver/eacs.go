@@ -19,7 +19,6 @@ import (
 
 const (
 	eacsMaxTries       = 20
-	eacsWatchLockName  = ".arm64-watch.lock"
 	defaultEACSTimeout = 20 * time.Minute
 	defaultDesktopWait = 15 * time.Minute
 	defaultPollStep    = time.Second
@@ -28,6 +27,7 @@ const (
 var (
 	_ driver.InstallSupervisor = (*Driver)(nil)
 
+	reGPUFrames        = regexp.MustCompile(`\brt-presents [1-9]\d*\b`)
 	reReimsPresentLine = regexp.MustCompile(`ReimsGraphics: present ([1-9]\d*) shown, status 0`)
 )
 
@@ -46,28 +46,15 @@ func (d *Driver) NeedsContinuation(name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if HasEACSFirstBoot(dir) {
-		return true, nil
-	}
 	p, err := readProfile(dir)
 	if err != nil {
 		return false, err
 	}
-	return p.InstallState != nil && p.InstallState.Stage != "" && p.InstallState.Stage != driver.InstallStageReady, nil
+	state := p.InstallState
+	return state != nil && !state.UserStopped && state.Stage != "" && state.Stage != driver.InstallStageReady, nil
 }
 
 func (d *Driver) NeedsAutoContinue(name string) (bool, error) {
-	dir, err := d.vmDir(name)
-	if err != nil {
-		return false, err
-	}
-	p, err := readProfile(dir)
-	if err != nil {
-		return false, err
-	}
-	if p.InstallState != nil && p.InstallState.UserStopped {
-		return false, nil
-	}
 	return d.NeedsContinuation(name)
 }
 
@@ -84,169 +71,299 @@ func promotePostEACSConfig(p *Profile) {
 	}
 }
 
-// finishEACSBeforeStart checks and finalizes a completed EACS first boot before
-// a normal start so even a manual CLI restart transitions cleanly to desktop.
-func (d *Driver) finishEACSBeforeStart(ctx context.Context, dir string, p *Profile) error {
+// A continuation can be queued behind an explicit stop or a delete/recreate.
+// Carry the original directory identity through StartNext and recheck under lock.
+type continuationKey struct{}
+
+func sameVM(dir string, original os.FileInfo) bool {
+	current, err := os.Stat(dir)
+	return err == nil && os.SameFile(original, current) && driver.ReadOwnerDriver(dir) == DriverID
+}
+
+// prepareBootLocked is the only entry to finish-eacs. The caller keeps the
+// external VM lock until launch has published the new runtime state.
+func (d *Driver) prepareBootLocked(ctx context.Context, dir string, automatic bool) (Profile, error) {
+	if err := ctx.Err(); err != nil {
+		return Profile{}, err
+	}
+	if err := d.manager().CheckStopped(dir); err != nil {
+		return Profile{}, err
+	}
+	p, err := readProfile(dir)
+	if err != nil {
+		return p, err
+	}
+	state := p.InstallState
+	if automatic && state != nil && state.UserStopped {
+		return p, context.Canceled
+	}
+	if state != nil && (state.UserStopped || state.LastError != "") {
+		state.UserStopped = false
+		state.LastError = ""
+		if err := writeProfile(dir, p); err != nil {
+			return p, err
+		}
+	}
 	if !HasEACSFirstBoot(dir) {
-		return nil
+		// finish-eacs may have removed both markers just before a client exit.
+		if state != nil && state.NeedsEACS {
+			for _, marker := range []string{"isc.pre-eacs", "aux.pre-eacs"} {
+				if _, err := os.Stat(windowsVerbatimIfReserved(filepath.Join(dir, marker))); !os.IsNotExist(err) {
+					return p, errors.New("cannot verify first-boot completion: incomplete or inaccessible EACS markers")
+				}
+			}
+			err := completeFirstBoot(dir, &p)
+			return p, err
+		}
+		return p, nil
 	}
 	helper, err := ResolveRestoreHelper(d.cfg())
 	if err != nil {
-		return err
+		return p, err
 	}
 	outcome, err := runFinishEACS(ctx, helper, dir)
 	if err != nil {
-		return err
+		if recoverErr := recoverFirstBoot(ctx, dir, p, err); recoverErr != nil {
+			return p, recoverErr
+		}
+		outcome, err = runFinishEACS(ctx, helper, dir)
+		if err != nil {
+			return p, err
+		}
 	}
 	if outcome.Status == "ready" {
-		promotePostEACSConfig(p)
-		return writeProfile(dir, *p)
+		err := completeFirstBoot(dir, &p)
+		return p, err
 	}
-	return nil
+	if state != nil {
+		if outcome.Status == "first_boot_left" && p.Disk == "disk.img" {
+			if _, err := os.Stat(filepath.Join(dir, firstBootDisk)); os.IsNotExist(err) {
+				if err := saveFirstBootDisk(ctx, dir); err != nil {
+					return p, err
+				}
+			}
+		}
+		state.Stage = driver.InstallStageFirstBoot
+		if state.BaseConfig != "" {
+			p.ConfigBlob = state.BaseConfig + ambrosiaConfigLoad
+		}
+	}
+	return p, writeProfile(dir, p)
 }
 
-// SuperviseInstall drives the headless FyRun EACS first-boot finish/retry cycle
-// (zero QEMU) and promotes the VM into full Metal-accelerated Setup Assistant.
-func (d *Driver) SuperviseInstall(ctx context.Context, name string, opts driver.SuperviseOptions) error {
+func completeFirstBoot(dir string, p *Profile) error {
+	if err := os.Remove(filepath.Join(dir, firstBootDisk)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	promotePostEACSConfig(p)
+	return writeProfile(dir, *p)
+}
+
+func saveInstallErrorLocked(dir string, err error) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, fyrun.ErrAlreadyRunning) {
+		return
+	}
+	p, readErr := readProfile(dir)
+	if readErr == nil && p.InstallState != nil && !p.InstallState.UserStopped {
+		p.InstallState.LastError = err.Error()
+		_ = writeProfile(dir, p)
+	}
+}
+
+func (d *Driver) installRunning(dir string, opts driver.SuperviseOptions) (bool, error) {
+	if opts.LivePID != nil {
+		pid, err := opts.LivePID(dir)
+		if err != nil || pid > 0 {
+			return pid > 0, err
+		}
+	}
+	err := d.manager().CheckStopped(dir)
+	if errors.Is(err, fyrun.ErrAlreadyRunning) {
+		return true, nil
+	}
+	return false, err
+}
+
+// A nil unlock means the install was stopped, completed or removed.
+func (d *Driver) lockPendingInstall(ctx context.Context, dir string, original os.FileInfo, opts driver.SuperviseOptions) (Profile, bool, func(), error) {
+	unlock, err := d.lockVM(ctx, dir)
+	if err != nil {
+		return Profile{}, false, nil, err
+	}
+	if !sameVM(dir, original) {
+		unlock()
+		return Profile{}, false, nil, nil
+	}
+	p, err := readProfile(dir)
+	if err != nil || p.InstallState == nil || p.InstallState.UserStopped {
+		unlock()
+		return p, false, nil, err
+	}
+	running, err := d.installRunning(dir, opts)
+	if err != nil {
+		unlock()
+		return p, false, nil, err
+	}
+	return p, running, unlock, nil
+}
+
+// SuperviseInstall attaches to an existing boot. Only orphaned, stopped
+// installs need a new boot. Never hold the VM lock while calling back into
+// the app (StartNext takes it again), sleeping, or waiting for a process.
+func (d *Driver) SuperviseInstall(ctx context.Context, name string, opts driver.SuperviseOptions) (result error) {
 	dir, err := d.vmDir(name)
 	if err != nil {
 		return err
 	}
-	lockFile, err := os.OpenFile(filepath.Join(dir, eacsWatchLockName), os.O_CREATE|os.O_RDWR, 0o600)
+	original, err := os.Stat(dir)
 	if err != nil {
 		return err
 	}
-	locked, err := filelock.TryLock(lockFile)
+	path := vmLockPath(dir) + ".watch"
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		_ = lockFile.Close()
+		return err
+	}
+	defer f.Close()
+	locked, err := filelock.TryLock(f)
+	if err != nil {
 		return err
 	}
 	if !locked {
-		_ = lockFile.Close()
 		return driver.ErrAlreadySupervised
 	}
+	defer filelock.Unlock(f)
 	defer func() {
-		filelock.Unlock(lockFile)
-		_ = lockFile.Close()
+		if result != nil && ctx.Err() == nil {
+			if unlock, e := d.lockVM(ctx, dir); e == nil {
+				defer unlock()
+				if sameVM(dir, original) {
+					saveInstallErrorLocked(dir, result)
+				}
+			}
+		}
 	}()
-
-	helper, err := ResolveRestoreHelper(d.cfg())
-	if err != nil {
-		return err
-	}
 	poll := opts.PollInterval
 	if poll <= 0 {
 		poll = defaultPollStep
 	}
-	bootTimeout := opts.FirstBootTimeout
-	if bootTimeout <= 0 {
-		bootTimeout = defaultEACSTimeout
+	timeout := opts.FirstBootTimeout
+	if timeout <= 0 {
+		timeout = defaultEACSTimeout
 	}
 	emit := func(u driver.InstallUpdate) {
 		if opts.OnUpdate != nil {
 			opts.OnUpdate(u)
 		}
 	}
-
 	boots := 0
-	for HasEACSFirstBoot(dir) {
+	deadline := time.Now().Add(timeout)
+	announced := false
+	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		outcome, err := runFinishEACS(ctx, helper, dir)
-		if err != nil {
+		p, running, unlock, err := d.lockPendingInstall(ctx, dir, original, opts)
+		if err != nil || unlock == nil {
 			return err
 		}
-		if outcome.Status == "ready" {
-			p, readErr := readProfile(dir)
-			if readErr != nil {
-				return readErr
-			}
-			promotePostEACSConfig(&p)
-			if err := writeProfile(dir, p); err != nil {
+		if opts.ObserveOnly && !running {
+			unlock()
+			return nil
+		}
+		if !running && p.InstallState.NeedsEACS {
+			p, err = d.prepareBootLocked(ctx, dir, true)
+			if err != nil {
+				unlock()
 				return err
 			}
-			emit(driver.InstallUpdate{
-				BootCount: boots,
-				Progress: driver.InstallProgress{
-					Stage:              driver.InstallStageFirstBoot,
-					CompleteMarkerSeen: true,
-					Percent:            80,
-					Summary: plugin.LocalizedText{
-						ZhCN: "ARM64 macOS 首次 Data 卷初始化完成，正在启动图形桌面",
-						EnUS: "ARM64 macOS Data volume initialization complete; launching desktop",
-					},
-				},
-			})
-			break
 		}
-		boots++
-		if boots > eacsMaxTries {
-			return fmt.Errorf("ARM64 EACS first boot did not complete after %d attempts", eacsMaxTries)
+		if !p.InstallState.NeedsEACS {
+			unlock()
+			if opts.ObserveOnly {
+				return nil
+			}
+			if !running {
+				next := context.WithValue(ctx, continuationKey{}, original)
+				if opts.StartNext != nil {
+					err = opts.StartNext(next)
+				} else {
+					_, err = d.Start(next, driver.StartRequest{Ref: driver.NewVMRef(DriverID, name)})
+				}
+				if err != nil {
+					live, checkErr := d.installRunning(dir, opts)
+					if checkErr != nil || !live {
+						return err
+					}
+				}
+			}
+			return d.waitDesktopFrameReady(ctx, dir, original, boots, poll, opts)
 		}
-		emit(driver.InstallUpdate{
-			BootCount: boots,
-			Progress: driver.InstallProgress{
+		var wait func() error
+		if !running {
+			boots++
+			if boots > eacsMaxTries {
+				unlock()
+				return fmt.Errorf("ARM64 EACS first boot did not complete after %d attempts", eacsMaxTries)
+			}
+			wait, err = d.launchHeadlessLocked(ctx, dir, p, boots, poll, timeout, opts)
+			if err != nil {
+				unlock()
+				return err
+			}
+			deadline = time.Now().Add(timeout)
+		}
+		unlock()
+		if !announced || wait != nil {
+			announced = true
+			emit(driver.InstallUpdate{BootCount: boots, Progress: driver.InstallProgress{
 				Stage:    driver.InstallStageFirstBoot,
-				Headless: true,
 				Percent:  min(75, 15+boots*5),
-				Step:     outcome.Message,
+				Headless: wait != nil,
 				Summary: plugin.LocalizedText{
-					ZhCN: fmt.Sprintf("正在运行首次初始化启动（第 %d 次，完成后自动重启）", boots),
-					EnUS: fmt.Sprintf("Running headless first-boot initialization (attempt %d)", boots),
+					ZhCN: "正在首次初始化 macOS，完成后自动重启",
+					EnUS: "Initializing macOS for the first time. The VM will restart automatically.",
 				},
-			},
-		})
-		if err := d.runHeadlessEACSAttempt(ctx, dir, boots, poll, bootTimeout, opts); err != nil {
-			return err
+			}})
+		}
+		if wait != nil {
+			if err := wait(); err != nil {
+				return err
+			}
+			continue
+		}
+		if time.Now().After(deadline) {
+			return errors.New("timed out waiting for ARM64 macOS first boot")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(poll):
 		}
 	}
-
-	if opts.ObserveOnly {
-		return nil
-	}
-	if opts.StartNext != nil {
-		if err := opts.StartNext(ctx); err != nil {
-			return err
-		}
-	} else if !d.manager().IsRunning(dir) {
-		if _, err := d.Start(ctx, driver.StartRequest{Ref: driver.NewVMRef(DriverID, name)}); err != nil {
-			return err
-		}
-	}
-
-	return d.waitDesktopFrameReady(ctx, dir, boots, poll, opts)
 }
 
-func (d *Driver) runHeadlessEACSAttempt(ctx context.Context, dir string, attempt int, poll, timeout time.Duration, opts driver.SuperviseOptions) error {
-	p, err := readProfile(dir)
-	if err != nil {
-		return err
-	}
-	if p.InstallState != nil && p.InstallState.BaseConfig != "" {
-		p.ConfigBlob = p.InstallState.BaseConfig + ambrosiaConfigLoad
-	}
-	serialPath := filepath.Join(dir, "logs", "fyrun-serial.log")
-	if err := os.Remove(serialPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("reset EACS serial log before attempt %d: %w", attempt, err)
-	}
+func (d *Driver) launchHeadlessLocked(ctx context.Context, dir string, p Profile, attempt int, poll, timeout time.Duration, opts driver.SuperviseOptions) (func() error, error) {
 	if opts.StartNext != nil && opts.LivePID != nil {
-		// Test hook path: allow unit tests to drive headless boots without spawning fyrun.exe.
-		if err := opts.StartNext(ctx); err != nil {
-			return err
+		if err := os.Remove(filepath.Join(dir, "logs", "fyrun-serial.log")); err != nil && !os.IsNotExist(err) {
+			return nil, err
 		}
-		return d.waitHookedEACSAttempt(ctx, dir, poll, timeout, opts)
+		return func() error {
+			if err := opts.StartNext(ctx); err != nil {
+				return err
+			}
+			return d.waitHookedEACSAttempt(ctx, dir, poll, timeout, opts)
+		}, nil
 	}
-
-	mgr := d.manager()
-	launchOpts := d.buildLaunchOptions(dir, p, true, "", nil)
-	proc, err := mgr.LaunchArm64VM(ctx, launchOpts, p.media(dir), attempt)
+	proc, err := d.manager().LaunchArm64VM(ctx, d.buildLaunchOptions(dir, p, true, "", nil), p.media(dir), attempt)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return waitHeadlessEACSProcess(ctx, proc, dir, poll, timeout, func() error {
-		return mgr.StopVM(context.Background(), dir, true, 5*time.Second)
-	})
+	// Kill only this attempt, never a replacement identified by directory.
+	return func() error { return waitHeadlessEACSProcess(ctx, proc, dir, poll, timeout, proc.Kill) }, nil
 }
 
 type eraserCrashScanner struct {
@@ -387,7 +504,21 @@ func (d *Driver) waitHookedEACSAttempt(ctx context.Context, dir string, poll, ti
 	}
 }
 
-func (d *Driver) waitDesktopFrameReady(ctx context.Context, dir string, boots int, poll time.Duration, opts driver.SuperviseOptions) error {
+// The monitor engine may buffer the serial port until shutdown. Its vGPU
+// reports actual Metal presents separately from firmware plane submissions.
+// Process logs append on reboot, so never count presents from an older boot.
+func desktopFrameReady(dir string) bool {
+	mgr := fyrun.Manager{}
+	serial, _ := mgr.ReadLogs(dir, true)
+	if reReimsPresentLine.MatchString(serial) {
+		return true
+	}
+	log, _ := mgr.ReadLogs(dir, false)
+	idx := strings.LastIndex(log, "[fyrun] ARM64 ")
+	return idx >= 0 && reGPUFrames.MatchString(log[idx:])
+}
+
+func (d *Driver) waitDesktopFrameReady(ctx context.Context, dir string, original os.FileInfo, boots int, poll time.Duration, opts driver.SuperviseOptions) error {
 	timeout := opts.FirstBootTimeout
 	if timeout <= 0 {
 		timeout = defaultDesktopWait
@@ -396,7 +527,6 @@ func (d *Driver) waitDesktopFrameReady(ctx context.Context, dir string, boots in
 	defer deadline.Stop()
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
-	serialPath := filepath.Join(dir, "logs", "fyrun-serial.log")
 
 	emit := func(u driver.InstallUpdate) {
 		if opts.OnUpdate != nil {
@@ -416,11 +546,20 @@ func (d *Driver) waitDesktopFrameReady(ctx context.Context, dir string, boots in
 	})
 
 	for {
-		if raw, err := os.ReadFile(serialPath); err == nil && reReimsPresentLine.Match(raw) {
-			p, readErr := readProfile(dir)
-			if readErr == nil && p.InstallState != nil {
-				p.InstallState = nil
-				_ = writeProfile(dir, p)
+		p, running, unlock, err := d.lockPendingInstall(ctx, dir, original, opts)
+		if err != nil || unlock == nil {
+			return err
+		}
+		if !running {
+			unlock()
+			return errors.New("ARM64 macOS exited before desktop frame became ready")
+		}
+		if desktopFrameReady(dir) {
+			p.InstallState = nil
+			err = writeProfile(dir, p)
+			unlock()
+			if err != nil {
+				return err
 			}
 			emit(driver.InstallUpdate{
 				BootCount: boots,
@@ -437,13 +576,7 @@ func (d *Driver) waitDesktopFrameReady(ctx context.Context, dir string, boots in
 			})
 			return nil
 		}
-		if opts.LivePID != nil {
-			if pid, err := opts.LivePID(dir); err != nil || pid <= 0 {
-				return errors.New("ARM64 macOS exited before desktop frame became ready")
-			}
-		} else if !d.manager().IsRunning(dir) {
-			return errors.New("ARM64 macOS exited before desktop frame became ready")
-		}
+		unlock()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -453,6 +586,3 @@ func (d *Driver) waitDesktopFrameReady(ctx context.Context, dir string, boots in
 		}
 	}
 }
-
-// Keep unused-import guard clean when fyrun is referenced by helper methods.
-var _ = fyrun.ExitCodeReboot

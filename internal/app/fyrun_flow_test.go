@@ -449,3 +449,10 @@ func TestRemoveSupersededLegacyRuntimeClearsMemorySelectionIncludingWire2(t *tes
 		})
 	}
 }
+
+func TestArm64DiagnosticLogNames(t *testing.T) {
+	logs := vmLogFiles(driver.VMInfo{Directory: t.TempDir(), DriverID: driver.BuiltinFyRunArm64DriverID})
+	if !logs.FyRun || logs.Driver != "fyrun.log" || logs.Serial != "fyrun-serial.log" {
+		t.Fatalf("wrong log names: %+v", logs)
+	}
+}

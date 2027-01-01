@@ -4,6 +4,13 @@ import type { InstalledRuntime, VMDetail, VMEndpoint, VMInfo, VMListItem } from 
 // Guest family, driver capabilities and endpoint ordering.
 // Everything here is pure so node:test can load it (scripts/test-endpoints.mjs).
 
+export const FYRUN_ARM64_DRIVER_ID = 'builtin.driver.macos-arm64-fyrun'
+
+export function arm64MacOSLabel(driverID?: string, version?: string): string {
+  if (driverID !== FYRUN_ARM64_DRIVER_ID) return ''
+  return version?.trim() ? `macOS ${version.trim()}` : 'macOS'
+}
+
 const APPLE_VZ_DRIVER = 'builtin.driver.apple-vz'
 const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
 const LINUX_FYRUN_DRIVER_ID = 'reims.driver.linux-fyrun'
@@ -47,7 +54,7 @@ export function guestFamilyOf(vm?: GuestRef | null): GuestFamily {
   if (!vm) return ''
   const family = vm.guest_os?.family
   if (family && GUEST_FAMILIES.includes(family)) return family as GuestFamily
-  return isMacOSDriver(vm.driver_id) ? 'macos' : ''
+  return isMacOSDriver(vm.driver_id) || vm.driver_id === FYRUN_ARM64_DRIVER_ID ? 'macos' : ''
 }
 
 export function hasCap(caps: readonly string[] | null | undefined, capability: string): boolean {

@@ -16,6 +16,7 @@ import { supportsAutoInstallerForVM } from '../lib/autoInstallDraft'
 import { hasVisibleDialog } from '../lib/dialogState'
 import { isWindowsRawDevicePath } from '../lib/diskPaths'
 import {
+  arm64MacOSLabel,
   canShowMacOSRestorePoints,
   canStartNativeMode,
   defaultEndpointAction,
@@ -243,7 +244,8 @@ export const VMPage: React.FC<Props> = ({
   const headlessOverride = headlessRestore ? { fullscreen: false, screenshot: false } : headlessRunning ? { fullscreen: false, window: false } : {}
   const features = { ...available, affinity: available.affinity && caps.cpu_affinity, ...headlessOverride }
   const guestFamily = guestFamilyOf({ driver_id: driverID, guest_os: vmInfo?.guest_os })
-  const guestArt = !isMacOSDriver && hasGuestArt(guestFamily)
+  const guestArt = !isMacOSDriver && hasGuestArt(guestFamily, driverID)
+  const osLabel = arm64MacOSLabel(driverID, vmInfo?.guest_os?.version)
   const phase = vmInfo?.phase
   const access = running ? primaryVMAccess(features, vmInfo?.endpoints) : undefined
   const promotedEndpoint = access?.kind === 'endpoint' ? access.endpoint : undefined
@@ -447,6 +449,7 @@ export const VMPage: React.FC<Props> = ({
               </h1>
             )}
 
+            {osLabel && <span className="badge rg-p-badge">{osLabel}</span>}
             <div className={`vm-stage-pill${pillClass}`} role="status" title={uptimeTip}>
               <StatusShape kind={statusKind(state)} />
               <span>{tr(`state_${state}` as I18nKey)}</span>

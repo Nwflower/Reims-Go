@@ -278,3 +278,18 @@ func TestPublishBeforeControlAndBridge(t *testing.T) {
 		})
 	}
 }
+
+func TestInspectRunningNeverRemovesStateBeforeReplacement(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, stateFileName)
+	if err := os.WriteFile(path, []byte(`{"pid":2147483647,"created_at":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := Manager{}
+	if m.IsRunning(dir) || m.CheckStopped(dir) != nil {
+		t.Fatal("stale process blocked a fresh start")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("observer unlinked a runtime record", err)
+	}
+}

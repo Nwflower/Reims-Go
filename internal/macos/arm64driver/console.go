@@ -130,22 +130,46 @@ func scaleNearest(src image.Image, maxEdge int) image.Image {
 // pointerState is the tablet state the guest last saw. VM use sends the move and
 // the click as separate requests, and only the move carries coordinates.
 type pointerState struct {
-	mu      sync.Mutex
-	x, y    uint32
-	buttons uint8
+	pid       int
+	createdAt int64
+	mu        sync.Mutex
+	x, y      uint32
+	buttons   uint8
 }
 
-func (d *Driver) pointerState(endpoint string) *pointerState {
-	state, _ := d.pointers.LoadOrStore(endpoint, &pointerState{})
-	return state.(*pointerState)
+func (d *Driver) pointerState(st fyrun.RuntimeState) *pointerState {
+	// The pipe is named after the directory and survives guest reboots.
+	next := &pointerState{pid: st.PID, createdAt: st.CreatedAt}
+	for {
+		old, _ := d.pointers.LoadOrStore(st.Endpoint, next)
+		prev := old.(*pointerState)
+		if prev.pid == st.PID && prev.createdAt == st.CreatedAt {
+			return prev
+		}
+		if d.pointers.CompareAndSwap(st.Endpoint, prev, next) {
+			return next
+		}
+	}
 }
 
 func (d *Driver) ConsolePointer(ctx context.Context, name string, req driver.ConsolePointerRequest) error {
-	client, err := d.consoleClient(name)
+	dir, err := d.vmDir(name)
 	if err != nil {
 		return err
 	}
-	return pointerViaClient(ctx, client, d.pointerState(client.Endpoint), req)
+	mgr := d.manager()
+	st, running := mgr.InspectRunning(dir)
+	if !running || st.Endpoint == "" {
+		return fmt.Errorf("FyRun ARM64 VM %q is not running", name)
+	}
+	client := fyrun.ConsoleClient{Endpoint: st.Endpoint}
+	ctx = client.WithDialCheck(ctx, func() error {
+		if current, ok := mgr.InspectRunning(dir); !ok || current != st {
+			return errors.New("ARM64 VM restarted during pointer input")
+		}
+		return nil
+	})
+	return pointerViaClient(ctx, client, d.pointerState(st), req)
 }
 
 func pointerViaClient(ctx context.Context, client fyrun.ConsoleClient, state *pointerState, req driver.ConsolePointerRequest) error {
@@ -269,12 +293,15 @@ func (d *Driver) ConsoleType(ctx context.Context, name, text string) (int, error
 }
 
 func typeViaClient(ctx context.Context, client fyrun.ConsoleClient, text string) (int, error) {
+	// Validate the entire input before sending any prefix, including for secrets.
+	for _, r := range text {
+		if _, _, ok := fyrun.ASCIIEvdevKey(r); !ok {
+			return 0, errors.New("FyRun ARM64 VM use can only type US keyboard characters. For Chinese, enable a Pinyin input source in macOS and type the phonetic spelling. No text was sent.")
+		}
+	}
 	typed := 0
 	for _, r := range text {
-		code, shift, ok := fyrun.ASCIIEvdevKey(r)
-		if !ok {
-			return typed, fmt.Errorf("unsupported character %q for ARM64 evdev typing", r)
-		}
+		code, shift, _ := fyrun.ASCIIEvdevKey(r)
 		if shift {
 			if err := client.SendKey(ctx, evdevLShift, true); err != nil {
 				return typed, err

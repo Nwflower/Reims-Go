@@ -25,7 +25,7 @@ import { hasVisibleDialog } from '../lib/dialogState'
 import { shortcut } from '../lib/shortcuts'
 import type { HostPlatform } from '../lib/hostCapabilities'
 import { nativeModeLabel } from '../i18n/nativeMode'
-import { canStartNativeMode, guestFamilyOf, vmFeatures, type VMFeatures } from '../lib/endpoints'
+import { arm64MacOSLabel, canStartNativeMode, guestFamilyOf, vmFeatures, type VMFeatures } from '../lib/endpoints'
 import type { VMIconsMap } from '../lib/vmIconPrefs'
 import { vmRefKey } from '../lib/vmRef'
 import { VersionArt } from '../macos/VersionArt'
@@ -237,7 +237,7 @@ export const Sidebar: React.FC<Props> = ({
               const features = selected === key ? selectedFeatures : vmFeatures(vm, host)
               const family = guestFamilyOf(vm)
               const vmCanSuspend = features.macos ? canSuspend : features.suspend
-              const guestArt = hasGuestArt(family)
+              const guestArt = hasGuestArt(family, vm.driver_id)
               const customIcon = vmIcons[key]
               const session = agentSessions.find((s) => s.vm_key === key || (!s.driver_id && s.vm_name === vm.name))
               const remoteLabel = session
@@ -261,7 +261,8 @@ export const Sidebar: React.FC<Props> = ({
                 </span>
               )
 
-              const trigger = navBtn(key, label, vmArtwork, {
+              const osLabel = arm64MacOSLabel(vm.driver_id, vm.guest_os?.version)
+              const trigger = navBtn(key, osLabel ? `${label} · ${osLabel}` : label, vmArtwork, {
                 stateLabel: t(locale, `state_${st}` as I18nKey),
                 kind: statusKind(st),
                 cornerStatus,

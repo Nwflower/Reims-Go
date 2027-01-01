@@ -47,7 +47,7 @@ type vmInventoryController struct {
 	rebootWatchers             map[string]rebootWatcherEntry
 	installClock               func() time.Time
 	installSupervisors         map[string]rebootWatcherEntry
-	installSupervisedElsewhere map[string]time.Time
+	installSupervisorNotBefore map[string]time.Time
 	nextWatcherID              uint64
 	deleteEpochs               map[string]uint64
 	mutations                  int

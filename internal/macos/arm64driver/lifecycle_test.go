@@ -256,7 +256,7 @@ func TestRunHeadlessEACSAttemptClearsStaleCrashLogBeforeRetry(t *testing.T) {
 	drv := &Driver{}
 	killed := atomic.Bool{}
 	polls := atomic.Int32{}
-	err := drv.runHeadlessEACSAttempt(t.Context(), dir, 2, 5*time.Millisecond, time.Second, driver.SuperviseOptions{
+	wait, err := drv.launchHeadlessLocked(t.Context(), dir, p, 2, 5*time.Millisecond, time.Second, driver.SuperviseOptions{
 		StartNext: func(context.Context) error {
 			// New attempt does not overwrite fyrun-serial.log immediately.
 			return nil
@@ -272,8 +272,11 @@ func TestRunHeadlessEACSAttemptClearsStaleCrashLogBeforeRetry(t *testing.T) {
 			return nil
 		},
 	})
+	if err == nil {
+		err = wait()
+	}
 	if err != nil {
-		t.Fatalf("runHeadlessEACSAttempt: %v", err)
+		t.Fatalf("headless attempt: %v", err)
 	}
 	if killed.Load() {
 		t.Fatal("stale crash log from prior attempt falsely killed retry attempt")

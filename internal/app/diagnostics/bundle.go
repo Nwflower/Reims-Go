@@ -428,11 +428,14 @@ type Logs struct {
 }
 
 func LogFiles(vm driver.VMInfo, live bool) Logs {
+	native := Logs{Serial: "fyrun-serial.log", Driver: "fyrun.log", FyRun: true}
+	if vm.Ref().DriverID == driver.BuiltinFyRunArm64DriverID {
+		return native
+	}
 	legacy := Logs{Serial: "serial.log", Driver: "qemu.log"}
 	if vm.Directory == "" || vm.Ref().DriverID != driver.BuiltinReimsMacOSDriverID {
 		return legacy
 	}
-	native := Logs{Serial: "fyrun-serial.log", Driver: "fyrun.log", FyRun: true}
 	if live {
 		return native
 	}

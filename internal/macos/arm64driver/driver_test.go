@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -45,15 +46,16 @@ func TestDriverCRUDAndInventory(t *testing.T) {
 		DriverID: drv.ID(),
 		Name:     "tahoe-arm64",
 		Options: map[string]any{
-			"disk":       disk,
-			"firmware":   fw,
-			"aux":        aux,
-			"cpus":       4,
-			"memory":     "8G",
-			"resolution": "1920x1080",
-			"network":    true,
-			"ssh_port":   2222,
-			"audio":      true,
+			"disk":          disk,
+			"macos_version": "27.2.1",
+			"firmware":      fw,
+			"aux":           aux,
+			"cpus":          4,
+			"memory":        "8G",
+			"resolution":    "1920x1080",
+			"network":       true,
+			"ssh_port":      2222,
+			"audio":         true,
 		},
 	}
 	if issues := drv.ValidateCreate(context.Background(), req); len(issues) != 0 {
@@ -71,7 +73,7 @@ func TestDriverCRUDAndInventory(t *testing.T) {
 	if vm.Name != "tahoe-arm64" || vm.State != "stopped" || vm.CPUs != 4 || vm.Memory != "8G" || vm.SSHPort != 2222 {
 		t.Fatalf("unexpected VMInfo: %+v", vm)
 	}
-	if vm.GuestOS == nil || vm.GuestOS.Family != driver.GuestFamilyMacOS || vm.GuestOS.Arch != "arm64" {
+	if vm.GuestOS == nil || vm.GuestOS.Family != driver.GuestFamilyMacOS || vm.GuestOS.Arch != "arm64" || vm.GuestOS.Version != "27.2.1" {
 		t.Fatalf("unexpected GuestOS: %+v", vm.GuestOS)
 	}
 
@@ -282,5 +284,24 @@ func TestPointerKeepsPositionAndHeldButtons(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("pointer events = %v, want %v", got, want)
+	}
+}
+
+func TestConsolePointerProcessIdentityAndUnicodePreflight(t *testing.T) {
+	d := &Driver{}
+	st := fyrun.RuntimeState{Endpoint: "same", PID: 3, CreatedAt: 1}
+	first := d.pointerState(st)
+	first.x, first.buttons = 99, 1
+	if d.pointerState(st) != first {
+		t.Fatal("move state lost between calls")
+	}
+	st.CreatedAt++
+	next := d.pointerState(st)
+	if next == first || next.x != 0 || next.buttons != 0 {
+		t.Fatal("reused stale tablet state")
+	}
+	client := fyrun.ConsoleClient{}.WithDial(func(context.Context, string) (net.Conn, error) { t.Fatal("sent partial text"); return nil, nil })
+	if n, err := typeViaClient(t.Context(), client, "abc中文"); n != 0 || err == nil || !strings.Contains(err.Error(), "Pinyin") || strings.Contains(err.Error(), "中") {
+		t.Fatalf("preflight: %d %v", n, err)
 	}
 }

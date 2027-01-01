@@ -234,7 +234,7 @@ func (a *App) publishVMScan(scan vmsvc.Scan) vmListChange {
 	for key := range a.vm.installSupervisors {
 		gone(key)
 	}
-	for key := range a.vm.installSupervisedElsewhere {
+	for key := range a.vm.installSupervisorNotBefore {
 		gone(key)
 	}
 	for key := range a.vm.rebootWatchers {

@@ -54,6 +54,7 @@ type InstallState struct {
 // Profile persists a FyRun ARM64 vmapple macOS VM configuration inside its VM directory.
 type Profile struct {
 	Name         string        `json:"name"`
+	Version      string        `json:"version,omitempty"`
 	CPUs         int           `json:"cpus"`
 	MemoryMiB    int           `json:"memory_mib"`
 	Disk         string        `json:"disk"`
@@ -122,6 +123,9 @@ func readProfile(vmDir string) (Profile, error) {
 	var p Profile
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return Profile{}, fmt.Errorf("parse %s: %w", profileName, err)
+	}
+	if p.Version == "" && p.InstallState != nil {
+		p.Version = p.InstallState.Version
 	}
 	if p.Resolution == "" {
 		p.Resolution = defaultResolution

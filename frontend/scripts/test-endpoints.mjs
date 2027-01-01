@@ -186,3 +186,12 @@ test('the live VM info takes volatile fields from the polled list entry', () => 
   const other = lib.liveVMInfo(item, { ...info, driver_id: 'acme.other' })
   assert.equal(other.cpus, undefined)
 })
+
+test('ARM64 macOS uses recorded versions only and keeps its own driver route', () => {
+  const id = 'builtin.driver.macos-arm64-fyrun'
+  assert.equal(lib.guestFamilyOf({ driver_id: id }), 'macos')
+  assert.equal(lib.isMacOSDriver(id), false)
+  assert.equal(lib.arm64MacOSLabel(id, '27.2.1'), 'macOS 27.2.1')
+  assert.equal(lib.arm64MacOSLabel(id), 'macOS')
+  assert.equal(lib.arm64MacOSLabel('other'), '')
+})

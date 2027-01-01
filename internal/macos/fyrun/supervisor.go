@@ -50,6 +50,8 @@ type Supervisor struct {
 	OnStateChange      func(state RuntimeState, attempt int)
 	Now                func() time.Time
 	WriteState         func(path string, value any, perm os.FileMode) error
+	// LockCleanup serializes compare-and-remove with a replacement launch.
+	LockCleanup func(context.Context, string) (func(), error)
 }
 
 // SupervisorResult summarizes a completed supervision session.
@@ -233,6 +235,13 @@ func (s *Supervisor) Run(ctx context.Context) (SupervisorResult, error) {
 	)
 	clearOwnedState := func() {
 		if hasState {
+			if s.LockCleanup != nil {
+				unlock, err := s.LockCleanup(ctx, s.VMDir)
+				if err != nil {
+					return
+				}
+				defer unlock()
+			}
 			removeStateIfOwned(statePath, lastState.PID, lastState.CreatedAt)
 			hasState = false
 		}

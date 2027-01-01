@@ -181,7 +181,7 @@ func (a *App) startWatchedVM(watchCtx context.Context, watcherID uint64, ref dri
 			return nil
 		}
 		// Starting a new watcher can cancel the old watch context.
-		startCtx := context.Background()
+		startCtx := context.WithoutCancel(watchCtx)
 		if headless {
 			startCtx = vmstart.WithHeadless(startCtx)
 		}

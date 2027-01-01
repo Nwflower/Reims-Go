@@ -80,7 +80,7 @@ func (*Driver) CreateSchema() *plugin.SettingsSchema {
 			},
 			"macos_version": {
 				Type:  "string",
-				Title: plugin.LocalizedText{ZhCN: "自动下载 macOS 版本（如 latest / 27.2.1）", EnUS: "Auto-download macOS version (e.g. latest / 27.2.1)"},
+				Title: plugin.LocalizedText{ZhCN: "macOS 版本（下载或导入已有磁盘时填写）", EnUS: "macOS version to download or version of imported disk"},
 			},
 			"disk_size": {
 				Type:    "string",
@@ -182,6 +182,15 @@ func (d *Driver) lockVM(ctx context.Context, dir string) (func(), error) {
 	return filelock.AcquireTimeout(ctx, lockPath, 10*time.Second, 50*time.Millisecond)
 }
 
+func (d *Driver) lockVMByName(ctx context.Context, name string) (string, func(), error) {
+	dir, err := d.vmDir(name)
+	if err != nil {
+		return "", nil, err
+	}
+	unlock, err := d.lockVM(ctx, dir)
+	return dir, unlock, err
+}
+
 // trashPrefix names a VM directory that Delete has already taken out of use.
 const trashPrefix = ".deleting-"
 
@@ -279,6 +288,7 @@ func (d *Driver) buildInfo(name, dir string) driver.VMInfo {
 	if err != nil {
 		return info
 	}
+	info.GuestOS.Version = p.Version
 	info.CPUs = p.CPUs
 	info.Memory = formatMemory(p.MemoryMiB)
 	info.DiskPath = resolveLocalOrAbs(dir, p.Disk)
@@ -303,6 +313,10 @@ func (d *Driver) buildInfo(name, dir string) driver.VMInfo {
 		info.Phase = driver.PhaseInstaller
 		if p.InstallState != nil {
 			info.DriverData["install_state"] = p.InstallState
+			if !p.InstallState.UserStopped {
+				info.DriverData["install_stage"] = p.InstallState.Stage
+			}
+			info.DriverData["install_error"] = p.InstallState.LastError
 		}
 	}
 
@@ -416,6 +430,9 @@ func profileFromCreateOptions(name string, opts map[string]any) (Profile, []driv
 
 func profileFromCreate(name string, opts map[string]any) (Profile, []driver.ValidationIssue) {
 	p, issues := profileFromCreateOptions(name, opts)
+	if version, _ := opts["macos_version"].(string); !strings.EqualFold(strings.TrimSpace(version), "latest") {
+		p.Version = strings.TrimSpace(version)
+	}
 	if opts == nil {
 		opts = map[string]any{}
 	}
@@ -451,6 +468,14 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, s
 	if issues := d.ValidateCreate(ctx, req); len(issues) > 0 {
 		return errors.New(issues[0].Message)
 	}
+	dir, unlock, err := d.lockVMByName(ctx, req.Name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		return fmt.Errorf("VM %q already exists or is inaccessible", req.Name)
+	}
 	if isIPSWCreateRequest(req.Options) {
 		return d.createFromIPSW(ctx, req, stdout, stderr)
 	}
@@ -468,10 +493,6 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, s
 			return err
 		}
 		p.MACAddress = mac
-	}
-	dir, err := d.vmDir(req.Name)
-	if err != nil {
-		return err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -597,11 +618,7 @@ func (d *Driver) Set(ctx context.Context, req driver.SetRequest, _, _ io.Writer)
 	if issues := d.ValidateSet(ctx, req); len(issues) > 0 {
 		return errors.New(issues[0].Message)
 	}
-	dir, err := d.vmDir(req.Name)
-	if err != nil {
-		return err
-	}
-	unlock, err := d.lockVM(ctx, dir)
+	dir, unlock, err := d.lockVMByName(ctx, req.Name)
 	if err != nil {
 		return err
 	}

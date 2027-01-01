@@ -80,6 +80,12 @@ func TestArm64RestoreHelperProcess(t *testing.T) {
 		os.Exit(0)
 	case "finish-eacs":
 		dir := flagVal("--dir")
+		if os.Getenv("REIMS_TEST_RESTORE_MODE") == "interrupted" {
+			if data, _ := os.ReadFile(filepath.Join(dir, "disk.img")); string(data) == "damaged!" {
+				fmt.Fprintln(os.Stderr, "Error: macOS's first boot was cut short before it made its Data volume, and the VM holds no copy of the restored disk to start again from")
+				os.Exit(1)
+			}
+		}
 		countPath := filepath.Join(dir, ".fake-eacs-calls")
 		raw, _ := os.ReadFile(countPath)
 		n := len(raw) + 1
@@ -189,6 +195,13 @@ func TestIPSWRestoreCreateAndEACSSupervision(t *testing.T) {
 		t.Fatalf("NeedsContinuation = (%v, %v), want true", need, err)
 	}
 
+	// A forced quit before Data exists leaves both writable media dirty.
+	t.Setenv("REIMS_TEST_RESTORE_MODE", "interrupted")
+	for _, file := range []string{"disk.img", "aux.img.trimmed"} {
+		if err := os.WriteFile(windowsVerbatimIfReserved(filepath.Join(info.Directory, file)), []byte("damaged!"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Simulate EACS attempt 1 (clean reset), attempt 2 (eraser crash), then final desktop boot.
 	var starts atomic.Int32
 	var live atomic.Bool
@@ -231,6 +244,15 @@ func TestIPSWRestoreCreateAndEACSSupervision(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("SuperviseInstall: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(info.Directory, "disk.img")); string(data) != "RAW-APFS" {
+		t.Fatal("did not recover the restored disk")
+	}
+	if data, _ := os.ReadFile(windowsVerbatimIfReserved(filepath.Join(info.Directory, "aux.img.trimmed"))); string(data) != "AUX" {
+		t.Fatal("did not reset AUX")
+	}
+	if _, err := os.Stat(filepath.Join(info.Directory, ".eacs-seed.img")); !os.IsNotExist(err) {
+		t.Error("left a temporary seed disk after setup")
 	}
 	if starts.Load() != 3 {
 		t.Fatalf("starts = %d, want 3 (2 EACS + 1 desktop)", starts.Load())

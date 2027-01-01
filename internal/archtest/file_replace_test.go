@@ -12,10 +12,11 @@ var renameOwners = map[string]bool{
 	"internal/android/androiddriver/adb.go":           true, // platform-tools directory atomic publish
 	"internal/app/ui_health.go":                       true, // log rotation
 	"internal/distro/qcow2.go":                        true, // disk image conversion
-	"internal/distro/sparse_copy.go":                  true, // sparse disk image copy
+	"pkg/sparsefile/copy.go":                          true, // sparse disk image copy
 	"internal/fetch/fetch.go":                         true, // download
 	"internal/fetch/validated.go":                     true, // validated restore image download
 	"internal/macos/arm64driver/driver.go":            true, // VM directory atomic delete staging
+	"internal/macos/arm64driver/first_boot_disk.go":   true, // sealed raw disk replaces an interrupted first boot
 	"internal/macos/installer/accelerated.go":         true, // download
 	"internal/macos/installer/hfs_image.go":           true, // disk image
 	"internal/macos/installer/oc_cache.go":            true, // download

@@ -571,7 +571,7 @@ func (a *App) AttachGuestTools(name string) error {
 		}); err != nil {
 			return err
 		}
-		a.emitVMLog(name, fmt.Sprintf("Guest Tools disk (REIMSTOOLS) attached; shared folder: %s", sharedDir))
+		a.emitGuestToolsDiskResult(name, d.State == "running" || liveFyRunPID(d.Directory) > 0, true, sharedDir)
 		a.emitStateChangedScope("vm")
 		return nil
 	}
@@ -582,14 +582,7 @@ func (a *App) AttachGuestTools(name string) error {
 			return err
 		}
 	}
-	if c.IsRunning(ctx, d) {
-		a.mu.Lock()
-		a.vm.appendPendingChanges(vmKey(name), PendingChange{Field: "guest_tools", From: "detached", To: "attached"})
-		a.mu.Unlock()
-		a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) will be attached on the next start")
-	} else {
-		a.emitVMLog(name, fmt.Sprintf("Guest Tools disk (REIMSTOOLS) attached; shared folder: %s", sharedDir))
-	}
+	a.emitGuestToolsDiskResult(name, c.IsRunning(ctx, d), true, sharedDir)
 	a.emitStateChangedScope("vm")
 	return nil
 }
@@ -615,7 +608,7 @@ func (a *App) DetachGuestTools(name string) error {
 			return err
 		}
 		if changed {
-			a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) ejected; clipboard & shared folder bridge remains active")
+			a.emitGuestToolsDiskResult(name, d.State == "running" || liveFyRunPID(d.Directory) > 0, false, "")
 		}
 		a.emitStateChangedScope("vm")
 		return nil
@@ -635,17 +628,27 @@ func (a *App) DetachGuestTools(name string) error {
 		if err := c.Set(ctx, reims.SetOpts{Name: name, ExtraArgs: &stripped}, w, w); err != nil {
 			return err
 		}
-		if c.IsRunning(ctx, d) {
-			a.mu.Lock()
-			a.vm.appendPendingChanges(vmKey(name), PendingChange{Field: "guest_tools", From: "attached", To: "ejected"})
-			a.mu.Unlock()
-			a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) will be ejected on the next start")
-		} else {
-			a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) ejected; clipboard & shared folder bridge remains active")
-		}
+		a.emitGuestToolsDiskResult(name, c.IsRunning(ctx, d), false, "")
 	}
 	a.emitStateChangedScope("vm")
 	return nil
+}
+
+func (a *App) emitGuestToolsDiskResult(name string, running, attach bool, sharedDir string) {
+	if running {
+		chg := PendingChange{Field: "guest_tools", From: "attached", To: "ejected"}
+		if attach {
+			chg.From, chg.To = "detached", "attached"
+		}
+		a.mu.Lock()
+		a.vm.appendPendingChanges(vmKey(name), chg)
+		a.mu.Unlock()
+		a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) will be "+chg.To+" on the next start")
+	} else if attach {
+		a.emitVMLog(name, fmt.Sprintf("Guest Tools disk (REIMSTOOLS) attached; shared folder: %s", sharedDir))
+	} else {
+		a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) ejected; clipboard & shared folder bridge remains active")
+	}
 }
 
 // OpenSharedFolder opens `<DataRoot>/shared/<vmName>` in Windows File Explorer.

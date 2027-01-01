@@ -359,3 +359,63 @@ func TestRunVMMigrateEndToEndWithFyRunMigrator(t *testing.T) {
 		t.Fatalf("backup after rollback = (%q, %v), want preserved %q", string(backup), err, string(origOC))
 	}
 }
+
+type stubMigrateBackend struct {
+	vmDir        string
+	preflightErr error
+	preflightRep vmMigrateReport
+}
+
+func (s *stubMigrateBackend) ResolveVMDir(string) (string, error) { return s.vmDir, nil }
+func (s *stubMigrateBackend) Preflight(context.Context, string) (vmMigrateReport, error) {
+	return s.preflightRep, s.preflightErr
+}
+func (s *stubMigrateBackend) Migrate(context.Context, string, bool, bool) error { return nil }
+func (s *stubMigrateBackend) Rollback(context.Context, string) error            { return nil }
+
+func TestVMMigrateRollbackChecksActualBackupAndMigrateSurfacesPostCheckError(t *testing.T) {
+	vmDir := t.TempDir()
+	backend := &stubMigrateBackend{vmDir: vmDir}
+
+	// 1. Rollback without backup file on disk must report backup_exists=false
+	// and omit the "backup preserved" text.
+	var rbJSON bytes.Buffer
+	if err := runVMMigrate(t.Context(), i18n.EnUS, vmMigrateFlags{Name: "mac", Rollback: true, JSON: true}, backend, &rbJSON); err != nil {
+		t.Fatalf("rollback JSON: %v", err)
+	}
+	var rbRep vmMigrateReport
+	if err := json.Unmarshal(rbJSON.Bytes(), &rbRep); err != nil {
+		t.Fatal(err)
+	}
+	if rbRep.OpenCore.BackupExists {
+		t.Fatalf("expected backup_exists=false when backup file is absent: %+v", rbRep)
+	}
+	var rbText bytes.Buffer
+	if err := runVMMigrate(t.Context(), i18n.EnUS, vmMigrateFlags{Name: "mac", Rollback: true}, backend, &rbText); err != nil {
+		t.Fatalf("rollback text: %v", err)
+	}
+	if strings.Contains(rbText.String(), "backup preserved") {
+		t.Fatalf("rollback text falsely claimed backup preserved: %q", rbText.String())
+	}
+
+	// 2. Post-migrate Preflight error must be surfaced in both JSON and text output.
+	backend.preflightErr = errors.New("registry read failed")
+	var migJSON bytes.Buffer
+	if err := runVMMigrate(t.Context(), i18n.EnUS, vmMigrateFlags{Name: "mac", JSON: true}, backend, &migJSON); err != nil {
+		t.Fatalf("migrate JSON: %v", err)
+	}
+	var migRep vmMigrateReport
+	if err := json.Unmarshal(migJSON.Bytes(), &migRep); err != nil {
+		t.Fatal(err)
+	}
+	if !migRep.Migrated || !strings.Contains(migRep.PostCheckError, "registry read failed") {
+		t.Fatalf("expected post_check_error in JSON report, got %+v", migRep)
+	}
+	var migText bytes.Buffer
+	if err := runVMMigrate(t.Context(), i18n.EnUS, vmMigrateFlags{Name: "mac"}, backend, &migText); err != nil {
+		t.Fatalf("migrate text: %v", err)
+	}
+	if !strings.Contains(migText.String(), "registry read failed") {
+		t.Fatalf("expected post-migrate check warning in text output, got %q", migText.String())
+	}
+}

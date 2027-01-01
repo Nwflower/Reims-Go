@@ -135,6 +135,7 @@ type vmMigrateReport struct {
 	CanMigrate           bool               `json:"can_migrate"`
 	Migrated             bool               `json:"migrated,omitempty"`
 	RolledBack           bool               `json:"rolled_back,omitempty"`
+	PostCheckError       string             `json:"post_check_error,omitempty"`
 	Blockers             []vmMigrateBlocker `json:"blockers,omitempty"`
 	Actions              []string           `json:"actions,omitempty"`
 	FyRunRunning         bool               `json:"fyrun_running,omitempty"`
@@ -236,14 +237,17 @@ func runVMMigrate(ctx context.Context, loc i18n.Locale, opts vmMigrateFlags, bac
 		if err := backend.Rollback(ctx, vmDir); err != nil {
 			return err
 		}
+		backupPath := filepath.Join(vmDir, openCorePreFyRunBackupName)
+		backupSt, statErr := os.Stat(backupPath)
+		backupExists := statErr == nil && backupSt.Mode().IsRegular() && backupSt.Size() > 0
 		rep := vmMigrateReport{
 			VMName:     opts.Name,
 			VMDir:      vmDir,
 			Mode:       "rollback",
 			RolledBack: true,
 			OpenCore: vmMigrateOpenCore{
-				BackupPath:   filepath.Join(vmDir, "opencore.pre-fyrun.qcow2"),
-				BackupExists: true,
+				BackupPath:   backupPath,
+				BackupExists: backupExists,
 			},
 		}
 		return writeVMMigrateOutput(out, loc, opts.JSON, rep)
@@ -253,7 +257,7 @@ func runVMMigrate(ctx context.Context, loc i18n.Locale, opts vmMigrateFlags, bac
 		}
 		rep, err := backend.Preflight(ctx, vmDir)
 		if err != nil {
-			rep = vmMigrateReport{VMDir: vmDir}
+			rep = vmMigrateReport{VMDir: vmDir, PostCheckError: err.Error()}
 		}
 		rep.VMName = opts.Name
 		rep.Mode = "migrate"
@@ -275,10 +279,18 @@ func writeVMMigrateOutput(w io.Writer, loc i18n.Locale, asJSON bool, rep vmMigra
 func writeVMMigrateReport(w io.Writer, loc i18n.Locale, r vmMigrateReport) {
 	zh := loc == i18n.ZhCN
 	if r.Mode == "rollback" {
-		if zh {
-			fmt.Fprintf(w, "已回滚虚拟机 %s 的 OpenCore 镜像（备份保留于 %s）\n", r.VMName, r.OpenCore.BackupPath)
+		if r.OpenCore.BackupExists {
+			if zh {
+				fmt.Fprintf(w, "已回滚虚拟机 %s 的 OpenCore 镜像（备份保留于 %s）\n", r.VMName, r.OpenCore.BackupPath)
+			} else {
+				fmt.Fprintf(w, "Rolled back OpenCore image for VM %s (backup preserved at %s)\n", r.VMName, r.OpenCore.BackupPath)
+			}
 		} else {
-			fmt.Fprintf(w, "Rolled back OpenCore image for VM %s (backup preserved at %s)\n", r.VMName, r.OpenCore.BackupPath)
+			if zh {
+				fmt.Fprintf(w, "已回滚虚拟机 %s 的 OpenCore 镜像\n", r.VMName)
+			} else {
+				fmt.Fprintf(w, "Rolled back OpenCore image for VM %s\n", r.VMName)
+			}
 		}
 		return
 	}
@@ -290,6 +302,9 @@ func writeVMMigrateReport(w io.Writer, loc i18n.Locale, r vmMigrateReport) {
 	}
 	fmt.Fprintf(w, "%-24s: %s\n", "VM Directory", r.VMDir)
 	fmt.Fprintf(w, "%-24s: %s\n", "Status", formatVMMigrateStatus(r))
+	if r.PostCheckError != "" {
+		fmt.Fprintf(w, "%-24s: warning: %s\n", "Post-Migrate Check", r.PostCheckError)
+	}
 
 	if r.FyRunRunning {
 		fmt.Fprintf(w, "%-24s: running (stop before migrating)\n", "FyRun Process")

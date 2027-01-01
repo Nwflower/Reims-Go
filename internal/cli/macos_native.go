@@ -469,6 +469,8 @@ func typeMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, args 
 	return nil
 }
 
+const openCorePreFyRunBackupName = macosdriver.OpenCorePreFyRunBackupName
+
 type macOSFyRunMigrateBackend struct {
 	dataRoot string
 	migrator macosdriver.FyRunMigrator

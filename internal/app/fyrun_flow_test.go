@@ -262,3 +262,71 @@ func TestFyRunOnlyNetworkAndDeviceSettings(t *testing.T) {
 		t.Fatalf("GetVMUSB without installed FyRun runtime = %v, want FyRun runtime error", err)
 	}
 }
+
+func TestFyRunGuestToolsAttachDetachRecordsPendingChangeWhenRunning(t *testing.T) {
+	if !fyRunMacOSHost() {
+		t.Skip("Windows x64 macOS runtime")
+	}
+	cfg := config.Config{DataRoot: t.TempDir()}
+	d := macosdriver.NewReimsMacOSDriver(func() config.Config { return cfg }, macosdriver.Options{})
+	a := newDisplayTestApp(t, d)
+	a.cfg = &cfg
+	a.ctx = t.Context()
+	t.Cleanup(func() {
+		if a.guestTools != nil {
+			_ = a.guestTools.Close(context.Background())
+		}
+	})
+
+	store := registry.Store{Dir: registry.Dir(cfg.DataRoot)}
+	vmDir := filepath.Join(cfg.DataRoot, "vms", "mac-gt")
+	if err := os.MkdirAll(vmDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	vmConfig := registry.VMConfig{
+		"name":       "mac-gt",
+		"profile":    "q35-x86_64",
+		"cpus":       int64(4),
+		"memory_mib": int64(8192),
+		"disk":       "disk.qcow2",
+		"q35": map[string]any{
+			"disk_controller": "nvme",
+			"opencore":        "opencore.qcow2",
+			"firmware_code":   "OVMF_CODE.fd",
+			"firmware_vars":   "OVMF_VARS.fd",
+		},
+	}
+	if err := store.CreateVMConfig(t.Context(), vmDir, vmConfig); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RegisterVM(t.Context(), "mac-gt", vmDir); err != nil {
+		t.Fatal(err)
+	}
+	created, _ := host.ProcessCreateTime(uint32(os.Getpid()))
+	raw, err := json.Marshal(fyrun.RuntimeState{PID: os.Getpid(), CreatedAt: created, Endpoint: fyrun.ControlEndpoint(vmDir)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vmDir, "fyrun.state.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.AttachGuestTools("mac-gt"); err != nil {
+		t.Fatalf("AttachGuestTools(running FyRun): %v", err)
+	}
+	gotAttach := a.vm.pendingChanges[vmKey("mac-gt")]
+	if len(gotAttach) != 1 || gotAttach[0] != (PendingChange{Field: "guest_tools", From: "detached", To: "attached"}) {
+		t.Fatalf("pending changes after attach = %+v, want guest_tools detached->attached", gotAttach)
+	}
+
+	if err := a.DetachGuestTools("mac-gt"); err != nil {
+		t.Fatalf("DetachGuestTools(running FyRun): %v", err)
+	}
+	gotDetach := a.vm.pendingChanges[vmKey("mac-gt")]
+	if len(gotDetach) != 1 || gotDetach[0] != (PendingChange{Field: "guest_tools", From: "detached", To: "ejected"}) && gotDetach[0] != (PendingChange{Field: "guest_tools", From: "attached", To: "ejected"}) {
+		// appendPendingChanges merges consecutive changes on the same field (detached -> ejected) or records attached -> ejected.
+		if len(gotDetach) == 0 || gotDetach[len(gotDetach)-1].Field != "guest_tools" || gotDetach[len(gotDetach)-1].To != "ejected" {
+			t.Fatalf("pending changes after detach = %+v, want guest_tools -> ejected", gotDetach)
+		}
+	}
+}

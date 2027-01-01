@@ -82,9 +82,9 @@ export function isFyRunMacOSActive(
   activeRuntime?: InstalledRuntime | null,
   status?: FyRunStatus | null,
 ): boolean {
-  if (isFyRunRuntime(activeRuntime) || hasFyRunMacOSRuntime(runtimes, status)) return true
+  if (isFyRunRuntime(activeRuntime)) return true
   if (activeRuntime && isDefaultRuntime(activeRuntime)) return false
-  return false
+  return hasFyRunMacOSRuntime(runtimes, status)
 }
 
 export function isFyRunPrimaryRuntime(

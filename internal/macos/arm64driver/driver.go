@@ -182,17 +182,35 @@ func (d *Driver) lockVM(ctx context.Context, dir string) (func(), error) {
 	return filelock.AcquireTimeout(ctx, lockPath, 10*time.Second, 50*time.Millisecond)
 }
 
+// trashPrefix names a VM directory that Delete has already taken out of use.
+const trashPrefix = ".deleting-"
+
+// removeStaleTrash retries directories an earlier Delete renamed but could not
+// finish removing. It is best effort: a directory still in use stays for later.
+func removeStaleTrash(root string) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), trashPrefix) {
+			_ = os.RemoveAll(filepath.Join(root, entry.Name()))
+		}
+	}
+}
+
 // removeLockedVMDir atomically renames dir out of the VM root while the caller
 // holds the external lock, then removes the renamed directory. If Rename fails
 // (for example due to an open handle on Windows), dir remains intact, owned,
 // and retryable.
 func removeLockedVMDir(dir string) error {
 	clean := filepath.Clean(dir)
+	removeStaleTrash(filepath.Dir(clean))
 	var nonce [6]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
 	}
-	trashDir := filepath.Join(filepath.Dir(clean), fmt.Sprintf(".deleting-%s-%s", filepath.Base(clean), hex.EncodeToString(nonce[:])))
+	trashDir := filepath.Join(filepath.Dir(clean), fmt.Sprintf("%s%s-%s", trashPrefix, filepath.Base(clean), hex.EncodeToString(nonce[:])))
 	if err := os.Rename(clean, trashDir); err != nil {
 		return err
 	}

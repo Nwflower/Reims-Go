@@ -303,6 +303,31 @@ func TestEraserCrashScannerMatchesMarkersInEitherOrder(t *testing.T) {
 	}
 }
 
+func TestDeleteRetriesLeftoverTrash(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "vm")
+	stale := filepath.Join(root, trashPrefix+"old-0123456789ab")
+	other := filepath.Join(root, "keep")
+	for _, d := range []string{dir, stale, other} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "disk.img"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeLockedVMDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "keep" {
+		t.Fatalf("left behind: %v", entries)
+	}
+}
+
 func TestDeleteExternalLockAndAtomicRetry(t *testing.T) {
 	dataRoot := t.TempDir()
 	cfg := config.Config{DataRoot: dataRoot}

@@ -39,16 +39,17 @@ func (a *App) confirmVMWindowClose(name string) {
 	a.mu.Unlock()
 
 	ref := driver.NewVMRef("", name)
-	canSuspend := false
+	canSuspend, gpuBlocked := false, false
 	if vm, err := a.resolveVMInfo("", name); err == nil {
 		ref = vm.Ref()
 		canSuspend = slices.Contains(vm.Capabilities, driver.CapSuspend)
+		gpuBlocked = vm.DriverData["fyrun_q35"] == true && !canSuspend
 	}
 	label := strings.TrimSpace(a.getVMNote(ref.DriverID, ref.Name))
 	if label == "" {
 		label = ref.Name
 	}
-	choice, err := host.ConfirmVMClose(ctx, owner, label, loc, theme, canSuspend)
+	choice, err := host.ConfirmVMClose(ctx, owner, label, loc, theme, canSuspend, gpuBlocked)
 	if err != nil {
 		a.emitVMLogForDriver(ref.DriverID, ref.Name, err.Error())
 		return

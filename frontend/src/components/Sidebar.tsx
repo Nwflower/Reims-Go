@@ -25,7 +25,7 @@ import { hasVisibleDialog } from '../lib/dialogState'
 import { shortcut } from '../lib/shortcuts'
 import type { HostPlatform } from '../lib/hostCapabilities'
 import { nativeModeLabel } from '../i18n/nativeMode'
-import { arm64MacOSLabel, canStartNativeMode, guestFamilyOf, vmFeatures, type VMFeatures } from '../lib/endpoints'
+import { arm64MacOSLabel, canStartNativeMode, canSuspendOrResume, guestFamilyOf, vmFeatures, type VMFeatures } from '../lib/endpoints'
 import type { VMIconsMap } from '../lib/vmIconPrefs'
 import { vmRefKey } from '../lib/vmRef'
 import { VersionArt } from '../macos/VersionArt'
@@ -64,7 +64,6 @@ interface Props {
   host?: HostPlatform
   hostReady: boolean
   hostAdviceCount?: number
-  canSuspend: boolean
   onSelect: (id: string) => void
   displayNames?: Record<string, string>
   macosMajors?: Record<string, number | null>
@@ -91,7 +90,6 @@ export const Sidebar: React.FC<Props> = ({
   host,
   hostReady,
   hostAdviceCount = 0,
-  canSuspend,
   onSelect,
   displayNames = {},
   macosMajors = {},
@@ -236,7 +234,7 @@ export const Sidebar: React.FC<Props> = ({
               const label = displayNames[key] || vm.name
               const features = selected === key ? selectedFeatures : vmFeatures(vm, host)
               const family = guestFamilyOf(vm)
-              const vmCanSuspend = features.macos ? canSuspend : features.suspend
+              const vmCanSuspend = canSuspendOrResume(vm)
               const guestArt = hasGuestArt(family, vm.driver_id)
               const customIcon = vmIcons[key]
               const session = agentSessions.find((s) => s.vm_key === key || (!s.driver_id && s.vm_name === vm.name))

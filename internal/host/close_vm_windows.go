@@ -223,13 +223,16 @@ func vcPaletteFor(dark bool) vcPalette {
 
 // ConfirmVMClose shows a native Win32 confirmation card owned by the VM
 // display window, offering Shutdown, Suspend (when supported), and Cancel.
-func ConfirmVMClose(ctx context.Context, owner uintptr, name string, loc i18n.Locale, theme string, canSuspend bool) (VMCloseChoice, error) {
+func ConfirmVMClose(ctx context.Context, owner uintptr, name string, loc i18n.Locale, theme string, canSuspend, gpuBlocked bool) (VMCloseChoice, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	desc := "window.close.description"
 	if !canSuspend {
 		desc = "window.close.description_no_suspend"
+		if gpuBlocked {
+			desc = "suspendGPUUnavailable"
+		}
 	}
 	title := i18n.M(loc, "window.close.title", i18n.Vars{"name": name})
 	body := i18n.T(loc, desc)
@@ -318,7 +321,7 @@ func vcBuildDialogTemplate(title, body, left, right, cancel string, disableRight
 	addStr(title)
 	data = append(data, 9)
 	addStr(vcFontFace(loc))
-	addItem := func(class, id uint16, caption string, disabled bool) {
+	addItem := func(class, id uint16, caption string) {
 		if len(data)%2 != 0 {
 			data = append(data, 0)
 		}
@@ -327,9 +330,6 @@ func vcBuildDialogTemplate(title, body, left, right, cancel string, disableRight
 		if class == clsButton {
 			style |= 1      // WS_TABSTOP
 			ctlStyle = 0x0b // BS_OWNERDRAW
-			if disabled {
-				style |= 0x0800 // WS_DISABLED
-			}
 		} else {
 			ctlStyle = 0x0d // SS_OWNERDRAW
 		}
@@ -338,11 +338,13 @@ func vcBuildDialogTemplate(title, body, left, right, cancel string, disableRight
 		data = append(data, 0)
 		data[4]++
 	}
-	addItem(clsStatic, vcIDTitle, title, false)
-	addItem(clsStatic, vcIDBody, body, false)
-	addItem(clsButton, vcIDLeft, left, false)
-	addItem(clsButton, vcIDRight, right, disableRight)
-	addItem(clsButton, vcIDCancel, cancel, false)
+	addItem(clsStatic, vcIDTitle, title)
+	addItem(clsStatic, vcIDBody, body)
+	addItem(clsButton, vcIDLeft, left)
+	if !disableRight {
+		addItem(clsButton, vcIDRight, right)
+	}
+	addItem(clsButton, vcIDCancel, cancel)
 	return data
 }
 
@@ -401,6 +403,9 @@ func vcLayout(hwnd uintptr, st *vcDialogState) {
 	btnH := s(32)
 	gap := s(8)
 	btnW := (innerW - gap*2) / 3
+	if right, _, _ := vcGetDlgItem.Call(hwnd, vcIDRight); right == 0 {
+		btnW = (innerW - gap) / 2
+	}
 	if h, _, _ := vcGetDlgItem.Call(hwnd, vcIDCancel); h != 0 {
 		vcMoveWindow.Call(h, uintptr(pad), uintptr(y), uintptr(btnW), uintptr(btnH), 0)
 	}

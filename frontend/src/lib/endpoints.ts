@@ -122,16 +122,17 @@ export interface VMFeatures {
   window: boolean
 }
 
-/**
- * What the UI may offer for a VM. macOS VMs keep every action they always had;
- * every other VM is gated strictly by its driver capabilities.
- */
+/** A saved VM can remain resumable after new saves have been disabled. */
+export function canSuspendOrResume(vm?: Pick<VMListItem, 'capabilities' | 'state'>): boolean {
+  return hasCap(vm?.capabilities, 'suspend') || (vm?.state === 'suspended' && hasCap(vm.capabilities, 'resume'))
+}
+
 export function vmFeatures(vm?: { driver_id?: string; capabilities?: readonly string[] | null; driver_data?: Record<string, unknown> } | null, host?: HostPlatform): VMFeatures {
   const caps = vm?.capabilities
   if (isMacOSDriver(vm?.driver_id)) {
     return {
       runnerReady: true, macos: true, hosted: false, snapshot: true, clone: true, resize: true, affinity: true,
-      fullscreen: true, screenshot: true, sendText: true, suspend: true, window: true,
+      fullscreen: true, screenshot: true, sendText: true, suspend: hasCap(caps, 'suspend'), window: true,
     }
   }
   const hosted = isHosted(caps)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
@@ -361,21 +362,9 @@ func (d *Driver) ForceStop(ctx context.Context, name string, _ uint64) error {
 	return d.stopManaged(ctx, name, true, false, 5*time.Second)
 }
 
-func (d *Driver) Suspend(ctx context.Context, req driver.SuspendRequest) (driver.SuspendResult, error) {
-	dir, err := d.vmDir(req.Ref.Name)
-	if err != nil {
-		return driver.SuspendResult{}, err
-	}
-	unlock, err := d.lockVM(ctx, dir)
-	if err != nil {
-		return driver.SuspendResult{}, err
-	}
-	defer unlock()
-	info, err := d.manager().SuspendVM(ctx, dir)
-	if err != nil {
-		return driver.SuspendResult{}, err
-	}
-	return driver.SuspendResult{VMStateSize: info.VMStateSize, SavedAt: info.CreatedAt}, nil
+func (d *Driver) Suspend(context.Context, driver.SuspendRequest) (driver.SuspendResult, error) {
+	// The Monitor engine has disk snapshots but no persistent machine snapshots.
+	return driver.SuspendResult{}, i18n.NewCodedError(i18n.EffectiveLocale(d.getConfig().Locale), "E_FYRUN_SUSPEND_UNSUPPORTED", "runtime.fyrun_suspend_unsupported", nil, nil)
 }
 
 func (d *Driver) Resume(ctx context.Context, req driver.ResumeRequest) (driver.StartResult, error) {

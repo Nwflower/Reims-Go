@@ -1,4 +1,5 @@
 {
+  "suspendGPUUnavailable": "A known graphics driver issue can corrupt the display when suspending. Suspend is temporarily unavailable. Please shut down normally.",
   "sidebarVMs": "Virtual machines",
   "sidebarSystem": "System",
   "sidebarHost": "Host",

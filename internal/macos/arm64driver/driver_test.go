@@ -20,6 +20,16 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 )
 
+func TestMonitorHasNoPersistentSuspend(t *testing.T) {
+	d := New(func() config.Config { return config.Config{} }, driver.ConsoleFrameImages{})
+	if slices.Contains(d.Capabilities(), driver.CapSuspend) {
+		t.Error("Monitor cannot persist a snapshot")
+	}
+	if _, err := d.Suspend(t.Context(), driver.SuspendRequest{}); err == nil || !strings.Contains(err.Error(), "E_FYRUN_SUSPEND_UNSUPPORTED") {
+		t.Errorf("unexpected suspend error: %v", err)
+	}
+}
+
 func TestDriverCRUDAndInventory(t *testing.T) {
 	dataRoot := t.TempDir()
 	mediaDir := t.TempDir()

@@ -19,6 +19,7 @@ import (
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/uihost"
 	"github.com/Nwflower/reims-go/internal/version"
 )
@@ -533,7 +534,7 @@ func (a *App) stateWith(inspect hostInspector) AppState {
 		Runtimes:            runtimes,
 		ActiveRuntime:       active,
 		FyRun:               snapshot.FyRun,
-		CanSuspend:          rep.Capabilities.WindowsRuntime && active != nil && (active.Manifest.HasCapability("vm-suspend") || snapshot.FyRun.MacOSQ35),
+		CanSuspend:          rep.Capabilities.WindowsRuntime && vmsvc.CanSuspendMacOS(vms),
 		VMs:                 stateVMs(vms, migrating),
 		VMListError:         listError,
 		VMsLoading:          vmsLoading,

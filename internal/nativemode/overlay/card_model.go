@@ -87,17 +87,17 @@ func NewProgressCard(title, detail string, pct int) CardState {
 	}
 }
 
-// NewExitPromptCard builds the 3-button exit card (退出 / 挂起 / 取消) with
+// NewExitPromptCard builds the exit card with
 // honest capability gating for persistent suspend vs background park.
 func NewExitPromptCard(vmName string, suspendOpt SuspendOption) CardState {
-	suspendBtn := Button{Label: "挂起", Action: ActionSuspend, Enabled: false}
+	buttons := []Button{{Label: "退出", Action: ActionShutdown, Enabled: true, Primary: true}}
 	notice := suspendOpt.DisabledReason
 	switch {
 	case suspendOpt.PersistentSupported:
-		suspendBtn = Button{Label: "挂起", Action: ActionSuspend, Enabled: true}
+		buttons = append(buttons, Button{Label: "挂起", Action: ActionSuspend, Enabled: true})
 		notice = ""
 	case suspendOpt.ParkSupported:
-		suspendBtn = Button{Label: "暂停到后台 (Park)", Action: ActionPark, Enabled: true}
+		buttons = append(buttons, Button{Label: "暂停到后台 (Park)", Action: ActionPark, Enabled: true})
 		if notice == "" {
 			notice = "当前 GPU 驱动暂不支持掉电持久挂起，仅支持后台暂停"
 		}
@@ -111,12 +111,8 @@ func NewExitPromptCard(vmName string, suspendOpt SuspendOption) CardState {
 		Title:         "退出原生模式 · " + vmName,
 		Detail:        "请选择退出方式（按 Esc 取消并返回客体）",
 		SuspendNotice: notice,
-		Buttons: []Button{
-			{Label: "退出", Action: ActionShutdown, Enabled: true, Primary: true},
-			suspendBtn,
-			{Label: "取消", Action: ActionCancel, Enabled: true},
-		},
-		FocusIndex: 0,
+		Buttons:       append(buttons, Button{Label: "取消", Action: ActionCancel, Enabled: true}),
+		FocusIndex:    0,
 	}
 }
 

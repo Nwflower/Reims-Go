@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,20 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
+
+func TestSuspendProbeRefreshesInventory(t *testing.T) {
+	vm := driver.VMListItem{DriverID: driver.BuiltinReimsMacOSDriverID, State: "running"}
+	var before, after strings.Builder
+	AppendPollSignature(&before, "vm", "", vm)
+	if CanSuspendMacOS([]driver.VMListItem{vm}) {
+		t.Fatal("implicit support")
+	}
+	vm.Capabilities = []string{driver.CapSuspend}
+	AppendPollSignature(&after, "vm", "", vm)
+	if before.String() == after.String() || !CanSuspendMacOS([]driver.VMListItem{vm}) {
+		t.Fatal("probe result cannot reach UI")
+	}
+}
 
 type stubDriver struct {
 	id         string

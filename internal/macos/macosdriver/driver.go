@@ -56,11 +56,12 @@ type Options struct {
 }
 
 type ReimsMacOSDriver struct {
-	fyRun      bool
-	getConfig  func() config.Config
-	opts       Options
-	phaseMu    sync.Mutex
-	phaseCache map[string]cachedMacOSPhase
+	fyRun        bool
+	getConfig    func() config.Config
+	opts         Options
+	phaseMu      sync.Mutex
+	phaseCache   map[string]cachedMacOSPhase
+	suspendProbe suspendCache
 }
 
 var _ driver.Driver = (*ReimsMacOSDriver)(nil)
@@ -246,7 +247,7 @@ func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	caps := d.vmCapabilities(active, "", false)
+	caps := d.vmCapabilities(active, reims.VMDetail{}, nil)
 	out := make([]driver.VMInfo, 0, len(items))
 	var runningDirs map[string]struct{}
 	for _, it := range items {
@@ -351,9 +352,9 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 		return driver.VMInfo{}, err
 	}
 	enrichSuspendDetail(&det)
-	return d.detailInfo(det, active)
+	return d.detailInfo(det, active, nil)
 }
-func (d *ReimsMacOSDriver) detailInfo(det reims.VMDetail, active rt.Installed) (driver.VMInfo, error) {
+func (d *ReimsMacOSDriver) detailInfo(det reims.VMDetail, active rt.Installed, live *fyrun.RuntimeState) (driver.VMInfo, error) {
 	display := vmstart.ReadVMDisplay(det.Directory)
 	det.AutoResolution = vmstart.SupportsAutoResolution(det.Graphics) && display.AutoResolution
 	det.LockAspectRatio = vmstart.SupportsAspectLock(det.Graphics) && display.LockAspectRatio
@@ -380,13 +381,14 @@ func (d *ReimsMacOSDriver) detailInfo(det reims.VMDetail, active rt.Installed) (
 		Directory:    det.Directory,
 		Network:      det.Network,
 		SSHPort:      det.SSHPort,
-		Capabilities: d.vmCapabilities(active, det.Kind, reims.IsWindowsRawDevicePath(det.DiskPath())),
+		Capabilities: d.vmCapabilities(active, det, live),
 		DriverData:   data,
 		GuestOS:      macOSGuestOS(),
 		Phase:        macOSPhase(det),
 	}
 	if d.fyRun {
 		data["console_endpoint"] = fyrun.ControlEndpoint(det.Directory)
+		data["fyrun_q35"] = true
 	}
 	driver.SyncSSHEndpoint(&info)
 	return info, nil

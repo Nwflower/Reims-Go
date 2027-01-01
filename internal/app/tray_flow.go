@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/tray"
@@ -34,10 +35,6 @@ func (a *App) startTray() {
 			cached, invalid := a.vm.lastVMs, a.vm.lastVMsAt.IsZero()
 			transitions := maps.Clone(a.vm.transitions)
 			a.mu.Unlock()
-			canSuspend := false
-			if active, err := macOSRuntime(&cfgCopy); err == nil && active != nil {
-				canSuspend = active.Manifest.HasCapability("vm-suspend")
-			}
 			if cached == nil || invalid {
 				if vms, err := readInventory(a, context.Background()); err == nil {
 					cached = vms
@@ -64,6 +61,8 @@ func (a *App) startTray() {
 					}
 				}
 				item := tray.VMItem{DriverID: vm.DriverID, Name: vm.Name, Label: label, State: state, Headless: vm.Headless}
+				item.CanSuspend = driver.HasCapability(vm.Capabilities, driver.CapSuspend)
+				item.CanResume = item.CanSuspend || driver.HasCapability(vm.Capabilities, driver.CapResume)
 				if sess, ok := activeSessions[key]; ok {
 					item.HasRemoteControl = true
 					item.RemoteControlLabel = vmsvc.SessionView(sess).BannerText(effLoc)
@@ -71,9 +70,8 @@ func (a *App) startTray() {
 				items = append(items, item)
 			}
 			return tray.Snapshot{
-				Locale:     i18n.EffectiveLocale(loc),
-				CanSuspend: canSuspend,
-				VMs:        items,
+				Locale: i18n.EffectiveLocale(loc),
+				VMs:    items,
 			}
 		},
 	})

@@ -320,8 +320,8 @@ func TestE2EWindowsNativeModeHappyPathWithV15Corpus(t *testing.T) {
 			}
 		case overlay.ModeExitPrompt:
 			// P0-1 & P1-4: Both Persistent Suspend and Park MUST be honestly disabled!
-			if len(st.Buttons) < 2 || st.Buttons[1].Enabled {
-				t.Errorf("suspend/park button must be disabled until full protocol is wired: %+v", st.Buttons)
+			if len(st.Buttons) != 2 || st.Buttons[0].Action != overlay.ActionShutdown || st.Buttons[1].Action != overlay.ActionCancel {
+				t.Errorf("suspend/park button must be omitted until full protocol is wired: %+v", st.Buttons)
 			}
 			if sentShutdown.CompareAndSwap(false, true) {
 				go func() {

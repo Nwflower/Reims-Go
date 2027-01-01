@@ -380,7 +380,10 @@ func TestFrozenQueryMatchesDriverInventory(t *testing.T) {
 			continue
 		}
 		phase := map[string]string{"normal": driver.PhaseNormal, "recovery": driver.PhaseRecovery}[vm.Name]
-		if phase == "" || vm.Phase != phase || !slices.Contains(vm.Capabilities, driver.CapSuspend) {
+		// Only the legacy fixture advertises suspend. The FyRun stub has no
+		// live handshake and its Q35 declaration is not a suspend capability.
+		wantSuspend := runtime.GOOS != "windows" || runtime.GOARCH != "amd64"
+		if phase == "" || vm.Phase != phase || slices.Contains(vm.Capabilities, driver.CapSuspend) != wantSuspend {
 			t.Fatalf("missing driver details: %+v", vm)
 		}
 	}

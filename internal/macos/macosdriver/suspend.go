@@ -25,10 +25,23 @@ import (
 
 var _ driver.SuspendDriver = (*ReimsMacOSDriver)(nil)
 
-func (d *ReimsMacOSDriver) vmCapabilities(active rt.Installed, kind string, rawDisk bool) []string {
+func (d *ReimsMacOSDriver) vmCapabilities(active rt.Installed, det reims.VMDetail, live *fyrun.RuntimeState) []string {
 	caps := d.Capabilities()
-	low := strings.ToLower(kind)
-	if !rawDisk && (active.Manifest.HasCapability("vm-suspend") || d.fyRun && active.Manifest.HasCapability(rt.FyRunMacOSCapability)) && !strings.Contains(low, "arm64") && !strings.Contains(low, "aarch64") {
+	low := strings.ToLower(det.Kind)
+	if reims.IsWindowsRawDevicePath(det.DiskPath()) || strings.Contains(low, "arm64") || strings.Contains(low, "aarch64") {
+		return caps
+	}
+	supported := active.Manifest.HasCapability("vm-suspend")
+	if d.fyRun {
+		if det.State == "suspended" {
+			if det.SuspendInfo != nil && active.Manifest.HasCapability(rt.FyRunMacOSCapability) {
+				caps = append(caps, driver.CapResume)
+			}
+			return caps
+		}
+		supported = d.suspendProbe.supported(active, det.Directory, live)
+	}
+	if supported {
 		caps = append(caps, driver.CapSuspend)
 	}
 	return caps
@@ -63,6 +76,9 @@ func (d *ReimsMacOSDriver) Suspend(ctx context.Context, req driver.SuspendReques
 		}
 		if !st.FyRunRunning {
 			return driver.SuspendResult{}, fmt.Errorf("start %s under FyRun before suspending", cur.Name)
+		}
+		if reims.IsWindowsRawDevicePath(cur.DiskPath()) {
+			return driver.SuspendResult{}, errors.New("raw disk suspend is unavailable")
 		}
 		info, err := guard.FyRun.SuspendVM(ctx, cur.Directory)
 		if err != nil {

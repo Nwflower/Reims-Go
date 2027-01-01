@@ -38,6 +38,13 @@ func runDriverFixture(args []string) error {
 	if len(args) < 2 {
 		return errors.New("missing command")
 	}
+	if args[0] == "probe" && args[1] == "suspend" {
+		if len(args) != 4 || args[2] != "--gpu-dylib" || filepath.Base(args[3]) != "reims_vgpu_c.dll" {
+			return fmt.Errorf("unexpected probe %v", args)
+		}
+		fmt.Println(`{"supported":true}`)
+		return nil
+	}
 	if args[0] == "img" {
 		switch args[1] {
 		case "info":
@@ -102,6 +109,17 @@ func runDriverFixture(args []string) error {
 			return err
 		}
 		switch req.Method {
+		case "hello":
+			if _, e := os.Stat("blocked"); e == nil {
+				_, err = fmt.Fprintln(conn, `{"id":1,"result":{"persistent_suspend":{"supported":false,"reason":"device lost"}}}`)
+			} else {
+				_, err = fmt.Fprintln(conn, `{"id":1,"result":{"persistent_suspend":{"supported":true}}}`)
+			}
+			conn.Close()
+			if err != nil {
+				return err
+			}
+			continue
 		case "ping":
 			state, ok := (fyrun.Manager{}).InspectRunning(".")
 			if !ok || state.PID != os.Getpid() || state.CreatedAt <= 0 {
@@ -156,6 +174,25 @@ func installDriverFixture(t *testing.T, d *ReimsMacOSDriver) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func TestFyRunOfflineSuspendProbe(t *testing.T) {
+	d, _ := newFyDriver(t)
+	installDriverFixture(t, d)
+	active, err := d.fyRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.suspendProbe.supported(active, "", nil) {
+		t.Fatal("unconfirmed support")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !d.suspendProbe.supported(active, "", nil) {
+		if time.Now().After(deadline) {
+			t.Fatal("probe did not return supported")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestFyRunDiskCommands(t *testing.T) {
@@ -237,9 +274,23 @@ func TestFyRunDriverProcessSuspendResume(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	blocked := filepath.Join(dir, "blocked")
+	if err := os.WriteFile(blocked, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Suspend(ctx, driver.SuspendRequest{Ref: ref}); err == nil || strings.Contains(err.Error(), "device lost") || strings.Contains(err.Error(), "suspendGPUUnavailable") || !strings.Contains(err.Error(), "E_FYRUN_SUSPEND_UNSUPPORTED") {
+		t.Fatalf("missing localized suspend rejection: %v", err)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
 	result, err := d.Suspend(ctx, driver.SuspendRequest{Ref: ref})
 	if err != nil || result.VMStateSize != 4 {
 		t.Fatalf("suspend %+v %v", result, err)
+	}
+	info, err := d.Show(ctx, ref.Name)
+	if err != nil || info.State != "suspended" || !slices.Contains(info.Capabilities, driver.CapResume) || slices.Contains(info.Capabilities, driver.CapSuspend) {
+		t.Fatalf("saved state hidden or mismatched: %v %v", info.Capabilities, err)
 	}
 	if _, err = d.resumeWithHost(ctx, driver.ResumeRequest{Ref: ref}, inspect); err != nil {
 		t.Fatal(err)

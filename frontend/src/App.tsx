@@ -20,7 +20,7 @@ import { buildFallbackChain, I18nKey, localeDir, parseAppError, resolveActiveLoc
 import { AppContext } from './lib/appContext'
 import { hasVisibleDialog } from './lib/dialogState'
 import { editableDriverSettings } from './lib/driverSettings'
-import { guestFamilyOf, hasStambhaRuntime, isMacOSDriver, liveVMInfo, resolveVMLogMode, vmFeatures } from './lib/endpoints'
+import { canSuspendOrResume, guestFamilyOf, hasStambhaRuntime, isMacOSDriver, liveVMInfo, resolveVMLogMode, vmFeatures } from './lib/endpoints'
 import { resolveFullscreenHotkey } from './lib/fullscreenHotkey'
 import { needsRuntimeSetup } from './lib/guestDrivers'
 import { hostCapabilities, hostIsReady, needsPortableRuntime } from './lib/hostCapabilities'
@@ -265,11 +265,7 @@ export const App: React.FC = () => {
   const nativeTitlebar = caps.native_title_bar
   const nativeMenu = caps.native_menu
   const hostReady = hostIsReady(caps, !!state?.active_runtime || fyrunMacOSReady || stambhaAvailable)
-  const canSuspend = state?.can_suspend ?? false
-  const canSuspendVM = (vm: VMListItem | undefined) => {
-    const f = vmFeatures(vm)
-    return f.macos ? canSuspend : f.suspend
-  }
+  const canSuspendVM = canSuspendOrResume
   const fullscreenHotkey = caps.fullscreen_hotkey && state?.config.fullscreen_hotkey_enabled ? resolveFullscreenHotkey(state.config.fullscreen_hotkey) : undefined
   const showSetup = !!state && (state.needs_setup || (needsPortableRuntime(caps) && setupStage === 'runtime'))
   const showReadOnly = !!state && !showSetup && !!state.data_root_status?.read_only
@@ -579,7 +575,7 @@ export const App: React.FC = () => {
             {sidebarOpen && <div className="sidebar-backdrop" aria-hidden="true" onClick={toggleSidebar} />}
             <Sidebar
               locale={locale} vms={vms} transitions={state?.transitions ?? {}} busyActions={vmBusy.busy}
-              host={state?.host} selectedFeatures={selectedFeatures} selected={sidebarSelected} hostReady={hostReady} hostAdviceCount={hostAdviceCount} canSuspend={canSuspend}
+              host={state?.host} selectedFeatures={selectedFeatures} selected={sidebarSelected} hostReady={hostReady} hostAdviceCount={hostAdviceCount}
               onSelect={(id) => {
                 if (id.startsWith('__plugin_view__:')) {
                   const item = pv.sidebarPluginViews.find((entry) => entry.id === id)

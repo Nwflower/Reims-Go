@@ -96,6 +96,15 @@ func (m Manager) SuspendVM(ctx context.Context, dir string) (*SuspendInfo, error
 	if !ok || st.CreatedAt <= 0 || st.Endpoint != ControlEndpoint(dir) {
 		return nil, errors.New("no verified FyRun VM to suspend")
 	}
+	// Recheck on the live process before pausing. CLI and automation may never
+	// have requested inventory, or may have seen a previous process.
+	if !RunningSuspendSupported(ctx, st.Endpoint) {
+		loc := i18n.Locale("")
+		if m.Config != nil {
+			loc = m.Config.Locale
+		}
+		return nil, i18n.NewCodedError(i18n.EffectiveLocale(loc), "E_FYRUN_SUSPEND_UNSUPPORTED", "suspendGPUUnavailable", nil, nil)
+	}
 	return m.savePaused(ctx, dir, st, callRPC, func() error {
 		stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()

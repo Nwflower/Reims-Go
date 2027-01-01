@@ -306,7 +306,7 @@ func fyConfigDetail(name, dir string, c registry.VMConfig) (reims.VMDetail, erro
 	return det, nil
 }
 
-func (d *ReimsMacOSDriver) fyDetail(name, dir string) (reims.VMDetail, *int, error) {
+func (d *ReimsMacOSDriver) fyDetail(name, dir string) (reims.VMDetail, *fyrun.RuntimeState, error) {
 	doc, err := registry.ReadVMConfig(dir)
 	if err != nil {
 		return reims.VMDetail{}, nil, err
@@ -323,10 +323,10 @@ func (d *ReimsMacOSDriver) fyDetail(name, dir string) (reims.VMDetail, *int, err
 	switch {
 	case st.FyRunRunning:
 		det.State, det.Headless = "running", st.FyRunState.Headless
-		return det, &st.FyRunState.PID, nil
+		return det, &st.FyRunState, nil
 	case st.LegacyQEMURunning:
 		det.State = "running"
-		return det, &st.LegacyQEMUPID, nil
+		return det, &fyrun.RuntimeState{PID: st.LegacyQEMUPID}, nil
 	case st.Suspended():
 		det.State = "suspended"
 	default:
@@ -342,12 +342,14 @@ func (d *ReimsMacOSDriver) fyDetail(name, dir string) (reims.VMDetail, *int, err
 }
 
 func (d *ReimsMacOSDriver) fyInfo(name, dir string, active rt.Installed) (driver.VMInfo, error) {
-	det, pid, err := d.fyDetail(name, dir)
+	det, live, err := d.fyDetail(name, dir)
 	if err != nil {
 		return driver.VMInfo{}, err
 	}
-	info, err := d.detailInfo(det, active)
-	info.PID = pid
+	info, err := d.detailInfo(det, active, live)
+	if live != nil {
+		info.PID = &live.PID
+	}
 	return info, err
 }
 

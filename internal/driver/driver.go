@@ -43,6 +43,7 @@ const (
 	CapCloudInit     = "cloud_init"
 	CapUEFIISO       = "uefi_iso"
 	CapSuspend       = "suspend"
+	CapResume        = "resume" // Existing saved state can be consumed independently of new saves.
 
 	// CapHosted marks VMs the driver runs itself: the host does not spawn,
 	// watch, pin or window-manage a process for them.

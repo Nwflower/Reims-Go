@@ -1,0 +1,9 @@
+{
+  "group": "fixes",
+  "order": 62,
+  "authors": [
+    "Nwflower"
+  ],
+  "zh": "Windows 上的 FyRun 虚拟机暂不支持挂起。当前显卡驱动存在已知问题，挂起可能导致画面损坏，请正常关机。已有的挂起状态仍可恢复或放弃。",
+  "en": "Suspend is temporarily unavailable for FyRun VMs on Windows. A known graphics driver issue may cause display corruption. Please shut down normally. You can still resume or discard existing saved states."
+}

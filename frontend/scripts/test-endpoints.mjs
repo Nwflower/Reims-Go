@@ -92,10 +92,10 @@ test('every kind lists its actions with the default first', () => {
   assert.deepEqual(lib.secondaryEndpointActions('rdp'), [])
 })
 
-test('macOS VMs keep every action; other VMs follow their capabilities', () => {
+test('macOS and other VMs require explicit suspend support', () => {
   const mac = lib.vmFeatures({ driver_id: 'builtin.driver.reims-macos', capabilities: [] })
   assert.deepEqual(
-    Object.entries(mac).filter(([k, v]) => k !== 'hosted' && v === false), [],
+    Object.entries(mac).filter(([k, v]) => k !== 'hosted' && v === false), [['suspend', false]],
   )
 
   const plain = lib.vmFeatures({ driver_id: 'acme.linux', capabilities: ['snapshot', 'qmp'] })
@@ -106,6 +106,9 @@ test('macOS VMs keep every action; other VMs follow their capabilities', () => {
   assert.equal(plain.screenshot, true)
   assert.equal(plain.sendText, true)
   assert.equal(plain.suspend, false)
+  assert.equal(lib.canSuspendOrResume({state: 'suspended', capabilities: ['resume']}), true)
+  assert.equal(lib.canSuspendOrResume({state: 'running', capabilities: ['resume']}), false)
+  assert.equal(lib.vmFeatures({driver_id: 'builtin.driver.reims-macos', capabilities: ['suspend']}).suspend, true)
   assert.equal(plain.fullscreen, true)
   assert.equal(plain.window, true)
 

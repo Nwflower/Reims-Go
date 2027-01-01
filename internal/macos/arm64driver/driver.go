@@ -60,7 +60,6 @@ func (*Driver) Capabilities() []string {
 		"serial_log",
 		rt.FyRunKind,
 		driver.CapConsole,
-		driver.CapSuspend,
 		driver.CapSnapshot,
 		driver.CapAffinity,
 		driver.CapGracefulShutdown,
@@ -328,6 +327,7 @@ func (d *Driver) buildInfo(name, dir string) driver.VMInfo {
 		info.Headless = st.Headless
 	} else if susp, err := mgr.InspectSuspendState(dir); err == nil && susp != nil {
 		info.State = "suspended"
+		info.Capabilities = append(info.Capabilities, driver.CapResume)
 		info.DriverData["suspend_info"] = susp
 	}
 	driver.SyncSSHEndpoint(&info)

@@ -1383,6 +1383,7 @@ export type I18nKey =
   | "summaryEdit"
   | "summaryOn"
   | "suspend"
+  | "suspendGPUUnavailable"
   | "suspendedGuestToolsHint"
   | "suspendedNoticeDesc"
   | "suspendedNoticeDescWithTime"

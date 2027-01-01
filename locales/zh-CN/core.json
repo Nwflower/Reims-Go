@@ -1,4 +1,5 @@
 {
+  "suspendGPUUnavailable": "当前显卡驱动存在已知问题，挂起可能导致画面损坏，暂不支持挂起。请正常关机。",
   "sidebarVMs": "虚拟机",
   "sidebarSystem": "系统",
   "sidebarHost": "本机",

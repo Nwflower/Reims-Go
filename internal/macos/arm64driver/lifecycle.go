@@ -48,6 +48,9 @@ func (d *Driver) startManaged(ctx context.Context, name string, headless bool, e
 	if err != nil {
 		return driver.StartResult{}, err
 	}
+	if err := d.finishEACSBeforeStart(ctx, dir, &p); err != nil {
+		return driver.StartResult{}, err
+	}
 	resumePath, err := mgr.ResumeStatePath(dir)
 	if err != nil {
 		return driver.StartResult{}, err

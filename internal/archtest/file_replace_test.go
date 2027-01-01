@@ -20,6 +20,7 @@ var renameOwners = map[string]bool{
 	"internal/macos/installer/hfs_image.go":           true, // disk image
 	"internal/macos/installer/oc_cache.go":            true, // download
 	"internal/macos/installer/recovery.go":            true, // download
+	"internal/macos/installer/restore_image_other.go": true, // large IPSW download
 	"internal/macos/opencore/image.go":                true, // disk image with rollback
 	"internal/macos/reims/disk_import.go":             true, // disk image with rollback
 	"internal/macos/reims/suspend_fileops_other.go":   true, // state and metadata commit together

@@ -66,8 +66,21 @@ func (*Driver) CreateSchema() *plugin.SettingsSchema {
 	minCPUs, maxCPUs := float64(1), float64(64)
 	return &plugin.SettingsSchema{
 		Scope: "vm",
-		Order: []string{"disk", "firmware", "aux", "ecid", "cpus", "memory", "resolution", "network", "ssh_port", "audio", "borderless", "config_blob"},
+		Order: []string{"restore_ipsw", "macos_version", "disk_size", "disk", "firmware", "aux", "ecid", "cpus", "memory", "resolution", "network", "ssh_port", "audio", "borderless", "config_blob"},
 		Properties: map[string]plugin.SettingProperty{
+			"restore_ipsw": {
+				Type: "string", FilePattern: "*.ipsw",
+				Title: plugin.LocalizedText{ZhCN: "IPSW 安装镜像（可选，用于全新恢复）", EnUS: "IPSW restore image (optional, for fresh restore)"},
+			},
+			"macos_version": {
+				Type:  "string",
+				Title: plugin.LocalizedText{ZhCN: "自动下载 macOS 版本（如 latest / 27.2.1）", EnUS: "Auto-download macOS version (e.g. latest / 27.2.1)"},
+			},
+			"disk_size": {
+				Type:    "string",
+				Title:   plugin.LocalizedText{ZhCN: "新建系统盘容量（IPSW 恢复模式）", EnUS: "New disk size (IPSW restore mode)"},
+				Default: "64G",
+			},
 			"disk": {
 				Type: "string", FilePattern: "*.qcow2;*.img;*.raw",
 				Title: plugin.LocalizedText{ZhCN: "系统磁盘镜像 (QCOW2 / RAW)", EnUS: "System disk image (QCOW2 / RAW)"},
@@ -230,6 +243,12 @@ func (d *Driver) buildInfo(name, dir string) driver.VMInfo {
 	if p.ConfigBlob != "" {
 		info.DriverData["config_blob"] = p.ConfigBlob
 	}
+	if HasEACSFirstBoot(dir) || (p.InstallState != nil && p.InstallState.Stage != "" && p.InstallState.Stage != driver.InstallStageReady) {
+		info.Phase = driver.PhaseInstaller
+		if p.InstallState != nil {
+			info.DriverData["install_state"] = p.InstallState
+		}
+	}
 
 	mgr := d.manager()
 	if st, running := mgr.InspectRunning(dir); running {
@@ -250,6 +269,20 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 	if !validVMName.MatchString(req.Name) {
 		issues = append(issues, driver.ValidationIssue{Field: "name", Message: "VM name must be 1–63 ASCII letters, digits, dots, hyphens, or underscores"})
 	}
+	if dir, err := d.vmDir(req.Name); err == nil {
+		if _, statErr := os.Stat(dir); statErr == nil {
+			issues = append(issues, driver.ValidationIssue{Field: "name", Message: fmt.Sprintf("VM %q already exists", req.Name)})
+		}
+	}
+	if isIPSWCreateRequest(req.Options) {
+		p, fieldIssues := profileFromCreateOptions(req.Name, req.Options)
+		issues = append(issues, fieldIssues...)
+		if err := validateMAC(p.MACAddress); err != nil {
+			issues = append(issues, driver.ValidationIssue{Field: "mac_address", Message: err.Error()})
+		}
+		issues = append(issues, validateIPSWCreate(d.cfg(), req.Options)...)
+		return issues
+	}
 	p, fieldIssues := profileFromCreate(req.Name, req.Options)
 	issues = append(issues, fieldIssues...)
 	if len(issues) > 0 {
@@ -261,15 +294,10 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 	if err := validateMAC(p.MACAddress); err != nil {
 		issues = append(issues, driver.ValidationIssue{Field: "mac_address", Message: err.Error()})
 	}
-	if dir, err := d.vmDir(req.Name); err == nil {
-		if _, statErr := os.Stat(dir); statErr == nil {
-			issues = append(issues, driver.ValidationIssue{Field: "name", Message: fmt.Sprintf("VM %q already exists", req.Name)})
-		}
-	}
 	return issues
 }
 
-func profileFromCreate(name string, opts map[string]any) (Profile, []driver.ValidationIssue) {
+func profileFromCreateOptions(name string, opts map[string]any) (Profile, []driver.ValidationIssue) {
 	var issues []driver.ValidationIssue
 	p := Profile{
 		Name:       name,
@@ -292,31 +320,6 @@ func profileFromCreate(name string, opts map[string]any) (Profile, []driver.Vali
 		issues = append(issues, driver.ValidationIssue{Field: "memory", Message: err.Error()})
 	} else if mib > 0 {
 		p.MemoryMiB = mib
-	}
-	if s, _ := opts["disk"].(string); strings.TrimSpace(s) != "" {
-		p.Disk = strings.TrimSpace(s)
-	} else {
-		issues = append(issues, driver.ValidationIssue{Field: "disk", Message: "system disk image is required"})
-	}
-	if s, _ := opts["firmware"].(string); strings.TrimSpace(s) != "" {
-		p.Firmware = strings.TrimSpace(s)
-	} else {
-		issues = append(issues, driver.ValidationIssue{Field: "firmware", Message: "AVPBooter firmware path is required"})
-	}
-	if s, _ := opts["aux"].(string); strings.TrimSpace(s) != "" {
-		p.Aux = strings.TrimSpace(s)
-	} else {
-		issues = append(issues, driver.ValidationIssue{Field: "aux", Message: "vmapple AUX NVRAM image path is required"})
-	}
-	if s, _ := opts["ecid"].(string); strings.TrimSpace(s) != "" {
-		norm, err := fyrun.ValidateArm64ECID(s)
-		if err != nil {
-			issues = append(issues, driver.ValidationIssue{Field: "ecid", Message: err.Error()})
-		} else {
-			p.ECID = norm
-		}
-	} else {
-		p.ECID = "0xbef438ead01a47b6"
 	}
 	if s, _ := opts["resolution"].(string); strings.TrimSpace(s) != "" {
 		p.Resolution = strings.TrimSpace(s)
@@ -355,9 +358,45 @@ func profileFromCreate(name string, opts map[string]any) (Profile, []driver.Vali
 	return p, issues
 }
 
-func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.Writer) error {
+func profileFromCreate(name string, opts map[string]any) (Profile, []driver.ValidationIssue) {
+	p, issues := profileFromCreateOptions(name, opts)
+	if opts == nil {
+		opts = map[string]any{}
+	}
+	if s, _ := opts["disk"].(string); strings.TrimSpace(s) != "" {
+		p.Disk = strings.TrimSpace(s)
+	} else {
+		issues = append(issues, driver.ValidationIssue{Field: "disk", Message: "system disk image is required"})
+	}
+	if s, _ := opts["firmware"].(string); strings.TrimSpace(s) != "" {
+		p.Firmware = strings.TrimSpace(s)
+	} else {
+		issues = append(issues, driver.ValidationIssue{Field: "firmware", Message: "AVPBooter firmware path is required"})
+	}
+	if s, _ := opts["aux"].(string); strings.TrimSpace(s) != "" {
+		p.Aux = strings.TrimSpace(s)
+	} else {
+		issues = append(issues, driver.ValidationIssue{Field: "aux", Message: "vmapple AUX NVRAM image path is required"})
+	}
+	if s, _ := opts["ecid"].(string); strings.TrimSpace(s) != "" {
+		norm, err := fyrun.ValidateArm64ECID(s)
+		if err != nil {
+			issues = append(issues, driver.ValidationIssue{Field: "ecid", Message: err.Error()})
+		} else {
+			p.ECID = norm
+		}
+	} else {
+		p.ECID = "0xbef438ead01a47b6"
+	}
+	return p, issues
+}
+
+func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, stderr io.Writer) error {
 	if issues := d.ValidateCreate(ctx, req); len(issues) > 0 {
 		return errors.New(issues[0].Message)
+	}
+	if isIPSWCreateRequest(req.Options) {
+		return d.createFromIPSW(ctx, req, stdout, stderr)
 	}
 	p, _ := profileFromCreate(req.Name, req.Options)
 	if s, _ := req.Options["ecid"].(string); strings.TrimSpace(s) == "" {

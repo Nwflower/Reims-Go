@@ -1,0 +1,232 @@
+package arm64driver
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
+)
+
+func TestArm64RestoreHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_ARM64_RESTORE_HELPER") != "1" {
+		return
+	}
+	args := os.Args
+	idx := -1
+	for i, a := range args {
+		if a == "--" {
+			idx = i + 1
+			break
+		}
+	}
+	if idx < 0 || idx >= len(args) {
+		os.Exit(2)
+	}
+	sub := args[idx:]
+	flagVal := func(name string) string {
+		for i := 0; i+1 < len(sub); i++ {
+			if sub[i] == name {
+				return sub[i+1]
+			}
+		}
+		return ""
+	}
+	switch sub[0] {
+	case "restore":
+		dir := flagVal("--dir")
+		_ = os.WriteFile(filepath.Join(dir, "disk.img"), []byte("RAW-APFS"), 0o600)
+		_ = os.WriteFile(windowsVerbatimIfReserved(filepath.Join(dir, "aux.img.trimmed")), []byte("AUX-IMG"), 0o600)
+		_ = os.WriteFile(filepath.Join(dir, "isc.pre-eacs"), []byte("ISC"), 0o600)
+		_ = os.WriteFile(windowsVerbatimIfReserved(filepath.Join(dir, "aux.pre-eacs")), []byte("AUX"), 0o600)
+		restorePlist := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Kernel</key><dict><key>Patch</key><array>
+<dict><key>Identifier</key><string>test.anchor</string></dict>
+</array></dict></dict></plist>`)
+		_ = os.WriteFile(filepath.Join(dir, "config.cpio"), PackNewcCPIO([]CPIOEntry{{
+			Name: "config.plist", Data: restorePlist, Mode: 0o100644,
+		}}), 0o600)
+		fmt.Println(`{"event":"step","message":"Signing tickets via Apple TSS"}`)
+		fmt.Println(`{"event":"progress","what":"SystemOS","done":100,"total":100}`)
+		fmt.Println(`{"event":"done","ecid":"0x1122334455667788","version":"27.2.1","build":"26B131"}`)
+		os.Exit(0)
+	case "finish-eacs":
+		dir := flagVal("--dir")
+		countPath := filepath.Join(dir, ".fake-eacs-calls")
+		raw, _ := os.ReadFile(countPath)
+		n := len(raw) + 1
+		_ = os.WriteFile(countPath, append(raw, 'x'), 0o600)
+		switch n {
+		case 1:
+			fmt.Println(`{"status":"first_boot_left"}`)
+		case 2:
+			fmt.Println(`{"status":"boot_again","message":"retrying after eraser crash"}`)
+		default:
+			_ = os.Remove(filepath.Join(dir, "isc.pre-eacs"))
+			_ = os.Remove(windowsVerbatimIfReserved(filepath.Join(dir, "aux.pre-eacs")))
+			fmt.Println(`{"status":"ready"}`)
+		}
+		os.Exit(0)
+	default:
+		os.Exit(3)
+	}
+}
+
+func writeFakeRestoreWrapper(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(t.TempDir(), "reims-restore.cmd")
+	content := fmt.Sprintf("@echo off\r\nset GO_WANT_ARM64_RESTORE_HELPER=1\r\n\"%s\" -test.run=TestArm64RestoreHelperProcess -- %%*\r\n", exe)
+	if err := os.WriteFile(wrapper, []byte(content), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return wrapper
+}
+
+func writeFakeIPSW(t *testing.T) string {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("BuildManifest.plist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>ProductVersion</key><string>27.2.1</string>
+  <key>ProductBuildVersion</key><string>26B131</string>
+  <key>SupportedProductTypes</key><array><string>VirtualMac2,1</string></array>
+</dict></plist>`))
+	_ = zw.Close()
+	p := filepath.Join(t.TempDir(), "UniversalMac_27.2.1_26B131_Restore.ipsw")
+	if err := os.WriteFile(p, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestIPSWRestoreCreateAndEACSSupervision(t *testing.T) {
+	dataRoot := t.TempDir()
+	fwPath := filepath.Join(t.TempDir(), "ambrosia-0.1.5.bin")
+	if err := os.WriteFile(fwPath, []byte("AMBROSIA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assetsDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(assetsDir, "ReimsGraphics.elf"), []byte("ELF"), 0o600)
+	for _, kext := range []string{"Graft-arm64e.kext", "ReimsGraphics.kext", "RgfxGate.kext"} {
+		binDir := filepath.Join(assetsDir, kext, "Contents", "MacOS")
+		_ = os.MkdirAll(binDir, 0o755)
+		_ = os.WriteFile(filepath.Join(binDir, "bin"), []byte("macho"), 0o755)
+	}
+
+	t.Setenv("REIMS_ARM64_RESTORE_EXE", writeFakeRestoreWrapper(t))
+	t.Setenv("REIMS_ARM64_FIRMWARE", fwPath)
+	t.Setenv("REIMS_ARM64_ASSETS_DIR", assetsDir)
+
+	drv := New(func() config.Config { return config.Config{DataRoot: dataRoot} }, driver.ConsoleFrameImages{})
+	var logBuf, errBuf bytes.Buffer
+	req := driver.CreateRequest{
+		DriverID: drv.ID(),
+		Name:     "fresh-arm64",
+		Options: map[string]any{
+			"restore_ipsw": writeFakeIPSW(t),
+			"disk_size":    "64G",
+			"cpus":         4,
+			"memory":       "4G",
+		},
+	}
+	if err := drv.Create(t.Context(), req, &logBuf, &errBuf); err != nil {
+		t.Fatalf("Create from IPSW: %v\nlogs:\n%s\nerr:\n%s", err, logBuf.String(), errBuf.String())
+	}
+	if !strings.Contains(logBuf.String(), "Apple TSS") {
+		t.Fatalf("missing streamed restore progress in logs: stdout=%q stderr=%q", logBuf.String(), errBuf.String())
+	}
+
+	info, err := drv.Show(t.Context(), "fresh-arm64")
+	if err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+	if info.Phase != driver.PhaseInstaller {
+		t.Fatalf("Phase = %q, want %q", info.Phase, driver.PhaseInstaller)
+	}
+	if need, err := drv.NeedsContinuation("fresh-arm64"); err != nil || !need {
+		t.Fatalf("NeedsContinuation = (%v, %v), want true", need, err)
+	}
+
+	// Simulate EACS attempt 1 (clean reset), attempt 2 (eraser crash), then final desktop boot.
+	var starts atomic.Int32
+	var live atomic.Bool
+	var updates []driver.InstallUpdate
+	err = drv.SuperviseInstall(t.Context(), "fresh-arm64", driver.SuperviseOptions{
+		PollInterval:     10 * time.Millisecond,
+		FirstBootTimeout: 5 * time.Second,
+		OnUpdate: func(u driver.InstallUpdate) {
+			updates = append(updates, u)
+		},
+		StartNext: func(_ context.Context) error {
+			n := starts.Add(1)
+			serialPath := filepath.Join(info.Directory, "logs", "fyrun-serial.log")
+			_ = os.MkdirAll(filepath.Dir(serialPath), 0o700)
+			switch n {
+			case 1:
+				// Attempt 1 exits promptly (guest EACS reset).
+				live.Store(false)
+			case 2:
+				// Attempt 2 triggers eraser crash; KillProcess must stop it.
+				_ = os.WriteFile(serialPath, []byte("AppleKeyStore: eraser crashed\n"), 0o600)
+				live.Store(true)
+			default:
+				// Final desktop boot presents a ReimsGraphics frame.
+				_ = os.WriteFile(serialPath, []byte("ReimsGraphics: present 1 shown, status 0\n"), 0o600)
+				live.Store(true)
+			}
+			return nil
+		},
+		LivePID: func(_ string) (int, error) {
+			if live.Load() {
+				return 12345, nil
+			}
+			return 0, nil
+		},
+		KillProcess: func(_ string) error {
+			live.Store(false)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("SuperviseInstall: %v", err)
+	}
+	if starts.Load() != 3 {
+		t.Fatalf("starts = %d, want 3 (2 EACS + 1 desktop)", starts.Load())
+	}
+	if len(updates) == 0 || !updates[len(updates)-1].Done {
+		raw, _ := json.Marshal(updates)
+		t.Fatalf("expected terminal Done update, got %s", raw)
+	}
+
+	after, err := readProfile(info.Directory)
+	if err != nil {
+		t.Fatalf("readProfile after supervise: %v", err)
+	}
+	if after.InstallState != nil {
+		t.Fatalf("InstallState not cleared: %+v", after.InstallState)
+	}
+	if after.ConfigBlob != "Config-full.cpio@0x120000000" {
+		t.Fatalf("ConfigBlob = %q, want Config-full.cpio@0x120000000", after.ConfigBlob)
+	}
+	if need, _ := drv.NeedsContinuation("fresh-arm64"); need {
+		t.Fatal("NeedsContinuation still true after completion")
+	}
+}

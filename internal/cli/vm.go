@@ -447,8 +447,8 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 			},
 		}
 		if drv.ID() == driver.BuiltinFyRunArm64DriverID {
-			delete(req.Options, "disk_size")
 			if strings.TrimSpace(*disk) != "" {
+				delete(req.Options, "disk_size")
 				req.Options["disk"] = *disk
 			}
 		}

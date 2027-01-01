@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -29,28 +30,45 @@ const (
 	defaultCPUs       = 4
 	defaultMemoryMiB  = 4096
 	defaultPoolMiB    = 512
+	defaultDiskGiB    = 64
+	minDiskGiB        = 32
+	maxDiskGiB        = 2840
 	defaultResolution = "1280x720"
 )
 
 var validVMName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`)
 
+// InstallState tracks a pending or in-progress ARM64 IPSW restore / EACS first boot.
+type InstallState struct {
+	Stage       string `json:"stage,omitempty"`
+	Version     string `json:"version,omitempty"`
+	Build       string `json:"build,omitempty"`
+	NeedsEACS   bool   `json:"needs_eacs,omitempty"`
+	BaseConfig  string `json:"base_config,omitempty"`
+	FullConfig  string `json:"full_config,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	UserStopped bool   `json:"user_stopped,omitempty"`
+}
+
 // Profile persists a FyRun ARM64 vmapple macOS VM configuration inside its VM directory.
 type Profile struct {
-	Name       string `json:"name"`
-	CPUs       int    `json:"cpus"`
-	MemoryMiB  int    `json:"memory_mib"`
-	Disk       string `json:"disk"`
-	Firmware   string `json:"firmware"`
-	Aux        string `json:"aux"`
-	ECID       string `json:"ecid"`
-	ConfigBlob string `json:"config_blob,omitempty"`
-	Resolution string `json:"resolution,omitempty"`
-	Network    bool   `json:"network"`
-	MACAddress string `json:"mac_address,omitempty"`
-	SSHPort    int    `json:"ssh_port,omitempty"`
-	Audio      bool   `json:"audio"`
-	Borderless bool   `json:"borderless,omitempty"`
-	PoolMiB    int    `json:"pool_mib,omitempty"`
+	Name         string        `json:"name"`
+	CPUs         int           `json:"cpus"`
+	MemoryMiB    int           `json:"memory_mib"`
+	Disk         string        `json:"disk"`
+	Firmware     string        `json:"firmware"`
+	Aux          string        `json:"aux"`
+	ECID         string        `json:"ecid"`
+	ConfigBlob   string        `json:"config_blob,omitempty"`
+	Resolution   string        `json:"resolution,omitempty"`
+	Network      bool          `json:"network"`
+	MACAddress   string        `json:"mac_address,omitempty"`
+	SSHPort      int           `json:"ssh_port,omitempty"`
+	Audio        bool          `json:"audio"`
+	Borderless   bool          `json:"borderless,omitempty"`
+	PoolMiB      int           `json:"pool_mib,omitempty"`
+	InstallState *InstallState `json:"install_state,omitempty"`
 }
 
 func vmRootDir(dataRoot string) string {
@@ -59,10 +77,41 @@ func vmRootDir(dataRoot string) string {
 
 func resolveLocalOrAbs(vmDir, p string) string {
 	p = strings.TrimSpace(p)
-	if p == "" || filepath.IsAbs(p) {
+	if p == "" {
 		return p
 	}
-	return filepath.Join(vmDir, p)
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(vmDir, p)
+	}
+	return windowsVerbatimIfReserved(p)
+}
+
+// windowsVerbatimIfReserved prepends `\\?\` on Windows when a path targets a
+// legacy DOS reserved stem such as `aux.img`, `aux.img.trimmed`, or
+// `aux.pre-eacs` (written by reims-restore).
+func windowsVerbatimIfReserved(p string) string {
+	if runtime.GOOS != "windows" || p == "" || strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\\`) {
+		return p
+	}
+	base := strings.ToLower(filepath.Base(p))
+	if base != "aux" && !strings.HasPrefix(base, "aux.") {
+		return p
+	}
+	dirAbs, err := filepath.Abs(filepath.Dir(p))
+	if err != nil {
+		return p
+	}
+	return `\\?\` + dirAbs + `\` + filepath.Base(p)
+}
+
+func windowsVerbatimDir(dir string) string {
+	if runtime.GOOS != "windows" || dir == "" || strings.HasPrefix(dir, `\\?\`) || strings.HasPrefix(dir, `\\`) {
+		return dir
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		return `\\?\` + abs
+	}
+	return dir
 }
 
 func readProfile(vmDir string) (Profile, error) {
@@ -228,6 +277,49 @@ func validateMAC(mac string) error {
 		return fmt.Errorf("invalid unicast MAC address %q", mac)
 	}
 	return nil
+}
+
+func parseDiskGiB(val any) (int, error) {
+	switch v := val.(type) {
+	case nil:
+		return 0, nil
+	case int:
+		return v, nil
+	case int64:
+		return int(v), nil
+	case float64:
+		return int(v), nil
+	case string:
+		s := strings.ToUpper(strings.TrimSpace(v))
+		if s == "" {
+			return 0, nil
+		}
+		for _, suffix := range []string{"GIB", "GB", "G"} {
+			if strings.HasSuffix(s, suffix) {
+				s = strings.TrimSpace(strings.TrimSuffix(s, suffix))
+				break
+			}
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return 0, fmt.Errorf("invalid disk size %q (expected GiB, e.g. 64G)", v)
+		}
+		return n, nil
+	default:
+		return 0, fmt.Errorf("unsupported disk size type %T", val)
+	}
+}
+
+// HasEACSFirstBoot reports whether vmDir holds reims-restore's pre-EACS markers
+// indicating the headless first boot has not finished yet.
+func HasEACSFirstBoot(vmDir string) bool {
+	for _, name := range []string{"isc.pre-eacs", "aux.pre-eacs"} {
+		st, err := os.Stat(windowsVerbatimIfReserved(filepath.Join(vmDir, name)))
+		if err != nil || !st.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
 }
 
 // Inventory lists registered FyRun ARM64 VMs even when the driver plugin is inactive.

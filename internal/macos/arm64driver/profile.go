@@ -27,8 +27,8 @@ const (
 	VMRoot      = "data/fyrun-arm64/vms"
 	profileName = "vm-arm64.json"
 
-	defaultCPUs       = 4
-	defaultMemoryMiB  = 4096
+	defaultCPUs       = 8
+	defaultMemoryMiB  = 16384
 	defaultPoolMiB    = 512
 	defaultDiskGiB    = 64
 	minDiskGiB        = 32

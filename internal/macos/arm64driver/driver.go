@@ -103,7 +103,7 @@ func (*Driver) CreateSchema() *plugin.SettingsSchema {
 				Title: plugin.LocalizedText{ZhCN: "设备 ECID（留空自动生成）", EnUS: "Machine ECID (auto-generated if empty)"},
 			},
 			"cpus":       {Type: "integer", Title: plugin.LocalizedText{ZhCN: "CPU 核心数", EnUS: "CPU cores"}, Default: defaultCPUs, Minimum: &minCPUs, Maximum: &maxCPUs},
-			"memory":     {Type: "string", Title: plugin.LocalizedText{ZhCN: "内存大小", EnUS: "Memory"}, Default: "4G"},
+			"memory":     {Type: "string", Title: plugin.LocalizedText{ZhCN: "内存大小", EnUS: "Memory"}, Default: "16G"},
 			"resolution": {Type: "string", Title: plugin.LocalizedText{ZhCN: "显示分辨率", EnUS: "Display resolution"}, Default: defaultResolution},
 			"network":    {Type: "boolean", Title: plugin.LocalizedText{ZhCN: "启用 NAT 网络", EnUS: "Enable NAT networking"}, Default: true},
 			"ssh_port":   {Type: "integer", Title: plugin.LocalizedText{ZhCN: "SSH 转发端口（0 禁用）", EnUS: "SSH forward port (0 disabled)"}, Default: 0},

@@ -52,6 +52,7 @@ func TestArm64LaunchOptionsBuildAndCheckHelp(t *testing.T) {
 	for _, want := range []string{
 		"--machine-profile", "vmapple",
 		"--ecid", "0xbef438ead01a47b6",
+		"--serial", Arm64SerialNumber("0xbef438ead01a47b6"),
 		"--engine", "auto",
 		"--pauth", "full",
 		"--realtime",
@@ -70,7 +71,7 @@ func TestArm64LaunchOptionsBuildAndCheckHelp(t *testing.T) {
 	}
 
 	help := strings.Join([]string{
-		"--machine-profile", "--firmware", "--ecid", "--cpus", "--memory-mib",
+		"--machine-profile", "--firmware", "--ecid", "--serial", "--cpus", "--memory-mib",
 		"--engine", "--pauth", "--realtime", "--vmapple-aux", "--virtio-blk",
 		"--backing-root", "--reims-gpu-lib", "--display", "--pool-mib",
 		"--control", "--serial-log", "--quiet-serial", "--load-blob",
@@ -118,5 +119,15 @@ func TestResolveArm64BackingRoot(t *testing.T) {
 	got, err = resolveArm64BackingRoot(dataRoot, outside)
 	if err != nil || got != extDir {
 		t.Fatalf("outside root = (%q, %v), want %q", got, err, extDir)
+	}
+}
+
+func TestArm64SerialNumberIsStablePerECID(t *testing.T) {
+	a, b := Arm64SerialNumber("0xbef438ead01a47b6"), Arm64SerialNumber("0xbef438ead01a47b7")
+	if a != Arm64SerialNumber("0xbef438ead01a47b6") || a == b {
+		t.Fatalf("serials = %q, %q: want stable and distinct", a, b)
+	}
+	if len(a) != 12 || !strings.HasPrefix(a, "FYRUN") {
+		t.Fatalf("serial = %q, want 12 characters starting with FYRUN", a)
 	}
 }

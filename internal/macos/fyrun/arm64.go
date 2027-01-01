@@ -2,6 +2,7 @@ package fyrun
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -78,6 +79,19 @@ func ValidateArm64ECID(ecid string) (string, error) {
 		return "", fmt.Errorf("invalid ARM64 ECID %q (expected nonzero 64-bit hex)", ecid)
 	}
 	return fmt.Sprintf("0x%016x", v), nil
+}
+
+// Arm64SerialNumber derives the guest's serial number from a validated ECID.
+// The ECID is random per VM and never changes, so the serial is unique to the
+// VM and stable across boots without being stored.
+func Arm64SerialNumber(ecid string) string {
+	const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+	sum := sha256.Sum256([]byte("reims-go arm64 serial\x00" + ecid))
+	serial := []byte("FYRUN")
+	for _, b := range sum[:7] {
+		serial = append(serial, alphabet[b%32])
+	}
+	return string(serial)
 }
 
 // Validate fails closed if m contains missing or out-of-range media fields.
@@ -160,7 +174,7 @@ func (opts Arm64LaunchOptions) CheckManagedHelp(help string, media Arm64Media) e
 		return err
 	}
 	flags := []string{
-		"--machine-profile", "--firmware", "--ecid", "--cpus", "--memory-mib",
+		"--machine-profile", "--firmware", "--ecid", "--serial", "--cpus", "--memory-mib",
 		"--engine", "--pauth", "--realtime", "--vmapple-aux", "--virtio-blk",
 		"--backing-root", "--reims-gpu-lib", "--display", "--pool-mib",
 		"--control", "--serial-log", "--quiet-serial",
@@ -200,6 +214,7 @@ func (opts Arm64LaunchOptions) BuildManagedArgs(m Arm64Media, root, endpoint, se
 		"--machine-profile", "vmapple",
 		"--firmware", m.Firmware,
 		"--ecid", ecid,
+		"--serial", Arm64SerialNumber(ecid),
 		"--cpus", strconv.Itoa(m.CPUs),
 		"--memory-mib", strconv.Itoa(m.MemoryMiB),
 		"--engine", "auto",

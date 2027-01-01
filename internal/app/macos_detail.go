@@ -197,11 +197,7 @@ func (a *App) usesFyRunMacOS() bool {
 
 func (a *App) nativeMacOSDetail(ctx context.Context, name string) (reims.VMDetail, error) {
 	if a.usesFyRunMacOS() {
-		drv := a.driverFor(driver.VMInfo{DriverID: guest.IDDriver})
-		if drv == nil {
-			drv = macosdriver.NewReimsMacOSDriver(a.runtimeConfig)
-		}
-		vm, err := drv.Show(ctx, name)
+		vm, err := macosdriver.OrNew(a.driverFor(driver.VMInfo{DriverID: guest.IDDriver}), a.runtimeConfig).Show(ctx, name)
 		if err != nil {
 			return reims.VMDetail{}, err
 		}

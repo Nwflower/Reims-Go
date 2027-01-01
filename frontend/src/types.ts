@@ -83,6 +83,7 @@ export interface MigrationBlocker {
 
 export type RemoteRuntime = Model<runtime.Remote> & {
   channel: 'stable' | 'alpha'
+  kind?: string
 }
 
 type VMState = 'running' | 'stopped' | 'suspended' | 'broken' | 'driver_unavailable'

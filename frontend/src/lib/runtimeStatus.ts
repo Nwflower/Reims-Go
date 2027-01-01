@@ -104,6 +104,10 @@ export function isFyRunPrimaryRuntime(
   return resolved.reported && ((resolved.state === 'ready' && resolved.macosQ35) || resolved.runtime != null || !activeRuntime || isFyRunMacOSHost(host))
 }
 
+export function isFyRunRemoteRuntime(rt?: RemoteRuntime | null): boolean {
+  return (rt?.kind || '').trim().toLowerCase() === FYRUN_RUNTIME_KIND
+}
+
 export function describeFyRunRuntimeStatus(
   runtimes?: readonly InstalledRuntime[] | null,
   status?: FyRunStatus | null,
@@ -114,7 +118,8 @@ export function describeFyRunRuntimeStatus(
   const fyrunInstalled = (runtimes ?? []).filter((rt) => isFyRunRuntime(rt) && !rt.bundled_with)
   const active = info.runtime
   const activeReady = info.state === 'ready' && info.macosQ35 && !!active
-  const latestCommit = latest?.commit ?? ''
+  const compatibleLatest = latest && isFyRunRemoteRuntime(latest) ? latest : undefined
+  const latestCommit = compatibleLatest?.commit ?? ''
   const activeIsLatest = activeReady && !!latestCommit && sameRuntimeId(active.commit, latestCommit)
   const latestInstalled = !!latestCommit && fyrunInstalled.some(
     (rt) => sameRuntimeId(rt.commit, latestCommit) && hasRuntimeCapability(rt, FYRUN_MACOS_CAPABILITY),

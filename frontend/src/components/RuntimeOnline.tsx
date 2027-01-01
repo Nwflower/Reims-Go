@@ -7,6 +7,7 @@ import {
   describeRuntimeStatus,
   formatQemuVersion,
   formatRuntimeVersion,
+  isFyRunRemoteRuntime,
   resolveFyRunStatus,
   runtimePackages,
 } from '../lib/runtimeStatus'
@@ -183,7 +184,9 @@ export const RuntimeOnlineView: React.FC<ViewProps> = ({
   remote, error, onRetry, onChannel, onInstall, onActivate, onCancel,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
-  const latest = remote?.[0]
+  const latest = fyrunPrimary
+    ? remote?.find(isFyRunRemoteRuntime)
+    : remote?.[0]
   const status = fyrunPrimary
     ? describeFyRunRuntimeStatus(installed, fyrun, latest, host)
     : describeRuntimeStatus(installed, latest)
@@ -353,7 +356,9 @@ export const RuntimeOnline: React.FC<Props> = (props) => {
     return () => { live = false }
   }, [fyrunPrimary, channel, task?.status === 'done', reload])
 
-  const latest = remote?.[0]
+  const latest = fyrunPrimary
+    ? remote?.find(isFyRunRemoteRuntime)
+    : remote?.[0]
   const { latestCommit } = fyrunPrimary
     ? describeFyRunRuntimeStatus(installed, fyrun, latest, host)
     : describeRuntimeStatus(installed, latest)

@@ -402,3 +402,26 @@ test('every MigrationBlockerCode maps to a synchronized en-US and zh-CN i18n mes
     assert.ok(en.length > 10 && zh.length > 5)
   }
 })
+
+test('describeFyRunRuntimeStatus ignores non-FyRun remote entries', () => {
+  const qemuRemote = { kind: 'reims-vgpu', commit: 'deadbeef', channel: 'stable', archive_size: 100 }
+  const fyrunRemote = { kind: 'fyrun', commit: 'fyrun-v2.0.0', channel: 'stable', archive_size: 100 }
+  const linuxHost = { os: 'linux', arch: 'amd64' }
+  const mismatched = mod.describeFyRunRuntimeStatus(
+    [fyrunPkg(['x86-macos-q35'])],
+    { runtime: fyrunPkg(['x86-macos-q35']), state: 'ready', 'x86-macos-q35': true },
+    qemuRemote,
+    linuxHost,
+  )
+  assert.equal(mismatched.latestCommit, '')
+  assert.equal(mismatched.updatable, false)
+
+  const matched = mod.describeFyRunRuntimeStatus(
+    [fyrunPkg(['x86-macos-q35'])],
+    { runtime: fyrunPkg(['x86-macos-q35']), state: 'ready', 'x86-macos-q35': true },
+    fyrunRemote,
+    linuxHost,
+  )
+  assert.equal(matched.latestCommit, 'fyrun-v2.0.0')
+  assert.equal(matched.updatable, true)
+})

@@ -436,11 +436,14 @@ func LogFiles(vm driver.VMInfo, live bool) Logs {
 	if live {
 		return native
 	}
-	if vm.State == "running" || vm.State == "paused" {
-		return legacy
-	}
-	// After shutdown the state file is gone. Pick both logs from the same boot.
 	dir := filepath.Join(vm.Directory, "logs")
+	if vm.State == "running" || vm.State == "paused" {
+		if _, err := os.Stat(filepath.Join(dir, legacy.Driver)); err == nil {
+			return legacy
+		}
+	}
+	// After shutdown (or when a FyRun VM paused/crashed without a QEMU log),
+	// pick both logs from the same boot.
 	if f, err := os.Stat(filepath.Join(dir, native.Driver)); err == nil {
 		q, err := os.Stat(filepath.Join(dir, legacy.Driver))
 		if err != nil || !f.ModTime().Before(q.ModTime()) {

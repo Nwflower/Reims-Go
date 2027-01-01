@@ -74,6 +74,14 @@ func NewReimsMacOSDriver(getConfig func() config.Config, options ...Options) *Re
 	return &ReimsMacOSDriver{getConfig: getConfig, opts: opts, fyRun: useFyRunMacOS() && !opts.LegacyRuntime}
 }
 
+// OrNew returns drv when non-nil, otherwise a default macOS driver adapter.
+func OrNew(drv driver.Driver, getConfig func() config.Config) driver.Driver {
+	if drv != nil {
+		return drv
+	}
+	return NewReimsMacOSDriver(getConfig)
+}
+
 func (d *ReimsMacOSDriver) ID() string { return driver.BuiltinReimsMacOSDriverID }
 
 func (d *ReimsMacOSDriver) DisplayName() plugin.LocalizedText {

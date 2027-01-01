@@ -159,6 +159,36 @@ func TestFyRunLogPairAndExport(t *testing.T) {
 	if vmLogFiles(vm).FyRun {
 		t.Fatal("stale log overrode live QEMU")
 	}
+
+	// Migrated FyRun VM paused/crashed without qemu.log must still pick fyrun logs.
+	noQemu := driver.VMInfo{Name: "mac-fy", Directory: t.TempDir(), DriverID: driver.BuiltinReimsMacOSDriverID, State: "paused"}
+	noQemuLogs := filepath.Join(noQemu.Directory, "logs")
+	if err := os.Mkdir(noQemuLogs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"fyrun.log", "fyrun-serial.log"} {
+		if err := os.WriteFile(filepath.Join(noQemuLogs, file), []byte(file), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, st := range []string{"paused", "running"} {
+		noQemu.State = st
+		got := vmLogFiles(noQemu)
+		if !got.FyRun || got.Driver != "fyrun.log" || got.Serial != "fyrun-serial.log" {
+			t.Fatalf("state=%s without qemu.log picked %+v, want FyRun logs", st, got)
+		}
+	}
+}
+
+func TestMacOSDriverOrNewFallback(t *testing.T) {
+	if !fyRunMacOSHost() {
+		t.Skip("Windows x64 macOS runtime")
+	}
+	cfg := config.Config{DataRoot: t.TempDir()}
+	drv := macosdriver.OrNew(nil, func() config.Config { return cfg })
+	if drv == nil || drv.RuntimeKind() != rt.FyRunKind {
+		t.Fatalf("OrNew(nil) = %v, want FyRun macOS driver", drv)
+	}
 }
 
 func TestFyRunMigrationCommandValidation(t *testing.T) {

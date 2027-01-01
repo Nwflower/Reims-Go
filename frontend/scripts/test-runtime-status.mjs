@@ -189,7 +189,7 @@ test('describeFyRunRuntimeStatus tracks install, update, up-to-date, and failed 
     dir: `/runtimes/fyrun/${commit}`,
     manifest: { kind: 'fyrun', name: 'FyRun', runtime_api: '1.0.0', capabilities: caps },
   })
-  const latest = { commit: 'fyrun-v1.3.0', channel: 'stable', archive_size: 80_000_000 }
+  const latest = { kind: 'fyrun', commit: 'fyrun-v1.3.0', channel: 'stable', archive_size: 80_000_000 }
 
   const fresh = describeFyRunRuntimeStatus([], { state: 'not_ready', 'x86-macos-q35': false }, latest, winX64)
   assert.equal(fresh.active, undefined)
@@ -268,7 +268,7 @@ test('RuntimeOnline fyrunPrimary exposes online install, update, cancel, retry/e
     // 2. Fresh install with remote FyRun release renders primary Install button.
     const installHtml = renderView({
       ...base,
-      remote: [{ commit: 'fyrun-v1.3.0', channel: 'stable', archive_size: 80_000_000 }],
+      remote: [{ kind: 'fyrun', commit: 'fyrun-v1.3.0', channel: 'stable', archive_size: 80_000_000 }],
     })
     assert.match(installHtml, /fyrun-v1\.3\.0/)
     assert.match(installHtml, />Install</)
@@ -279,7 +279,7 @@ test('RuntimeOnline fyrunPrimary exposes online install, update, cancel, retry/e
       ...base,
       installed: [oldPkg],
       fyrun: { runtime: oldPkg, state: 'ready', 'x86-macos-q35': true },
-      remote: [{ commit: 'fyrun-v1.3.0', channel: 'stable', archive_size: 80_000_000 }],
+      remote: [{ kind: 'fyrun', commit: 'fyrun-v1.3.0', channel: 'stable', archive_size: 80_000_000 }],
     })
     assert.match(updateHtml, /fyrun-v1\.2\.0/)
     assert.match(updateHtml, /fyrun-v1\.3\.0/)
@@ -291,7 +291,7 @@ test('RuntimeOnline fyrunPrimary exposes online install, update, cancel, retry/e
       ...base,
       installed: [latestPkg],
       fyrun: { runtime: latestPkg, state: 'ready', 'x86-macos-q35': true },
-      remote: [{ commit: 'fyrun-v1.3.0', channel: 'stable', archive_size: 80_000_000 }],
+      remote: [{ kind: 'fyrun', commit: 'fyrun-v1.3.0', channel: 'stable', archive_size: 80_000_000 }],
     })
     assert.match(upToDateHtml, /Up to date/)
     assert.doesNotMatch(upToDateHtml, />Install<|>Update</)

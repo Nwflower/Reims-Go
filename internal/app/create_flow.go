@@ -16,6 +16,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
+	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
@@ -78,7 +79,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	}
 	var c *reims.Client
 	if native {
-		if drv == nil || drv.RuntimeKind() != rt.FyRunKind {
+		if drv = macosdriver.OrNew(drv, a.runtimeConfig); drv.RuntimeKind() != rt.FyRunKind {
 			return errors.New("FyRun macOS driver is unavailable")
 		}
 		if host.IsWindowsRawDevicePath(opts.Disk) || opts.PhysicalDiskID != "" || strings.EqualFold(filepath.Ext(opts.Disk), ".vmdk") {

@@ -1,7 +1,7 @@
 package runtime
 
-// Online install reads runtime packages tagged "runtime-<commit>" from the
-// Reims vGPU fork's GitHub Releases (archive, matching source archive, and
+// Online install reads runtime packages tagged "runtime-<commit>" from
+// GitHub Releases (archive, matching source archive, and
 // SHA256SUMS.txt). GitHub prereleases map to the alpha channel; full releases
 // map to the stable channel.
 
@@ -28,6 +28,7 @@ import (
 
 const (
 	DefaultReleasesRepo  = "reims-go/reims-vgpu"
+	FyRunReleasesRepo    = "reims-go/fyrun"
 	fallbackReleasesRepo = "Nwflower/Reims-Go"
 	DefaultAPIBase       = "https://api.github.com"
 	DefaultWebBase       = "https://github.com"
@@ -61,8 +62,10 @@ func NormalizeChannel(s string) string {
 const maxReleasePages = 10
 
 // Source is where runtime releases are listed. REIMS_GO_RUNTIME_RELEASES_REPO
-// overrides the repository (for forks and testing).
+// overrides the repository (for forks and testing). Set Kind to FyRunKind
+// on DefaultSource() to list FyRun instead of the legacy vGPU packages.
 type Source struct {
+	Kind    string
 	APIBase string
 	WebBase string
 	Repo    string
@@ -85,6 +88,7 @@ func DefaultSource() Source {
 
 // Remote is a runtime package published as a release.
 type Remote struct {
+	Kind        string `json:"kind,omitempty"`
 	Commit      string `json:"commit"`
 	Tag         string `json:"tag"`
 	Channel     string `json:"channel"`
@@ -139,6 +143,19 @@ func (s Source) webBase() string {
 // be listed or yields no usable releases for the requested channel, it tries
 // the fallback Reims-Go releases repository.
 func (s Source) ListRemote(ctx context.Context, includeAlpha bool) ([]Remote, error) {
+	// Never let a newer FyRun release take over the default driver's "latest".
+	if s.Kind == "" && strings.EqualFold(s.Repo, FyRunReleasesRepo) {
+		s.Kind = FyRunKind
+	}
+	if s.Kind == FyRunKind {
+		if s.Repo == "" || strings.EqualFold(s.Repo, DefaultReleasesRepo) {
+			s.Repo = FyRunReleasesRepo
+		}
+		return s.listRemote(ctx, includeAlpha)
+	}
+	if s.Kind != "" && s.Kind != DefaultKind {
+		return nil, fmt.Errorf("no release source for runtime kind %q", s.Kind)
+	}
 	list, err := s.listRemote(ctx, includeAlpha)
 	if (err == nil && len(list) > 0) || !strings.EqualFold(s.Repo, DefaultReleasesRepo) || ctx.Err() != nil {
 		return list, err
@@ -181,10 +198,10 @@ func (s Source) listRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 	var out []Remote
 	sawHostArchive := false
 	for _, r := range rels {
-		if r.Draft || !strings.HasPrefix(r.TagName, runtimeTagPrefix) {
+		commit := s.releaseCommit(r.TagName)
+		if r.Draft || commit == "" {
 			continue
 		}
-		commit := strings.TrimPrefix(r.TagName, runtimeTagPrefix)
 		pub := r.PublishedAt
 		if pub == "" {
 			pub = r.CreatedAt
@@ -194,6 +211,7 @@ func (s Source) listRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 			pageURL = fmt.Sprintf("%s/%s/releases/tag/%s", s.webBase(), s.Repo, r.TagName)
 		}
 		rem := Remote{
+			Kind:        s.Kind,
 			Commit:      commit,
 			Tag:         r.TagName,
 			PublishedAt: pub,
@@ -204,7 +222,7 @@ func (s Source) listRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 			rem.Channel = ChannelAlpha
 		}
 		for _, a := range r.Assets {
-			if applyRuntimeAsset(&rem, commit, a.Name, a.URL, a.Size) {
+			if rem.applyAsset(a.Name, a.URL, a.Size) {
 				sawHostArchive = true
 			}
 		}
@@ -215,13 +233,38 @@ func (s Source) listRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 	return finalizeRemoteList(out, sawHostArchive)
 }
 
-func applyRuntimeAsset(rem *Remote, commit, name, url string, size int64) bool {
+func (s Source) releaseCommit(tag string) string {
+	if s.Kind == FyRunKind {
+		tag = strings.TrimPrefix(tag, "fyrun-")
+	}
+	if commit, ok := strings.CutPrefix(tag, runtimeTagPrefix); ok && isSafeRuntimeSegment(commit) {
+		return commit
+	}
+	return ""
+}
+
+func (rem *Remote) applyAsset(name, url string, size int64) bool {
+	if name == sumsAsset {
+		rem.SumsURL = url
+		return false
+	}
+	if rem.Kind == FyRunKind {
+		switch {
+		case name == "fyrun-src-"+rem.Commit+".tar.gz":
+			rem.SourceName, rem.SourceURL = name, url
+		case isFyRunArchive(name, rem.Commit):
+			// Prefer the packager's default ZIP regardless of asset order.
+			if rem.ArchiveURL == "" || strings.HasSuffix(name, ".zip") {
+				rem.ArchiveName, rem.ArchiveURL, rem.ArchiveSize = name, url, size
+			}
+			return true
+		}
+		return false
+	}
 	switch {
-	case name == HostRuntimeArchiveName(commit):
+	case name == HostRuntimeArchiveName(rem.Commit):
 		rem.ArchiveName, rem.ArchiveURL, rem.ArchiveSize = name, url, size
 		return true
-	case name == sumsAsset:
-		rem.SumsURL = url
 	case strings.HasPrefix(name, "reims-runtime-src-"):
 		rem.SourceName, rem.SourceURL = name, url
 	}
@@ -305,10 +348,10 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 			continue
 		}
 		tag := pageURL[idx+len("/releases/tag/"):]
-		if !strings.HasPrefix(tag, runtimeTagPrefix) {
+		commit := s.releaseCommit(tag)
+		if commit == "" {
 			continue
 		}
-		commit := strings.TrimPrefix(tag, runtimeTagPrefix)
 		channel := ChannelAlpha
 		if !isAlphaRelease(false, e.Title) {
 			tagURL := fmt.Sprintf("%s/%s/releases/tag/%s", web, s.Repo, tag)
@@ -332,6 +375,7 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 			continue
 		}
 		rem := Remote{
+			Kind:        s.Kind,
 			Commit:      commit,
 			Tag:         tag,
 			Channel:     channel,
@@ -340,7 +384,7 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 		}
 		for _, m := range reExpandedAssetHref.FindAllStringSubmatch(expHTML, -1) {
 			href := m[1]
-			if applyRuntimeAsset(&rem, commit, path.Base(href), web+href, 0) {
+			if rem.applyAsset(path.Base(href), web+href, 0) {
 				sawHostArchive = true
 			}
 		}
@@ -411,6 +455,11 @@ type Progress = fetch.Progress
 // Download fetches r's archive into dir, continuing a partial download, and
 // checks it against the release's SHA256SUMS.txt. It returns the archive path.
 func (s Source) Download(ctx context.Context, r Remote, dir string, onProgress Progress) (string, error) {
+	if r.Kind == FyRunKind || s.Kind == FyRunKind || strings.EqualFold(s.Repo, FyRunReleasesRepo) {
+		if !isFyRunArchive(r.ArchiveName, r.Commit) || r.SourceName != "fyrun-src-"+r.Commit+".tar.gz" {
+			return "", fmt.Errorf("invalid FyRun release assets for %q", r.Commit)
+		}
+	}
 	want, err := fetch.ExpectedSum(ctx, s.client(), r.SumsURL, r.ArchiveName)
 	if err != nil {
 		return "", err

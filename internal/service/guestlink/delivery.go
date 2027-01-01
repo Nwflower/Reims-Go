@@ -18,6 +18,38 @@ const MaxHostDropTotalBytes int64 = 4 << 30
 
 const MaxHostDropFolderFiles = 256
 
+// CopyFileAtomic copies picked into sharedDir via a temporary file and atomic rename.
+func CopyFileAtomic(sharedDir, picked string) (string, error) {
+	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
+		return "", err
+	}
+	src, err := os.Open(picked)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	base := filepath.Base(picked)
+	tmp, err := os.CreateTemp(sharedDir, ".reims-deliver-*")
+	if err != nil {
+		return "", err
+	}
+	tmpName := tmp.Name()
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	if err := os.Rename(tmpName, filepath.Join(sharedDir, base)); err != nil {
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	return base, nil
+}
+
 func DropSegment(s string) bool {
 	return filepath.IsLocal(s) && !strings.HasPrefix(s, ".") &&
 		!strings.ContainsAny(s, "/\\\x00:\u003c\u003e|\"?*\r\n")

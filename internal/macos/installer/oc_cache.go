@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -83,12 +85,46 @@ var OVMFPackageAsset = PinnedAsset{
 	Step:   "downloading OVMF (Arch Linux's edk2-ovmf 202608-1)",
 }
 
+// LiluReleaseAsset is the pinned official Acidanthera Lilu 1.7.3 release
+// required as the base kext loader before VirtualSMC and guest graphics kexts.
+var LiluReleaseAsset = PinnedAsset{
+	Name:   "Lilu-1.7.3-RELEASE.zip",
+	URL:    "https://github.com/acidanthera/Lilu/releases/download/1.7.3/Lilu-1.7.3-RELEASE.zip",
+	SHA256: "bdc7e621668390b032997231a9793d44aec95c7d147e3639659aa0c7d55381d5",
+	Step:   "downloading Acidanthera Lilu 1.7.3",
+}
+
+// VirtualSMCReleaseAsset is the pinned official Acidanthera VirtualSMC 1.3.9
+// release used to emulate Apple SMC cleanly inside macOS guests.
+var VirtualSMCReleaseAsset = PinnedAsset{
+	Name:   "VirtualSMC-1.3.9-RELEASE.zip",
+	URL:    "https://github.com/acidanthera/VirtualSMC/releases/download/1.3.9/VirtualSMC-1.3.9-RELEASE.zip",
+	SHA256: "977951fb7437b7ff3abf9f51a51a9ce305812282f78ee7f01faa36556c33ed3c",
+	Step:   "downloading Acidanthera VirtualSMC 1.3.9",
+}
+
+// PinnedKextAssets are the pinned Acidanthera core kext releases cached for
+// native OpenCore assembly and VirtualSMC upgrades.
+var PinnedKextAssets = []PinnedAsset{
+	LiluReleaseAsset,
+	VirtualSMCReleaseAsset,
+}
+
 // PinnedOpenCoreAssets are the cached files reims-util reads when building or
 // rebuilding an OpenCore boot image without rewriting OVMF (`update-opencore` /
 // graphics switch).
 var PinnedOpenCoreAssets = []PinnedAsset{
 	OpenCoreReleaseAsset,
 	OcBinaryDataAsset,
+}
+
+// PinnedNativeOpenCoreAssets are all pinned archives needed by the pure-Go
+// OpenCore ESP builder (OpenCore, OcBinaryData, Lilu, and VirtualSMC).
+var PinnedNativeOpenCoreAssets = []PinnedAsset{
+	OpenCoreReleaseAsset,
+	OcBinaryDataAsset,
+	LiluReleaseAsset,
+	VirtualSMCReleaseAsset,
 }
 
 // PinnedBootAssets are all cached files reims-util fetches when creating an
@@ -319,4 +355,323 @@ func fileMatchesSHA256(path, want string) (bool, error) {
 		return false, err
 	}
 	return strings.EqualFold(hex.EncodeToString(h.Sum(nil)), want), nil
+}
+
+// ExtractedKextCache describes extracted Acidanthera Lilu and VirtualSMC kext
+// bundles and their preserved upstream LICENSE files in the local cache.
+type ExtractedKextCache struct {
+	LiluKextDir           string
+	VirtualSMCKextDir     string
+	LiluLicensePath       string
+	VirtualSMCLicensePath string
+}
+
+// OpenCoreCachedArchives holds the verified local cache paths for all pinned
+// archives and extracted core kexts needed by native OpenCore builds.
+type OpenCoreCachedArchives struct {
+	OpenCoreZip   string
+	BinaryDataZip string
+	LiluZip       string
+	VirtualSMCZip string
+	Kexts         ExtractedKextCache
+}
+
+// OpenCoreAssetCache manages SHA-256 verified downloads, offline cache reuse,
+// and safe extraction of pinned OpenCore, OcBinaryData, Lilu, and VirtualSMC
+// archives under `<XDGCacheDir>/reims-util`.
+type OpenCoreAssetCache struct {
+	XDGCacheDir     string
+	Client          *http.Client
+	OnUpdate        func(Update)
+	OpenCoreAsset   PinnedAsset
+	BinaryDataAsset PinnedAsset
+	LiluAsset       PinnedAsset
+	VirtualSMCAsset PinnedAsset
+}
+
+func (c *OpenCoreAssetCache) resolveAsset(override, fallback PinnedAsset) PinnedAsset {
+	if strings.TrimSpace(override.Name) != "" {
+		return override
+	}
+	return fallback
+}
+
+// ArchivePath returns the local cached archive path for asset.
+func (c *OpenCoreAssetCache) ArchivePath(asset PinnedAsset) string {
+	return filepath.Join(c.XDGCacheDir, "reims-util", asset.Name)
+}
+
+// EnsureKexts verifies (or downloads) the pinned Lilu and VirtualSMC archives
+// and extracts their `.kext` bundles plus upstream LICENSE files into an
+// offline-reusable cache directory.
+func (c *OpenCoreAssetCache) EnsureKexts(ctx context.Context) (ExtractedKextCache, error) {
+	if strings.TrimSpace(c.XDGCacheDir) == "" {
+		return ExtractedKextCache{}, errors.New("XDG cache directory is empty")
+	}
+	liluAsset := c.resolveAsset(c.LiluAsset, LiluReleaseAsset)
+	vsmcAsset := c.resolveAsset(c.VirtualSMCAsset, VirtualSMCReleaseAsset)
+
+	if err := EnsureCachedAsset(ctx, c.XDGCacheDir, liluAsset, c.Client, c.OnUpdate); err != nil {
+		return ExtractedKextCache{}, fmt.Errorf("cache %s: %w", liluAsset.Name, err)
+	}
+	if err := EnsureCachedAsset(ctx, c.XDGCacheDir, vsmcAsset, c.Client, c.OnUpdate); err != nil {
+		return ExtractedKextCache{}, fmt.Errorf("cache %s: %w", vsmcAsset.Name, err)
+	}
+
+	liluKext, liluLic, err := extractPinnedKextBundle(ctx, c.XDGCacheDir, liluAsset, "Lilu.kext")
+	if err != nil {
+		return ExtractedKextCache{}, fmt.Errorf("extract %s: %w", liluAsset.Name, err)
+	}
+	vsmcKext, vsmcLic, err := extractPinnedKextBundle(ctx, c.XDGCacheDir, vsmcAsset, "VirtualSMC.kext")
+	if err != nil {
+		return ExtractedKextCache{}, fmt.Errorf("extract %s: %w", vsmcAsset.Name, err)
+	}
+	return ExtractedKextCache{
+		LiluKextDir:           liluKext,
+		VirtualSMCKextDir:     vsmcKext,
+		LiluLicensePath:       liluLic,
+		VirtualSMCLicensePath: vsmcLic,
+	}, nil
+}
+
+// EnsureOpenCoreAssets verifies (or downloads) OpenCore, OcBinaryData, Lilu,
+// and VirtualSMC archives and extracts the core kext bundles with licenses.
+func (c *OpenCoreAssetCache) EnsureOpenCoreAssets(ctx context.Context) (OpenCoreCachedArchives, error) {
+	if strings.TrimSpace(c.XDGCacheDir) == "" {
+		return OpenCoreCachedArchives{}, errors.New("XDG cache directory is empty")
+	}
+	ocAsset := c.resolveAsset(c.OpenCoreAsset, OpenCoreReleaseAsset)
+	resAsset := c.resolveAsset(c.BinaryDataAsset, OcBinaryDataAsset)
+	liluAsset := c.resolveAsset(c.LiluAsset, LiluReleaseAsset)
+	vsmcAsset := c.resolveAsset(c.VirtualSMCAsset, VirtualSMCReleaseAsset)
+
+	for _, asset := range []PinnedAsset{ocAsset, resAsset} {
+		if err := EnsureCachedAsset(ctx, c.XDGCacheDir, asset, c.Client, c.OnUpdate); err != nil {
+			return OpenCoreCachedArchives{}, fmt.Errorf("cache %s: %w", asset.Name, err)
+		}
+	}
+	kexts, err := c.EnsureKexts(ctx)
+	if err != nil {
+		return OpenCoreCachedArchives{}, err
+	}
+	return OpenCoreCachedArchives{
+		OpenCoreZip:   c.ArchivePath(ocAsset),
+		BinaryDataZip: c.ArchivePath(resAsset),
+		LiluZip:       c.ArchivePath(liluAsset),
+		VirtualSMCZip: c.ArchivePath(vsmcAsset),
+		Kexts:         kexts,
+	}, nil
+}
+
+const maxExtractedKextFileBytes = 64 << 20
+
+func extractPinnedKextBundle(ctx context.Context, xdgCacheDir string, asset PinnedAsset, bundleName string) (kextDir, licensePath string, err error) {
+	cacheDir := filepath.Join(xdgCacheDir, "reims-util")
+	zipPath := filepath.Join(cacheDir, asset.Name)
+	if ok, verifyErr := fileMatchesSHA256(zipPath, asset.SHA256); verifyErr != nil || !ok {
+		return "", "", fmt.Errorf("cached archive %s failed SHA-256 verification", asset.Name)
+	}
+
+	stem := strings.TrimSuffix(asset.Name, filepath.Ext(asset.Name))
+	hashTag := strings.ToLower(strings.TrimSpace(asset.SHA256))
+	if len(hashTag) > 12 {
+		hashTag = hashTag[:12]
+	}
+	extractRoot := filepath.Join(cacheDir, "extracted")
+	destDir := filepath.Join(extractRoot, stem+"-"+hashTag)
+
+	if kDir, lPath, ok := checkExtractedKextDir(destDir, bundleName); ok {
+		return kDir, lPath, nil
+	}
+
+	if err := os.MkdirAll(extractRoot, 0o755); err != nil {
+		return "", "", err
+	}
+	stageDir, err := os.MkdirTemp(extractRoot, stem+".*.stage")
+	if err != nil {
+		return "", "", err
+	}
+	cleanupStage := true
+	defer func() {
+		if cleanupStage {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+
+	if err := extractKextAndLicensesFromZip(ctx, zipPath, stageDir, bundleName); err != nil {
+		return "", "", err
+	}
+	if _, _, ok := checkExtractedKextDir(stageDir, bundleName); !ok {
+		return "", "", fmt.Errorf("archive %s missing %s/Contents/Info.plist", asset.Name, bundleName)
+	}
+
+	if err := commitExtractedDir(ctx, stageDir, destDir, bundleName); err != nil {
+		return "", "", err
+	}
+	cleanupStage = false
+	kDir, lPath, ok := checkExtractedKextDir(destDir, bundleName)
+	if !ok {
+		return "", "", fmt.Errorf("extracted cache %s incomplete", destDir)
+	}
+	return kDir, lPath, nil
+}
+
+func commitExtractedDir(ctx context.Context, stageDir, destDir, bundleName string) error {
+	for delay := 5 * time.Millisecond; ; delay *= 2 {
+		err := os.Rename(stageDir, destDir)
+		if err == nil {
+			return nil
+		}
+		if _, _, ok := checkExtractedKextDir(destDir, bundleName); ok {
+			_ = os.RemoveAll(stageDir)
+			return nil
+		}
+		if runtime.GOOS != "windows" || (!errors.Is(err, os.ErrPermission) && !errors.Is(err, os.ErrExist)) || delay > 80*time.Millisecond {
+			if _, _, ok := checkExtractedKextDir(destDir, bundleName); ok {
+				_ = os.RemoveAll(stageDir)
+				return nil
+			}
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+func checkExtractedKextDir(dir, bundleName string) (kextDir, licensePath string, ok bool) {
+	kDir := filepath.Join(dir, bundleName)
+	infoPlist := filepath.Join(kDir, "Contents", "Info.plist")
+	st, err := os.Stat(infoPlist)
+	if err != nil || st.IsDir() {
+		return "", "", false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return kDir, "", true
+	}
+	for _, e := range entries {
+		if !e.IsDir() && isLicenseFileName(e.Name()) {
+			return kDir, filepath.Join(dir, e.Name()), true
+		}
+	}
+	return kDir, "", true
+}
+
+func isLicenseFileName(base string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(base))
+	return upper == "LICENSE" ||
+		strings.HasPrefix(upper, "LICENSE.") ||
+		strings.HasPrefix(upper, "LICENSE-") ||
+		upper == "COPYING" ||
+		strings.HasPrefix(upper, "COPYING.")
+}
+
+func extractKextAndLicensesFromZip(ctx context.Context, zipPath, stageDir, bundleName string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+
+	bundleLower := strings.ToLower(bundleName)
+	var extractedBundle bool
+	for _, f := range zr.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		clean := path.Clean(strings.ReplaceAll(f.Name, "\\", "/"))
+		if clean == "." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
+			return fmt.Errorf("unsafe zip entry path %q", f.Name)
+		}
+		parts := strings.Split(clean, "/")
+		if hasDotPathSegment(parts) {
+			continue
+		}
+
+		// Match `<any-prefix>/<bundleName>/...` (skipping macOS resource forks / __MACOSX).
+		if strings.EqualFold(parts[0], "__MACOSX") {
+			continue
+		}
+		if idx := findBundleSegment(parts, bundleLower); idx >= 0 && idx+1 < len(parts) {
+			rel := filepath.Join(append([]string{bundleName}, parts[idx+1:]...)...)
+			if err := writeZipEntryToFile(f, filepath.Join(stageDir, rel)); err != nil {
+				return err
+			}
+			extractedBundle = true
+			continue
+		}
+
+		// Retain upstream LICENSE files (top-level or under Docs/ etc.).
+		base := parts[len(parts)-1]
+		if isLicenseFileName(base) {
+			dstName := base
+			if len(parts) > 1 {
+				dstPath := filepath.Join(stageDir, dstName)
+				if _, statErr := os.Stat(dstPath); statErr == nil {
+					dstName = strings.Join(parts, "_")
+				}
+			}
+			if err := writeZipEntryToFile(f, filepath.Join(stageDir, dstName)); err != nil {
+				return err
+			}
+		}
+	}
+	if !extractedBundle {
+		return fmt.Errorf("archive does not contain %s", bundleName)
+	}
+	return nil
+}
+
+func findBundleSegment(parts []string, bundleLower string) int {
+	for i, seg := range parts {
+		if strings.ToLower(seg) == bundleLower {
+			return i
+		}
+	}
+	return -1
+}
+
+func hasDotPathSegment(parts []string) bool {
+	for _, seg := range parts {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
+}
+
+func writeZipEntryToFile(f *zip.File, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	limited := io.LimitReader(rc, maxExtractedKextFileBytes+1)
+	n, err := io.Copy(out, limited)
+	if err != nil {
+		_ = out.Close()
+		return err
+	}
+	if n > maxExtractedKextFileBytes {
+		_ = out.Close()
+		return fmt.Errorf("zip entry %q exceeds %d bytes", f.Name, maxExtractedKextFileBytes)
+	}
+	return out.Close()
 }

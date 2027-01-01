@@ -52,7 +52,7 @@ func (a *App) verifyStoppedVMsWithService(ctx context.Context, loc i18n.Locale, 
 		return nil, i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, err)
 	}
 	for _, vm := range vms {
-		if vm.State != "stopped" {
+		if vm.State != "stopped" || (vm.DriverID == driver.BuiltinReimsMacOSDriverID && macOSBusy(vm.Directory)) {
 			return nil, i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
 		}
 	}
@@ -131,7 +131,9 @@ func (a *App) checkExternalDriversStopped(ctx context.Context, loc i18n.Locale, 
 			return len(man.Contributes.GuestDrivers) > 0
 		},
 		Callbacks: builtin.HostCallbacks{
-			GetConfig: func() config.Config { return cfgCopy },
+			NewComputerUseService:  newComputerUseService,
+			ResolveConsoleEndpoint: resolveFyRunConsole,
+			GetConfig:              func() config.Config { return cfgCopy },
 		},
 		StrictRegister: true,
 	})

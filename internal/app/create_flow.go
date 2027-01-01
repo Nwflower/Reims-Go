@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
@@ -23,6 +25,9 @@ import (
 )
 
 func (a *App) ListPhysicalInstallDisks() ([]host.RawDiskCandidate, error) {
+	if a.usesFyRunMacOS() {
+		return []host.RawDiskCandidate{}, nil
+	}
 	c, err := a.client()
 	if err != nil {
 		return nil, err
@@ -56,11 +61,13 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		opts.SSHPort = 0
 	}
 	cfgCopy := a.runtimeConfig()
-	active, err := rt.ResolveActive(&cfgCopy)
+	drv := a.driverFor(driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID})
+	active, err := macOSDriverRuntime(&cfgCopy, drv)
 	if err != nil {
 		return err
 	}
-	if !active.Manifest.HasCapability("win32-native-aio") {
+	native := active.Kind == rt.FyRunKind
+	if !native && !active.Manifest.HasCapability("win32-native-aio") {
 		loc := i18n.EffectiveLocale(cfgCopy.Locale)
 		if dcache := strings.TrimSpace(opts.DiskCache); dcache != "" && !strings.EqualFold(dcache, "default") {
 			return errors.New(i18n.T(loc, "validate.disk_cache_requires_runtime"))
@@ -69,8 +76,32 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 			return errors.New(i18n.T(loc, "validate.raw_disk_requires_runtime"))
 		}
 	}
-	c := reims.NewClient(&cfgCopy, *active)
-	if host.IsWindowsWholeDiskPath(opts.Disk) || opts.PhysicalDiskID != "" {
+	var c *reims.Client
+	if native {
+		if drv == nil || drv.RuntimeKind() != rt.FyRunKind {
+			return errors.New("FyRun macOS driver is unavailable")
+		}
+		if host.IsWindowsRawDevicePath(opts.Disk) || opts.PhysicalDiskID != "" || strings.EqualFold(filepath.Ext(opts.Disk), ".vmdk") {
+			return errors.New("FyRun macOS imports require a raw image or QCOW2 disk")
+		}
+		// Check imports before downloading media. The driver converts only copies
+		// inside its staging directory and preserves in-place raw images.
+		if opts.Disk != "" {
+			path, err := filepath.Abs(opts.Disk)
+			if err != nil {
+				return err
+			}
+			if _, err := (fyrun.ImgClient{Exe: active.ControlPath()}).Info(createCtx, path); err != nil {
+				return err
+			}
+		}
+		if opts.GuestLang == "" && opts.SourceMode != "disk" {
+			opts.GuestLang = opencore.DefaultGuestLang(cfgCopy.Locale)
+		}
+	} else {
+		c = reims.NewClient(&cfgCopy, *active)
+	}
+	if !native && (host.IsWindowsWholeDiskPath(opts.Disk) || opts.PhysicalDiskID != "") {
 		if err := c.VerifyInstallDisk(opts.Disk, opts.PhysicalDiskID); err != nil {
 			return err
 		}
@@ -91,7 +122,11 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	if opts.NetworkMode == "bridge" {
 		a.tasks.mgr.update(taskID, installer.Update{Kind: installer.KindStep, Message: networkmsg.Text(a.locale(), "log.create_network_prepare"), Percent: -1})
 	}
-	if err := a.prepareCreateNetwork(ctx, c, opts); err != nil {
+	var netClient networkControlClient
+	if c != nil {
+		netClient = c
+	}
+	if err := a.prepareCreateNetwork(ctx, netClient, opts); err != nil {
 		finishTask(err)
 		return err
 	}
@@ -128,7 +163,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 
 	// Fetch pinned boot assets through netproxy for system roots, proxy settings and mirrors.
 	log := func(line string) { a.emitVMLog(opts.Name, line) }
-	if err := vmsvc.PrefetchBootAssets(ctx, installer.ShouldPrefetchBootAssets(active.Manifest.UtilCommit, active.Manifest.UtilVersion), func() error {
+	if err := vmsvc.PrefetchBootAssets(ctx, !native && installer.ShouldPrefetchBootAssets(active.Manifest.UtilCommit, active.Manifest.UtilVersion), func() error {
 		lastStep := ""
 		return installer.EnsureCachedAssets(ctx, cfgCopy.XDGCacheDir(), installer.PinnedBootAssets, nil, func(u installer.Update) {
 			if u.Kind == installer.KindStep && u.Message != "" && u.Message != lastStep {
@@ -147,12 +182,13 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		return err
 	}
 
-	if opts.Disk != "" && reims.NeedsDiskConversion(opts.Disk) {
+	if !native && opts.Disk != "" && reims.NeedsDiskConversion(opts.Disk) {
 		convertedTmp := filepath.Join(cfgCopy.TempDir(), fmt.Sprintf("import-%s-%d.qcow2", opts.Name, time.Now().Unix()))
 		defer os.Remove(convertedTmp)
-		a.emitVMLog(opts.Name, fmt.Sprintf("Converting %s to qcow2 via qemu-img...", filepath.Base(opts.Disk)))
+		log(fmt.Sprintf("Converting %s to qcow2...", filepath.Base(opts.Disk)))
 		env := rt.BuildChildEnv(&cfgCopy, *active)
-		if cerr := reims.ConvertDiskToQCOW2(ctx, active.QemuImgPath(), env, opts.Disk, convertedTmp, w, w); cerr != nil {
+		cerr := reims.ConvertDiskToQCOW2(ctx, active.QemuImgPath(), env, opts.Disk, convertedTmp, w, w)
+		if cerr != nil {
 			if ctx.Err() != nil {
 				cerr = context.Canceled
 			}
@@ -171,12 +207,24 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	creation := vmsvc.MacOSCreate{
 		Target: targetDir, Release: opts.MacOS, FromDisk: opts.SourceMode == "disk" || (opts.SourceMode == "" && opts.Disk != "" && !host.IsWindowsWholeDiskPath(opts.Disk)),
 		Graphics: opts.Graphics, AutoResolution: opts.AutoResolution, Borderless: opts.Borderless,
-		FixedMode: c.DisplayFixedMode, Displays: connectedDisplays,
+		FixedMode: active.Manifest.HasCapability("display-fixed-mode"), Displays: connectedDisplays,
 		WriteRelease: reims.WriteReleaseRecord, Log: log,
 	}
 	opts.Resolution = creation.Resolution(opts.Resolution)
 	if err = vmsvc.CheckCreateTarget(targetDir); err == nil {
-		err = c.Create(ctx, opts, w, w)
+		if native {
+			opts.Dir = targetDir
+			request := driver.CreateRequest{DriverID: drv.ID(), Name: opts.Name, Dir: targetDir}
+			var raw []byte
+			if raw, err = json.Marshal(opts); err == nil {
+				err = json.Unmarshal(raw, &request.Options)
+			}
+			if err == nil {
+				err = drv.Create(ctx, request, w, w)
+			}
+		} else {
+			err = c.Create(ctx, opts, w, w)
+		}
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -190,46 +238,52 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		}
 		return err
 	}
-	det, _ := c.Show(ctx, opts.Name)
-	createdDir, err := creation.Record(det.Directory)
+	dir := targetDir
+	if !native {
+		det, _ := c.Show(ctx, opts.Name)
+		dir = det.Directory
+	}
+	createdDir, err := creation.Record(dir)
 	if err != nil {
 		finishTask(err)
 		return err
 	}
-	if postSet, ok := reims.PostCreateSetOptsWithCapture(opts, c.AllowsSetCapture()); ok {
-		var parts []string
-		if postSet.DiskController != "" {
-			parts = append(parts, "disk="+strings.ToUpper(postSet.DiskController))
+	if !native {
+		if postSet, ok := reims.PostCreateSetOptsWithCapture(opts, c.AllowsSetCapture()); ok {
+			var parts []string
+			if postSet.DiskController != "" {
+				parts = append(parts, "disk="+strings.ToUpper(postSet.DiskController))
+			}
+			if postSet.Capture != nil && !*postSet.Capture {
+				parts = append(parts, "capture=off")
+			}
+			a.emitVMLog(opts.Name, fmt.Sprintf("Applying VM defaults for %s (%s)...", opts.Name, strings.Join(parts, ", ")))
+			if serr := c.Set(ctx, postSet, w, w); serr != nil {
+				a.emitVMLog(opts.Name, fmt.Sprintf("Warning: could not apply post-create defaults (%s): %v", strings.Join(parts, ", "), serr))
+			}
 		}
-		if postSet.Capture != nil && !*postSet.Capture {
-			parts = append(parts, "capture=off")
+		guestLang := strings.TrimSpace(opts.GuestLang)
+		if guestLang == "" && opts.SourceMode != "disk" {
+			guestLang = opencore.DefaultGuestLang(cfgCopy.Locale)
 		}
-		a.emitVMLog(opts.Name, fmt.Sprintf("Applying VM defaults for %s (%s)...", opts.Name, strings.Join(parts, ", ")))
-		if serr := c.Set(ctx, postSet, w, w); serr != nil {
-			a.emitVMLog(opts.Name, fmt.Sprintf("Warning: could not apply post-create defaults (%s): %v", strings.Join(parts, ", "), serr))
+		if guestLang != "" {
+			prep, lerr := a.prep(opts.Name)
+			if lerr == nil {
+				lerr = prep.ApplyGuestLang(ctx, createdDir, guestLang, false)
+			}
+			if lerr != nil {
+				a.emitVMLog(opts.Name, fmt.Sprintf("Warning: could not apply macOS language (%s): %v", guestLang, lerr))
+			}
 		}
-	}
-	guestLang := strings.TrimSpace(opts.GuestLang)
-	if guestLang == "" && opts.SourceMode != "disk" {
-		guestLang = opencore.DefaultGuestLang(cfgCopy.Locale)
-	}
-	if guestLang != "" {
-		prep, lerr := a.prep(opts.Name)
-		if lerr == nil {
-			lerr = prep.ApplyGuestLang(ctx, createdDir, guestLang, false)
-		}
-		if lerr != nil {
-			a.emitVMLog(opts.Name, fmt.Sprintf("Warning: could not apply macOS language (%s): %v", guestLang, lerr))
-		}
-	}
-	if opts.NetworkMode == "bridge" {
-		if _, networkErr := a.applyVMNetwork(ctx, opts.Name, "bridge", opts.UplinkGUID); networkErr != nil {
-			err = networkmsg.Error("create_bridge_pending", networkErr, "name", opts.Name)
-			finishTask(err)
-			a.emitVMLog(opts.Name, networkmsg.Text(a.locale(), "log.create_bridge_failed")+" "+networkmsg.Localize(networkErr, a.locale()).Error())
-			a.wakePoll()
-			a.emitStateChangedScope("vm")
-			return err
+		if opts.NetworkMode == "bridge" {
+			if _, networkErr := a.applyVMNetwork(ctx, opts.Name, "bridge", opts.UplinkGUID); networkErr != nil {
+				err = networkmsg.Error("create_bridge_pending", networkErr, "name", opts.Name)
+				finishTask(err)
+				a.emitVMLog(opts.Name, networkmsg.Text(a.locale(), "log.create_bridge_failed")+" "+networkmsg.Localize(networkErr, a.locale()).Error())
+				a.wakePoll()
+				a.emitStateChangedScope("vm")
+				return err
+			}
 		}
 	}
 	finishTask(nil)
@@ -316,21 +370,32 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 	if err := a.requireMacOSEnabled(); err != nil {
 		return err
 	}
-	c, err := a.client()
-	if err != nil {
-		return err
-	}
 	ctx := a.baseCtx()
 	unlockGT := a.lockGuestToolsVM(name)
 	defer unlockGT()
-	unlockReg, err := c.LockDeleteRegistry(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlockReg()
-	det, err := c.Show(ctx, name)
-	if err != nil {
-		return err
+	var det reims.VMDetail
+	if a.usesFyRunMacOS() {
+		cfg := a.runtimeConfig()
+		dir, unlock, err := lockFyRunVM(cfg.DataRoot, name)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		det.Name, det.Directory, det.State = name, dir, "stopped"
+	} else {
+		c, err := a.client()
+		if err != nil {
+			return err
+		}
+		unlockReg, err := c.LockDeleteRegistry(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlockReg()
+		det, err = c.Show(ctx, name)
+		if err != nil {
+			return err
+		}
 	}
 	if err := vmsvc.CheckProvisionTarget(det.Name, det.Directory, det.State, installer.HasProvisionImage); err != nil {
 		return err
@@ -377,6 +442,7 @@ func (a *App) prepareVMProvisionForDirLocked(vmName, vmDir string, req Provision
 		Bridge:       a.ensureGuestToolsBridge,
 		Register: func(srv *guesttools.Server, gtCfg guesttools.VMConfig) {
 			validated, _ := a.validatedShareConfig(gtCfg)
+			a.setGuestPeer(&validated, vmDir)
 			srv.RegisterVM(validated)
 		},
 		Log:   func(line string) { a.emitVMLog(vmName, line) },

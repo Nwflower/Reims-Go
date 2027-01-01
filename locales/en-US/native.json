@@ -861,7 +861,7 @@
   "monitor.qemu.reset": "[gpu] vGPU device reset",
   "monitor.qemu.ring_full": "[gpu] Graphics completion ring briefly stalled (typical during disk erase or heavy disk I/O); wait 10–30s for it to recover automatically",
   "monitor.heartbeat.cpu": {
-    "message": "[state] Running ({dur}) · disk {disk}{delta} · QEMU CPU {cpu, number, .0}%",
+    "message": "[state] Running ({dur}) · disk {disk}{delta} · CPU {cpu, number, .0}%",
     "$params": [
       "dur",
       "disk",
@@ -901,7 +901,7 @@
   },
   "affinity.eco_suffix": ", EcoQoS disabled",
   "affinity.applied.pcores": {
-    "message": "[CPU] Pinned QEMU (PID {pid}) to P-cores ({count} logical CPUs, mask {mask}{eco})",
+    "message": "[CPU] Pinned VM (PID {pid}) to P-cores ({count} logical CPUs, mask {mask}{eco})",
     "$params": [
       "pid",
       "count",
@@ -910,7 +910,7 @@
     ]
   },
   "affinity.applied.non_lpe": {
-    "message": "[CPU] Pinned QEMU (PID {pid}) to P+E cores ({count} logical CPUs, LP-E excluded, mask {mask}{eco})",
+    "message": "[CPU] Pinned VM (PID {pid}) to P+E cores ({count} logical CPUs, LP-E excluded, mask {mask}{eco})",
     "$params": [
       "pid",
       "count",
@@ -919,7 +919,7 @@
     ]
   },
   "affinity.applied.custom": {
-    "message": "[CPU] Mapped QEMU (PID {pid}) to custom CPUs ({count} logical CPUs, mask {mask}{eco})",
+    "message": "[CPU] Mapped VM (PID {pid}) to custom CPUs ({count} logical CPUs, mask {mask}{eco})",
     "$params": [
       "pid",
       "count",
@@ -928,7 +928,7 @@
     ]
   },
   "affinity.applied.all": {
-    "message": "[CPU] Set QEMU (PID {pid}) affinity to all CPUs ({count} logical CPUs, mask {mask}{eco})",
+    "message": "[CPU] Set VM (PID {pid}) affinity to all CPUs ({count} logical CPUs, mask {mask}{eco})",
     "$params": [
       "pid",
       "count",
@@ -945,7 +945,7 @@
     ]
   },
   "affinity.eco_only": {
-    "message": "[CPU] Disabled Windows EcoQoS power throttling for QEMU (PID {pid}) (using all CPUs)",
+    "message": "[CPU] Disabled Windows EcoQoS power throttling for VM (PID {pid}) (using all CPUs)",
     "$params": [
       "pid"
     ]
@@ -1003,6 +1003,7 @@
   "cli.usage.cmd_vm_resize": "  vm resize <name> <size>    Expand stopped VM disk (e.g. 256G or +64G)",
   "cli.usage.cmd_vm_compact": "  vm compact <name>          Compact stopped .qcow2 disk to reclaim unused space",
   "cli.usage.cmd_vm_start": "  vm start [--headless] <name> Start a VM (--headless runs without a display window); handed to the window\n                             process by default, or starts in this process with --data-root",
+  "cli.usage.cmd_vm_fyrun_probe": "  vm fyrun-probe [options] <name> Test x86 macOS with FyRun on disposable overlays (Windows x64)",
   "cli.usage.cmd_vm_stop": "  vm stop|eject <name>       Stop / eject installer",
   "cli.usage.cmd_vm_suspend": "  vm suspend <name>          Suspend a running VM to disk for fast resume across restarts",
   "cli.usage.cmd_vm_resume": "  vm resume [--headless] <name> Resume a suspended VM from disk (--headless resumes without a window)",

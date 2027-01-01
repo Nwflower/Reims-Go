@@ -34,6 +34,7 @@ interface StoragePaneProps {
   busy: boolean
   changedCount: number
   diskCacheSupported: boolean
+  fyrunEngine?: boolean
   toolsVersion: number
   disk: ReturnType<typeof useDiskMaintenance>
   drives: ReturnType<typeof useDriveShares>
@@ -61,6 +62,7 @@ export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
   busy,
   changedCount,
   diskCacheSupported,
+  fyrunEngine = false,
   toolsVersion,
   disk,
   drives,
@@ -84,7 +86,7 @@ export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
       ? tr('diskControllerVirtioHint')
       : form.disk_controller === 'nvme'
         ? tr('diskControllerNvmeReadyHint')
-        : tr('diskControllerNvmeHint')
+        : tr(fyrunEngine ? 'diskControllerFyRunNvmeHint' : 'diskControllerNvmeHint')
 
   return (
     <>
@@ -144,9 +146,11 @@ export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
           <DefenderExclusionRow locale={locale} dataRoot={host.data_root} onCopy={onCopy} onError={setErr} />
         )}
       </SetGroup>
-      <ExtraDevices key={detail.name} name={detail.name} locale={locale} running={running || detail.state === 'paused'}
-        windowsRuntime={hostCapabilities(host).windows_runtime}
-        disabled={busy || detail.state === 'suspended'} stagedDirty={changedCount > 0} onBusy={setBusy} onSaved={onDevicesChanged} />
+      {!fyrunEngine && (
+        <ExtraDevices key={detail.name} name={detail.name} locale={locale} running={running || detail.state === 'paused'}
+          windowsRuntime={hostCapabilities(host).windows_runtime}
+          disabled={busy || detail.state === 'suspended'} stagedDirty={changedCount > 0} onBusy={setBusy} onSaved={onDevicesChanged} />
+      )}
       <DriveShareSection locale={locale} detail={detail} state={drives} toolsVersion={toolsVersion} />
       <SharedFolderSection locale={locale} detail={detail} state={folders} toolsVersion={toolsVersion} />
       <VMNetworkSettings
@@ -271,6 +275,7 @@ export const InputAudioSettingsPane: React.FC<InputAudioPaneProps> = ({
 interface AdvancedPaneProps {
   locale: Locale
   form: SetOpts
+  fyrunEngine?: boolean
   customLog: boolean
   setCustomLog: (v: boolean) => void
   rowProps: RowPropsFn
@@ -280,6 +285,7 @@ interface AdvancedPaneProps {
 export const AdvancedSettingsPane: React.FC<AdvancedPaneProps> = ({
   locale,
   form,
+  fyrunEngine = false,
   customLog,
   setCustomLog,
   rowProps,
@@ -323,7 +329,7 @@ export const AdvancedSettingsPane: React.FC<AdvancedPaneProps> = ({
           }
         />
       </SetGroup>
-      <SetGroup title={tr('groupQemu')}>
+      <SetGroup title={tr(fyrunEngine ? 'groupRuntimeEngine' : 'groupQemu')}>
         <SetRow
           {...rowProps('stop_timeout')}
           title={tr('stopTimeout')}
@@ -341,12 +347,12 @@ export const AdvancedSettingsPane: React.FC<AdvancedPaneProps> = ({
         />
         <SetRow
           {...rowProps('extra_args')}
-          title={tr('extraArgs')}
-          desc={tr('extraArgsDesc')}
+          title={tr(fyrunEngine ? 'extraArgsLegacy' : 'extraArgs')}
+          desc={tr(fyrunEngine ? 'extraArgsFyRunDesc' : 'extraArgsDesc')}
           block={
             <input
               className="input rg-p-input mono"
-              aria-label={tr('extraArgs')}
+              aria-label={tr(fyrunEngine ? 'extraArgsLegacy' : 'extraArgs')}
               value={form.extra_args ?? ''}
               onChange={(e) => set({ extra_args: e.target.value })}
             />

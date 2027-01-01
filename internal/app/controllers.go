@@ -34,6 +34,7 @@ type updateCacheController struct {
 	ready     appUpdateReadyState
 	appUpdate appUpdateCacheState
 	remote    runtimesvc.Service
+	fyRun     *runtimesvc.Service
 }
 
 // vmInventoryController owns per-VM runtime state, polling cache, lifecycle

@@ -19,6 +19,11 @@ func (a *App) confirmVMWindowClose(name string) {
 	defer a.shell.vmClosePrompts.Delete(name)
 	ctx := a.baseCtx()
 	pid := a.cachedVMPID(name)
+	if vm, ok := a.polledVMForDriver(driver.BuiltinReimsMacOSDriverID, name); ok {
+		if live := liveFyRunPID(vm.Dir); live > 0 {
+			pid = live
+		}
+	}
 	owner := host.ProcessDisplayWindow(uint32(pid))
 	if owner == 0 {
 		pid = a.findRunningVMPID(ctx, name)

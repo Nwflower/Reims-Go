@@ -19,12 +19,22 @@ import { formatBytes, gpuCompatHint, gpuKey, gpuMetaLine, sameGPU } from '../lib
 import { hostCapabilities, needsPortableRuntime } from '../lib/hostCapabilities'
 import { getHostAdviceFlags } from '../lib/hostAdvice'
 import { describeHostVirtualization, hasHypervisorBlockingWork, hostProviderLabel } from '../lib/hypervisor'
-import { isDefaultRuntime, runtimePackages, sameRuntimeId } from '../lib/runtimeStatus'
+import {
+  formatRuntimeVersion,
+  hasFyRunMacOSRuntime,
+  hasInstalledStambhaRuntime,
+  isDefaultRuntime,
+  isFyRunPrimaryRuntime,
+  isFyRunRuntime,
+  resolveFyRunStatus,
+  runtimePackages,
+  sameRuntimeId,
+} from '../lib/runtimeStatus'
 import { AppState, Locale, StorageBreakdown, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { api } from '../wails'
 import { HypervisorConfirmModal } from './appSettings/HypervisorSettingsSection'
-import { ArmRuntime, formatQemuVersion, RuntimeOnline } from './RuntimeOnline'
+import { ArmRuntime, RuntimeOnline } from './RuntimeOnline'
 
 interface Props {
   state: AppState
@@ -198,7 +208,11 @@ export const HostView: React.FC<Props> = ({
 
   // Compute dynamic environment checks instead of static "healthy" badge
   const armReady = hasStambhaRuntime(runtimes)
-  const hasUsableRuntime = !portableRuntime || Boolean(state.active_runtime) || armReady
+  const fyrunStatus = resolveFyRunStatus(runtimes, state.fyrun)
+  const fyrunMacOSReady = hasFyRunMacOSRuntime(runtimes, state.fyrun)
+  const fyrunPrimary = isFyRunPrimaryRuntime(runtimes, state.active_runtime, state.fyrun)
+  const showArmRuntime = caps.windows_runtime && (!fyrunPrimary || hasInstalledStambhaRuntime(runtimes))
+  const hasUsableRuntime = !portableRuntime || Boolean(state.active_runtime) || fyrunMacOSReady || armReady
   const checks: EnvCheckItem[] = [
     {
       id: 'virt',
@@ -211,12 +225,36 @@ export const HostView: React.FC<Props> = ({
     checks.push({ id: 'runner', label: 'Nivfold', value: virtualization.short, ok: caps.runner === 'ready' })
   }
   if (portableRuntime) {
-    checks.push({
-      id: 'runtime',
-      label: tr('hostRuntime'),
-      value: state.active_runtime?.commit.slice(0, 10) || (armReady ? tr('armRuntimeLabel') : tr('hostNeedsAction')),
-      ok: hasUsableRuntime,
-    })
+    if (fyrunPrimary) {
+      checks.push({
+        id: 'fyrun',
+        label: tr('fyrunRuntimeLabel'),
+        value: fyrunStatus.state === 'ready'
+          ? (fyrunStatus.macosQ35 && fyrunStatus.runtime ? `FyRun ${fyrunStatus.runtime.commit.slice(0, 10)}` : tr('fyrunMacOSQ35Missing'))
+          : tr(fyrunStatus.state === 'failed' ? 'fyrunRuntimeFailed' : 'fyrunRuntimeMissing'),
+        ok: fyrunStatus.state === 'ready' && fyrunStatus.macosQ35,
+      })
+    } else {
+      const runtimeCheckVal = state.active_runtime?.commit.slice(0, 10)
+        || (fyrunMacOSReady && fyrunStatus.runtime ? `FyRun ${fyrunStatus.runtime.commit.slice(0, 10)}` : '')
+        || (armReady ? tr('armRuntimeLabel') : tr('hostNeedsAction'))
+      checks.push({
+        id: 'runtime',
+        label: tr('hostRuntime'),
+        value: runtimeCheckVal,
+        ok: hasUsableRuntime,
+      })
+      if (fyrunStatus.reported) {
+        checks.push({
+          id: 'fyrun',
+          label: tr('fyrunRuntimeLabel'),
+          value: fyrunStatus.state === 'ready'
+            ? tr(fyrunStatus.macosQ35 ? 'fyrunMacOSQ35Ready' : 'fyrunMacOSQ35Missing')
+            : tr(fyrunStatus.state === 'failed' ? 'fyrunRuntimeFailed' : 'fyrunRuntimeMissing'),
+          ok: fyrunStatus.state === 'ready' && fyrunStatus.macosQ35,
+        })
+      }
+    }
   }
   if (host.recommended_gpu?.name) {
     checks.push({
@@ -252,7 +290,14 @@ export const HostView: React.FC<Props> = ({
   const envParts: string[] = []
   if (virtualization.tone === 'ok') envParts.push(providerLabel)
   if (nativeHost && caps.runner === 'ready') envParts.push('Nivfold')
-  if (portableRuntime && state.active_runtime?.commit) envParts.push(state.active_runtime.commit.slice(0, 10))
+  if (portableRuntime && fyrunPrimary) {
+    if (fyrunMacOSReady && fyrunStatus.runtime?.commit) envParts.push(`FyRun ${fyrunStatus.runtime.commit.slice(0, 10)}`)
+  } else {
+    if (portableRuntime && state.active_runtime?.commit) envParts.push(state.active_runtime.commit.slice(0, 10))
+    if (portableRuntime && fyrunMacOSReady && fyrunStatus.runtime?.commit && state.active_runtime?.commit !== fyrunStatus.runtime.commit) {
+      envParts.push(`FyRun ${fyrunStatus.runtime.commit.slice(0, 10)}`)
+    }
+  }
   if (caps.windows_runtime && armReady) envParts.push(tr('armRuntimeLabel'))
   if (host.recommended_gpu?.name) envParts.push(host.recommended_gpu.name)
   if (host.p_core_count > 0 && host.e_core_count > 0) envParts.push(`${host.p_core_count}P+${host.e_core_count}E`)
@@ -261,8 +306,12 @@ export const HostView: React.FC<Props> = ({
   else if (host.total_ram_gb > 0) envParts.push(tr('hostRAMTotal', { n: host.total_ram_gb.toFixed(1) }))
 
   const packages = runtimePackages(runtimes ?? [])
-  const otherRuntimePackages = packages.filter(({ runtime, legacy }) =>
-    runtime.kind !== STAMBHA_RUNTIME_KIND && !runtime.active && !legacy?.active)
+  const otherRuntimePackages = packages.filter(({ runtime, legacy }) => {
+    if (runtime.kind === STAMBHA_RUNTIME_KIND) return false
+    if (isFyRunRuntime(runtime) && fyrunStatus.runtime?.commit === runtime.commit) return false
+    if (fyrunPrimary) return true
+    return !runtime.active && !legacy?.active
+  })
   const deleteControl = (ref: string) => confirmDelete === ref ? (
     <>
       <Button variant="ghost" disabled={!!removing} onClick={() => setConfirmDelete('')}>{tr('cancel')}</Button>
@@ -285,6 +334,8 @@ export const HostView: React.FC<Props> = ({
           locale={locale}
           channel={config?.runtime_channel === 'alpha' ? 'alpha' : 'stable'}
           installed={runtimes ?? []}
+          fyrun={state.fyrun}
+          fyrunPrimary={fyrunPrimary}
           task={runtimeTask}
           onChannel={onChannel}
           onInstall={onInstallRuntime}
@@ -300,29 +351,35 @@ export const HostView: React.FC<Props> = ({
               {tr('runtimeOtherInstalled')}
               <span className="section-count">{otherRuntimePackages.length}</span>
             </summary>
-            {otherRuntimePackages.map(({ runtime: rt }) => (
-              <div className="row" key={rt.commit}>
-                <div className="row-main">
-                  <div className="row-title">
-                    <span className="mono">{rt.commit}</span>
-                    {isDefaultRuntime(rt) && latestRuntimeCommit && sameRuntimeId(rt.commit, latestRuntimeCommit) && (
-                      <span className="badge rg-p-badge badge-ok">{tr('runtimeLatestBadge')}</span>
-                    )}
+            {otherRuntimePackages.map(({ runtime: rt }) => {
+              const runtimeMeta = formatRuntimeVersion(rt, {
+                macosQ35Ready: tr('fyrunMacOSQ35Ready'),
+                macosQ35Missing: tr('fyrunMacOSQ35Missing'),
+              })
+              return (
+                <div className="row" key={rt.commit}>
+                  <div className="row-main">
+                    <div className="row-title">
+                      <span className="mono">{rt.commit}</span>
+                      {isDefaultRuntime(rt) && latestRuntimeCommit && sameRuntimeId(rt.commit, latestRuntimeCommit) && (
+                        <span className="badge rg-p-badge badge-ok">{tr('runtimeLatestBadge')}</span>
+                      )}
+                    </div>
+                    {runtimeMeta && <div className="row-sub">{runtimeMeta}</div>}
                   </div>
-                  <div className="row-sub">{formatQemuVersion(rt.manifest.qemu_version)}</div>
+                  <div className="row-right">
+                    {confirmDelete !== rt.commit && !(fyrunPrimary && isDefaultRuntime(rt)) && (
+                      <Button disabled={!!removing} onClick={() => activateRuntime(rt.commit)}>{tr('activate')}</Button>
+                    )}
+                    {deleteControl(rt.commit)}
+                  </div>
                 </div>
-                <div className="row-right">
-                  {confirmDelete !== rt.commit && (
-                    <Button disabled={!!removing} onClick={() => activateRuntime(rt.commit)}>{tr('activate')}</Button>
-                  )}
-                  {deleteControl(rt.commit)}
-                </div>
-              </div>
-            ))}
+              )
+            })}
           </details>
         )}
       </section>
-      {caps.windows_runtime && <ArmRuntime locale={locale} installed={runtimes ?? []} onImport={importRuntime} importing={importing}
+      {showArmRuntime && <ArmRuntime locale={locale} installed={runtimes ?? []} onImport={importRuntime} importing={importing}
         onError={onError} deleteControl={deleteControl} />}
     </section>
   ) : null

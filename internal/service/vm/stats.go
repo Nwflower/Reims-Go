@@ -18,12 +18,13 @@ import (
 type DetailCache map[string]*Detail
 
 type Detail struct {
-	source InventoryKey
-	row    driver.VMListItem
-	pid    int
-	loaded time.Time
-	Info   driver.VMInfo
-	disk   *diskCache
+	source                InventoryKey
+	row                   driver.VMListItem
+	pid                   int
+	loaded                time.Time
+	Info                  driver.VMInfo
+	ProcessLog, SerialLog string
+	disk                  *diskCache
 }
 
 func (d *Detail) matches(vm driver.VMListItem) bool {
@@ -99,13 +100,30 @@ func (d *Detail) Load(ctx context.Context, id, name string) (Detail, error) {
 			vm.Capabilities = row.Capabilities
 		}
 	}
+	live, image := resolveProcess(driver.VMListItem{
+		Name: vm.Name, DriverID: vm.DriverID, Dir: vm.Directory, State: vm.State,
+		PID: vm.PID, Headless: vm.Headless, Capabilities: vm.Capabilities,
+	})
 	result.Info = driver.VMInfo{
-		Name: vm.Name, DriverID: vm.DriverID, State: vm.State, Directory: vm.Directory,
-		PID: vm.PID, Capabilities: vm.Capabilities, DiskPath: vm.DiskPath,
+		Name: vm.Name, DriverID: vm.DriverID, State: live.State, Directory: vm.Directory,
+		PID: live.PID, Headless: live.Headless, Capabilities: vm.Capabilities, DiskPath: vm.DiskPath,
 	}
+	result.ProcessLog, result.SerialLog = processLogs(vm.Directory, image)
 	result.loaded = time.Now()
 	result.disk = &diskCache{}
 	return result, nil
+}
+
+// Use fixed paths under this VM, never a path supplied in a PID record.
+func processLogs(dir, image string) (string, string) {
+	if dir == "" {
+		return "", ""
+	}
+	process, serial := "qemu.log", "serial.log"
+	if image == FyRunImage {
+		process, serial = "fyrun.log", "fyrun-serial.log"
+	}
+	return filepath.Join(dir, "logs", process), filepath.Join(dir, "logs", serial)
 }
 
 func (c DetailCache) Publish(ticket, value *Detail) bool {

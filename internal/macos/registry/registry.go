@@ -1,5 +1,5 @@
-// Package registry reads the VM registrations shared by the portable runtime
-// and native operations. There is no second registry to merge during upgrades.
+// Package registry owns the VM registry and configuration files shared by
+// native operations and the portable runtime.
 package registry
 
 import (
@@ -93,7 +93,7 @@ func StoppedInventory(ctx context.Context, dir string, readFile func(string) ([]
 				return nil, false
 			}
 		}
-		for _, marker := range []string{"qemu.pid", ".reims-go-resume.json", ".reims-ctl-creating"} {
+		for _, marker := range []string{"qemu.pid", ".reims-go-resume.json", ".reims-ctl-creating", "suspend.vmstate", "suspend.json", "suspended", "suspended.part"} {
 			if _, err := os.Lstat(filepath.Join(vm.Directory, marker)); !os.IsNotExist(err) {
 				return nil, false
 			}

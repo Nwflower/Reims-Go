@@ -1,0 +1,258 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Nwflower/reims-go/internal/app/diagnostics"
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/console"
+	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/fyrun"
+	"github.com/Nwflower/reims-go/internal/macos/guest"
+	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
+	"github.com/Nwflower/reims-go/internal/macos/opencore"
+	"github.com/Nwflower/reims-go/internal/macos/registry"
+	"github.com/Nwflower/reims-go/internal/plugin"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
+)
+
+func TestFyRunOnlyMacOSRuntime(t *testing.T) {
+	if !fyRunMacOSHost() {
+		t.Skip("Windows x64 macOS runtime")
+	}
+	cfg := config.Config{DataRoot: t.TempDir(), ActiveRuntime: "unavailable-legacy"}
+	d := macosdriver.NewReimsMacOSDriver(func() config.Config { return cfg }, macosdriver.Options{})
+	a := newDisplayTestApp(t, d)
+	a.cfg = &cfg
+	m := rt.Manifest{Kind: rt.FyRunKind, Commit: "abc1234", RuntimeAPI: rt.FyRunRuntimeAPI, Platform: rt.HostRuntimePlatform(), Capabilities: []string{rt.FyRunMacOSCapability}}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cfg.RuntimesDir(), rt.FyRunKind, m.Commit)
+	for file, body := range map[string]string{"manifest.json": string(data), "bin/fyrun.exe": "control", "bin/reims_vgpu_c.dll": "gpu", "share/ReimsGraphics.rom": "rom"} {
+		path := filepath.Join(dir, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload, err := a.startHookPayload(t.Context(), d, driver.VMInfo{Name: "mac"}, plugin.BeforeStartPayload{})
+	if err != nil || payload.RuntimeKind != rt.FyRunKind || !slices.Contains(payload.RuntimeCaps, rt.FyRunMacOSCapability) {
+		t.Fatalf("hook = %+v, err = %v", payload, err)
+	}
+	if path := a.activeQemuPath(); path != filepath.Join(dir, "bin", "fyrun.exe") {
+		t.Fatalf("guest peer = %q", path)
+	}
+	check := func(ready bool) {
+		t.Helper()
+		plan, err := a.getCreatePlan(CreatePlanRequest{}, createPlanDeps{})
+		if err != nil || plan.DiskController != "nvme" || plan.HostReady == nil || *plan.HostReady != ready || !ready && plan.HostReadinessReason == "" {
+			t.Fatalf("plan = %+v, err = %v", plan, err)
+		}
+	}
+	check(true)
+	store := registry.Store{Dir: registry.Dir(cfg.DataRoot)}
+	vmDir := t.TempDir()
+	if err := store.RegisterVM(t.Context(), "mac", vmDir); err != nil {
+		t.Fatal(err)
+	}
+	h := a.hostAPISvc()
+	if _, _, err := h.fyRunMigration(vmDir, false); err == nil {
+		t.Fatal("migration accepted a directory in place of a registered name")
+	}
+	migrator, got, err := h.fyRunMigration("mac", false)
+	img, hasImg := migrator.Img.(fyrun.ImgClient)
+	_, hasESP := migrator.OpenCore.(opencore.ESPAssembler)
+	if err != nil || got != vmDir || !hasImg || img.Exe != a.activeQemuPath() || !hasESP || migrator.ResolveUpgradeOpts == nil {
+		t.Fatalf("migration setup = %+v, dir = %s, err = %v", migrator, got, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "share", "ReimsGraphics.rom")); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if a.activeQemuPath() != "" || cfg.ActiveRuntime != "unavailable-legacy" {
+		t.Fatal("incomplete runtime accepted or legacy preference changed")
+	}
+	if _, got, err := h.fyRunMigration("mac", true); err != nil || got != vmDir {
+		t.Fatalf("rollback blocked without ROM: %v", err)
+	}
+}
+
+func TestDesktopFyRunConsoleDispatch(t *testing.T) {
+	dir := t.TempDir()
+	ep := fyrun.ControlEndpoint(dir)
+	created, _ := host.ProcessCreateTime(uint32(os.Getpid()))
+	data, err := json.Marshal(fyrun.RuntimeState{PID: os.Getpid(), CreatedAt: created, Endpoint: ep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fyrun.state.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if endpoint, ok := resolveFyRunConsole(t.Context(), dir); !ok || endpoint != ep {
+		t.Fatalf("endpoint = %q, ok = %v", endpoint, ok)
+	}
+	if !macOSBusy(dir) || !vmLogFiles(driver.VMInfo{Directory: dir, DriverID: guest.IDDriver}).FyRun {
+		t.Fatal("live FyRun state ignored during migration or log selection")
+	}
+	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}}
+	if got := runningPIDByName([]driver.VMListItem{{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "mac", Dir: dir}}, "mac"); got != os.Getpid() {
+		t.Fatalf("live PID = %d", got)
+	}
+	for _, m := range []*console.Manager{
+		newComputerUseService(func(context.Context, string) string { return "fyrun://" + ep }).(*console.Manager),
+		a.hostAPISvc().fallbackComputerUseMgr(a),
+	} {
+		t.Cleanup(m.Close)
+		// Exercise the concrete client's HID conversion before any wire I/O.
+		// QMP would attempt a greeting on a nonexistent socket.
+		err := m.WithSession(t.Context(), dir, func(s *console.Session) error {
+			return s.Execute("input-send-event", json.RawMessage(`{"events":[{"type":"key","data":{"down":true,"key":{"type":"qcode","data":"bad-usb-key"}}}]}`))
+		})
+		if err == nil || !strings.Contains(err.Error(), "unsupported USB keyboard key") {
+			t.Fatalf("FyRun dispatch = %v", err)
+		}
+	}
+}
+
+func TestFyRunLogPairAndExport(t *testing.T) {
+	vm := driver.VMInfo{Name: "mac", Directory: t.TempDir(), DriverID: driver.BuiltinReimsMacOSDriverID, State: "stopped"}
+	dir := filepath.Join(vm.Directory, "logs")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i, file := range []string{"qemu.log", "serial.log", "fyrun.log", "fyrun-serial.log"} {
+		path := filepath.Join(dir, file)
+		if err := os.WriteFile(path, []byte(file), 0600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Unix(1000+int64(i), 0)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logs := vmLogFiles(vm)
+	d, _ := logs.Read(vm.Directory, false)
+	s, _ := logs.Read(vm.Directory, true)
+	if !logs.FyRun || d != "fyrun.log" || s != "fyrun-serial.log" {
+		t.Fatalf("wrong pair %q %q", d, s)
+	}
+	res, err := diagnostics.WriteZip(t.TempDir(), "mac", time.Now(), diagnostics.Bundle{VMInfo: &vm, FyRun: logs.FyRun, QEMULog: d, SerialLog: s})
+	if err != nil || !slices.Contains(res.IncludedFiles, d) || !slices.Contains(res.IncludedFiles, s) {
+		t.Fatalf("zip files = %v, err = %v", res.IncludedFiles, err)
+	}
+	vm.State = "running"
+	if vmLogFiles(vm).FyRun {
+		t.Fatal("stale log overrode live QEMU")
+	}
+}
+
+func TestFyRunMigrationCommandValidation(t *testing.T) {
+	a := &App{}
+	for i, args := range []map[string]any{{"name": "vm", "discard_legacy_suspend": "true"}, {"name": "vm", "dir": "external"}, {"name": 33}} {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			if _, handled, err := a.fyRunCommand(guest.ID, "fyrun.migrate", args); !handled || err == nil {
+				t.Fatalf("handled=%v err=%v", handled, err)
+			}
+		})
+	}
+	if _, handled, _ := a.fyRunCommand("third.party", "fyrun.migrate", nil); handled {
+		t.Fatal("claimed another plugin command")
+	}
+}
+
+func TestFyRunOnlyNetworkAndDeviceSettings(t *testing.T) {
+	if !fyRunMacOSHost() {
+		t.Skip("Windows x64 macOS runtime")
+	}
+	cfg := config.Config{DataRoot: t.TempDir()}
+	d := macosdriver.NewReimsMacOSDriver(func() config.Config { return cfg }, macosdriver.Options{})
+	a := newDisplayTestApp(t, d)
+	a.cfg = &cfg
+
+	store := registry.Store{Dir: registry.Dir(cfg.DataRoot)}
+	vmDir := filepath.Join(cfg.DataRoot, "vms", "mac-net")
+	if err := os.MkdirAll(vmDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	vmConfig := registry.VMConfig{
+		"name":       "mac-net",
+		"profile":    "q35-x86_64",
+		"cpus":       int64(4),
+		"memory_mib": int64(8192),
+		"disk":       "disk.raw",
+		"q35": map[string]any{
+			"disk_controller": "nvme",
+			"opencore":        "opencore.img",
+			"firmware_code":   "OVMF_CODE.fd",
+			"firmware_vars":   "OVMF_VARS.fd",
+		},
+		"network": map[string]any{
+			"enabled":  true,
+			"mac":      "52:54:00:12:34:56",
+			"ssh_port": int64(2222),
+		},
+	}
+	if err := store.CreateVMConfig(t.Context(), vmDir, vmConfig); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RegisterVM(t.Context(), "mac-net", vmDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// No legacy reims-vgpu runtime is installed; network settings must succeed via FyRun driver.
+	got, err := a.GetVMNetworkSettings("mac-net")
+	if err != nil {
+		t.Fatalf("GetVMNetworkSettings without legacy runtime failed: %v", err)
+	}
+	if got.Mode != "nat" || !got.Ready || got.Running {
+		t.Fatalf("initial network settings = %+v, want nat/ready/stopped", got)
+	}
+
+	// Switch NAT -> off -> nat without requiring reims-ctl.
+	offState, err := a.ApplyVMNetwork("mac-net", "off", "")
+	if err != nil {
+		t.Fatalf("ApplyVMNetwork(off) failed: %v", err)
+	}
+	if offState.Mode != "off" || !offState.Ready {
+		t.Fatalf("after off = %+v, want off/ready", offState)
+	}
+	docAfterOff, err := registry.ReadVMConfig(vmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if docAfterOff.Table("network")["enabled"] != false {
+		t.Fatalf("vm.toml network.enabled = %v, want false", docAfterOff.Table("network")["enabled"])
+	}
+	if _, hasSSH := docAfterOff.Table("network")["ssh_port"]; hasSSH {
+		t.Fatalf("vm.toml network.ssh_port should be cleared when switching off, got %v", docAfterOff.Table("network")["ssh_port"])
+	}
+
+	natState, err := a.ApplyVMNetwork("mac-net", "nat", "")
+	if err != nil {
+		t.Fatalf("ApplyVMNetwork(nat) failed: %v", err)
+	}
+	if natState.Mode != "nat" || !natState.Ready {
+		t.Fatalf("after nat = %+v, want nat/ready", natState)
+	}
+
+	// Extra devices / USB queries must not fail with missing legacy runtime errors.
+	if devs, err := a.GetVMExtraDevices("mac-net"); err != nil || len(devs) != 0 {
+		t.Fatalf("GetVMExtraDevices = (%+v, %v), want empty/nil", devs, err)
+	}
+	if usb, err := a.GetVMUSB("mac-net"); err != nil || usb.Message == "" {
+		t.Fatalf("GetVMUSB = (%+v, %v), want informative message without error", usb, err)
+	}
+}

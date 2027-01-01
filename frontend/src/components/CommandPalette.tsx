@@ -147,7 +147,7 @@ export const CommandPalette: React.FC<Props> = ({
         groupLabel: selName,
         label: tr('viewLogs'),
         icon: <FileSearch size={13} aria-hidden="true" />,
-        keywords: `${selName} logs serial qemu`,
+        keywords: `${selName} logs serial qemu fyrun`,
         run: onOpenLogs,
       })
     }

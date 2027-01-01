@@ -28,13 +28,17 @@ func (a *App) startHookPayload(_ context.Context, d driver.Driver, vm driver.VMI
 	if d.ID() != builtin.IDDriverReimsMacOS {
 		return base, nil
 	}
-	prep, err := a.prep(vm.Name)
+	if err := a.requireMacOSEnabled(); err != nil {
+		return base, err
+	}
+	cfg := a.runtimeConfig()
+	active, err := macOSDriverRuntime(&cfg, d)
 	if err != nil {
 		return base, err
 	}
-	caps := prep.Runtime.Manifest.EffectiveCapabilities()
-	rep := host.Inspect(a.currentDataRoot())
-	base.RuntimeKind = prep.Runtime.Manifest.EffectiveKind()
+	caps := active.Manifest.EffectiveCapabilities()
+	rep := host.Inspect(cfg.DataRoot)
+	base.RuntimeKind = active.Manifest.EffectiveKind()
 	base.RuntimeCaps = caps
 	base.HostFacts = buildHostFacts(rep, caps)
 	return base, nil

@@ -101,6 +101,7 @@ interface Props {
   onSettings?: () => void
   onRetryDetail?: () => void
   onOpenAffinity?: () => void
+  onOpenFyRunMigrate?: () => void
   onDelete?: () => void
   onViewLogs?: () => void
   onCopy?: (text: string) => void
@@ -153,6 +154,7 @@ export const VMPage: React.FC<Props> = ({
   onOpenHost,
   onRetryDetail = noop,
   onOpenAffinity = noop,
+  onOpenFyRunMigrate,
   onDelete = noop,
   onViewLogs = noop,
   onCopy = noop,
@@ -504,6 +506,7 @@ export const VMPage: React.FC<Props> = ({
               onStartRename={() => { renameFromMenu.current = true; startRename() }}
               onSettings={onSettings}
               onOpenAffinity={onOpenAffinity}
+              onOpenFyRunMigrate={onOpenFyRunMigrate}
               onViewLogs={onViewLogs}
               onDelete={onDelete}
               onAction={onAction}

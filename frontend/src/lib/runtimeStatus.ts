@@ -1,4 +1,6 @@
-import type { InstalledRuntime, RemoteRuntime } from '../types'
+import type { I18nKey } from '../i18n'
+import type { FyRunStatus, InstalledRuntime, MigrationBlocker, MigrationBlockerCode, RemoteRuntime } from '../types'
+import { FYRUN_MACOS_CAPABILITY, FYRUN_RUNTIME_KIND, STAMBHA_RUNTIME_KIND } from './endpoints'
 
 export function sameRuntimeId(a: string, b: string): boolean {
   const [baseA, revA = ''] = a.split('-', 2)
@@ -15,8 +17,138 @@ interface RuntimeStatus {
   switchRecommended: boolean
 }
 
+interface ResolvedFyRunStatus {
+  runtime?: InstalledRuntime
+  state: 'ready' | 'not_ready' | 'failed'
+  macosQ35: boolean
+  reported: boolean
+}
+
 export function isDefaultRuntime(rt: InstalledRuntime): boolean {
   return !rt.kind || rt.kind === 'reims-vgpu'
+}
+
+export function isFyRunRuntime(rt?: InstalledRuntime | null): boolean {
+  const kind = (rt?.kind || rt?.manifest?.kind || '').trim().toLowerCase()
+  return kind === FYRUN_RUNTIME_KIND
+}
+
+export function hasRuntimeCapability(rt: InstalledRuntime | null | undefined, capability: string): boolean {
+  const target = capability.trim().toLowerCase()
+  if (!target) return false
+  return rt?.manifest?.capabilities?.some((c) => c.trim().toLowerCase() === target) ?? false
+}
+
+export function resolveFyRunStatus(
+  runtimes?: readonly InstalledRuntime[] | null,
+  status?: FyRunStatus | null,
+): ResolvedFyRunStatus {
+  if (status) {
+    const state: ResolvedFyRunStatus['state'] = status.state === 'ready'
+      ? 'ready'
+      : status.state === 'failed'
+        ? 'failed'
+        : 'not_ready'
+    return {
+      runtime: status.runtime,
+      state,
+      macosQ35: Boolean(status[FYRUN_MACOS_CAPABILITY]),
+      reported: true,
+    }
+  }
+  const list = (runtimes ?? []).filter(isFyRunRuntime)
+  const runtime = list.find((rt) => rt.active) ?? list.find((rt) => !rt.bundled_with)
+  if (!runtime) {
+    return { state: 'not_ready', macosQ35: false, reported: false }
+  }
+  return {
+    runtime,
+    state: 'ready',
+    macosQ35: hasRuntimeCapability(runtime, FYRUN_MACOS_CAPABILITY),
+    reported: true,
+  }
+}
+
+export function hasFyRunMacOSRuntime(
+  runtimes?: readonly InstalledRuntime[] | null,
+  status?: FyRunStatus | null,
+): boolean {
+  const resolved = resolveFyRunStatus(runtimes, status)
+  return resolved.state === 'ready' && resolved.macosQ35
+}
+
+export function isFyRunMacOSActive(
+  runtimes?: readonly InstalledRuntime[] | null,
+  activeRuntime?: InstalledRuntime | null,
+  status?: FyRunStatus | null,
+): boolean {
+  if (isFyRunRuntime(activeRuntime) || hasFyRunMacOSRuntime(runtimes, status)) return true
+  if (activeRuntime && isDefaultRuntime(activeRuntime)) return false
+  return false
+}
+
+export function isFyRunPrimaryRuntime(
+  runtimes?: readonly InstalledRuntime[] | null,
+  activeRuntime?: InstalledRuntime | null,
+  status?: FyRunStatus | null,
+): boolean {
+  const resolved = resolveFyRunStatus(runtimes, status)
+  return resolved.reported && ((resolved.state === 'ready' && resolved.macosQ35) || resolved.runtime != null || !activeRuntime)
+}
+
+export function hasInstalledStambhaRuntime(runtimes?: readonly InstalledRuntime[] | null): boolean {
+  return (runtimes ?? []).some((rt) => rt.kind === STAMBHA_RUNTIME_KIND && !rt.bundled_with)
+}
+
+export function formatQemuVersion(raw?: string): string {
+  if (!raw) return ''
+  const cleaned = raw.replace(/^QEMU emulator version\s*/i, 'QEMU ').trim()
+  const m = /^(.*?)\s*\[(.+)\]$/.exec(cleaned)
+  return m ? `${m[1].trim()} · ${m[2].trim()}` : cleaned
+}
+
+export function formatRuntimeVersion(
+  rt?: InstalledRuntime | null,
+  labels?: { macosQ35Ready?: string; macosQ35Missing?: string },
+): string {
+  if (!rt) return ''
+  if (isFyRunRuntime(rt)) {
+    const name = rt.manifest?.name?.trim() || 'FyRun'
+    const api = rt.manifest?.runtime_api?.trim()
+    const capLabel = labels
+      ? (hasRuntimeCapability(rt, FYRUN_MACOS_CAPABILITY) ? labels.macosQ35Ready : labels.macosQ35Missing)
+      : ''
+    return [name, api ? `API ${api}` : '', capLabel].filter(Boolean).join(' · ')
+  }
+  const qemu = formatQemuVersion(rt.manifest?.qemu_version)
+  if (qemu) return qemu
+  const name = rt.manifest?.name?.trim()
+  const api = rt.manifest?.runtime_api?.trim()
+  return [name, api ? `API ${api}` : ''].filter(Boolean).join(' · ')
+}
+
+export const MIGRATION_GUIDANCE_BLOCKERS: readonly MigrationBlockerCode[] = [
+  'active_qemu_pid',
+  'legacy_suspend',
+  'mid_install_sata',
+  'disk_incompatible',
+  'custom_efi',
+]
+
+const MIGRATION_BLOCKER_KEYS: Record<MigrationBlockerCode, I18nKey> = {
+  fyrun_running: 'fyrunMigrationBlocker_fyrun_running',
+  active_qemu_pid: 'fyrunMigrationBlocker_active_qemu_pid',
+  legacy_suspend: 'fyrunMigrationBlocker_legacy_suspend',
+  mid_install_sata: 'fyrunMigrationBlocker_mid_install_sata',
+  disk_incompatible: 'fyrunMigrationBlocker_disk_incompatible',
+  custom_efi: 'fyrunMigrationBlocker_custom_efi',
+  invalid_opencore: 'fyrunMigrationBlocker_invalid_opencore',
+  unsupported_vm: 'fyrunMigrationBlocker_unsupported_vm',
+}
+
+export function migrationBlockerKey(blocker: MigrationBlockerCode | Pick<MigrationBlocker, 'code'>): I18nKey {
+  const code = typeof blocker === 'string' ? blocker : blocker.code
+  return MIGRATION_BLOCKER_KEYS[code]
 }
 
 export function runtimePackages(installed: InstalledRuntime[]) {

@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,7 +22,7 @@ const maxEarlyManagementFrames = 32
 type managementPeerAuth func(ctx context.Context, conn net.Conn, vmDir, qemuPath string) error
 
 // managementRelay 只过滤独立管理网卡的 DHCP 响应，桥接主网卡不经过此通道。
-// 与主桥接通道执行同等级的对端身份鉴权（AF_UNIX 对端 PID + QEMU 路径 + qemu.pid）。
+// 与主桥接通道共用进程、可执行文件和 VM 运行状态校验。
 type managementRelay struct {
 	out, in         net.Listener
 	outSock, inSock string
@@ -55,12 +57,29 @@ func listenManagementEndpoint(sockPath string, port int) (net.Listener, string, 
 	return l, sockPath, 0, nil
 }
 
+// VMConfig.QEMUPath is the launcher's runtime-only executable path for
+// both engines. Select the verifier before accepting any client. A missing
+// FyRun state must never fall back to a matching legacy pidfile.
+func managementVerifier(exe string) managementPeerAuth {
+	base := filepath.Base(exe)
+	if strings.EqualFold(base, "fyrun.exe") || strings.EqualFold(base, "fyrun") {
+		return packetbridge.AuthorizeFyRunPeer
+	}
+	if override := strings.TrimSpace(os.Getenv("REIMS_FYRUN_EXE")); override != "" {
+		path, err := filepath.Abs(override)
+		if err == nil && strings.EqualFold(filepath.Clean(exe), path) {
+			return packetbridge.AuthorizeFyRunPeer
+		}
+	}
+	return packetbridge.AuthorizeQEMUPeer
+}
+
 func newManagementRelay(outSock, inSock string, outPort, inPort int, vmDir, qemuPath string, authFn managementPeerAuth) (*managementRelay, error) {
 	if err := requireUnixManagement(outSock, inSock, outPort, inPort); err != nil {
 		return nil, err
 	}
 	if authFn == nil {
-		authFn = packetbridge.AuthorizeQEMUPeer
+		authFn = managementVerifier(qemuPath)
 	}
 	if vmDir == "" || qemuPath == "" {
 		return nil, networkmsg.Error("packet_peer", nil)

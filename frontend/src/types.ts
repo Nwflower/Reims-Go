@@ -55,6 +55,32 @@ export type DiagnosticsExportResult = Omit<Model<app.DiagnosticsExportResult>, '
 
 export type InstalledRuntime = Model<runtime.Installed>
 
+/** Matches internal/service/host.FyRunStatus JSON tags in DoctorSnapshot.FyRun. */
+export interface FyRunStatus {
+  runtime?: InstalledRuntime
+  state: 'ready' | 'not_ready' | 'failed' | (string & {})
+  'x86-macos-q35': boolean
+}
+
+/** Matches internal/macos/macosdriver.MigrationBlockerCode JSON tags. */
+export type MigrationBlockerCode =
+  | 'fyrun_running'
+  | 'active_qemu_pid'
+  | 'legacy_suspend'
+  | 'mid_install_sata'
+  | 'disk_incompatible'
+  | 'custom_efi'
+  | 'invalid_opencore'
+  | 'unsupported_vm'
+
+/** Matches internal/macos/macosdriver.MigrationBlocker JSON tags. */
+export interface MigrationBlocker {
+  code: MigrationBlockerCode
+  message: string
+  acknowledgeable?: boolean
+  choices?: string[]
+}
+
 export type RemoteRuntime = Model<runtime.Remote> & {
   channel: 'stable' | 'alpha'
 }
@@ -162,6 +188,7 @@ export type AppState = Omit<Model<app.AppState>, 'config' | 'host' | 'optimizati
   optimizations?: Optimization[]
   runtimes: InstalledRuntime[] | null
   active_runtime?: InstalledRuntime
+  fyrun?: FyRunStatus
   vms: VMListItem[] | null
   vm_list_error?: string
   agent_sessions?: AgentSessionView[]

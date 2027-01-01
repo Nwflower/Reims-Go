@@ -2,32 +2,32 @@ package archtest
 
 import (
 	"go/ast"
+	"go/parser"
 	"go/token"
+	"path"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// TestNeverWriteVMTomlDirectly enforces that upstream-managed vm.toml files are
-// written exclusively through `reims-ctl set`, never directly mutated by host
-// Go code.
+// Only registry owns both VM documents, including disposable registries.
 func TestNeverWriteVMTomlDirectly(t *testing.T) {
 	for _, s := range sources(t) {
-		if s.isTest() || isGeneratedGoSource(s) {
+		if s.isTest() || isGeneratedGoSource(s) || s.dir() == "internal/macos/registry" {
 			continue
 		}
 		vmTomlVars := collectVMTomlPathVars(s.file)
+		osName := findImportAlias(s.file, "os")
+		atomicName := findImportAlias(s.file, "github.com/Nwflower/reims-go/pkg/atomicfile")
 		ast.Inspect(s.file, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok || len(call.Args) == 0 {
 				return true
 			}
-			if !isFileWriteCall(call) {
-				return true
-			}
-			if exprReferencesVMToml(call.Args[0], vmTomlVars) {
+			target := fileWriteTarget(call, osName, atomicName)
+			if target != nil && exprReferencesVMToml(target, vmTomlVars) {
 				pos := fileSet.Position(call.Pos())
-				t.Errorf("%s:%d: direct write to vm.toml is forbidden; mutate upstream VM config through `reims-ctl set`", s.rel, pos.Line)
+				t.Errorf("%s:%d: write vm.toml and vms.toml only through internal/macos/registry", s.rel, pos.Line)
 			}
 			return true
 		})
@@ -72,7 +72,8 @@ func exprReferencesVMToml(expr ast.Expr, vars map[string]bool) bool {
 		case *ast.BasicLit:
 			if v.Kind == token.STRING {
 				if unq, err := strconv.Unquote(v.Value); err == nil {
-					if strings.EqualFold(unq, "vm.toml") || strings.HasSuffix(strings.ToLower(unq), "/vm.toml") || strings.HasSuffix(strings.ToLower(unq), `\vm.toml`) {
+					switch strings.ToLower(path.Base(strings.ReplaceAll(unq, `\`, "/"))) {
+					case "vm.toml", "vms.toml":
 						found = true
 					}
 				}
@@ -87,25 +88,55 @@ func exprReferencesVMToml(expr ast.Expr, vars map[string]bool) bool {
 	return found
 }
 
-func isFileWriteCall(call *ast.CallExpr) bool {
+func fileWriteTarget(call *ast.CallExpr, osName, atomicName string) ast.Expr {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
-		return false
+	if !ok || len(call.Args) == 0 {
+		return nil
 	}
 	pkg, ok := sel.X.(*ast.Ident)
 	if !ok {
-		return false
+		return nil
 	}
-	switch pkg.Name + "." + sel.Sel.Name {
-	case "os.WriteFile", "os.Create", "atomicfile.Write", "atomicfile.WriteJSON", "pkgatomic.Write", "pkgatomic.WriteJSON":
-		return true
-	case "os.OpenFile":
-		if len(call.Args) < 2 {
-			return false
+	if pkg.Name == atomicName && (sel.Sel.Name == "Write" || sel.Sel.Name == "WriteJSON") {
+		return call.Args[0]
+	}
+	if pkg.Name != osName {
+		return nil
+	}
+	switch sel.Sel.Name {
+	case "WriteFile", "Create", "Truncate":
+		return call.Args[0]
+	case "OpenFile":
+		if len(call.Args) >= 2 && exprHasWriteFlag(call.Args[1]) {
+			return call.Args[0]
 		}
-		return exprHasWriteFlag(call.Args[1])
+	case "Rename", "Link", "Symlink":
+		if len(call.Args) >= 2 {
+			return call.Args[1]
+		}
 	}
-	return false
+	return nil
+}
+
+func TestVMTomlWriteTargets(t *testing.T) {
+	for expression, want := range map[string]bool{
+		`fs.WriteFile(filepath.Join(dir, "vm.toml"), data, 0600)`:      true,
+		`safe.Write("config/reims-ctl/vms.toml", data, 0600)`:          true,
+		`fs.OpenFile("D:\\VM\\VMS.TOML", fs.O_CREATE|fs.O_RDWR, 0600)`: true,
+		`fs.Rename(tmp, "vm.toml")`:                                    true,
+		`fs.OpenFile("vm.toml", fs.O_RDONLY, 0)`:                       false,
+		`safe.Write("vms.toml.lock", data, 0600)`:                      false,
+		`safe.Write("xvm.toml", data, 0600)`:                           false,
+	} {
+		e, err := parser.ParseExpr(expression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := fileWriteTarget(e.(*ast.CallExpr), "fs", "safe")
+		if got := target != nil && exprReferencesVMToml(target, nil); got != want {
+			t.Errorf("%s matched=%v, want %v", expression, got, want)
+		}
+	}
 }
 
 func exprHasWriteFlag(expr ast.Expr) bool {

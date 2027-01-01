@@ -1,4 +1,4 @@
-// Package console serializes host-owned QMP console operations per VM.
+// Package console serializes host-owned console operations per VM.
 package console
 
 import (
@@ -40,6 +40,8 @@ const (
 type Manager struct {
 	locks       syncutil.KeyedMutex
 	dial        func(context.Context, string) (qmpSession, error)
+	resolve     func(context.Context, string) string
+	fyRun       func(string) FyRunClient
 	idleTimeout time.Duration
 	maxLifetime time.Duration
 
@@ -47,6 +49,7 @@ type Manager struct {
 	closed      bool
 	nextGen     uint64
 	sessions    map[string]*idleSession
+	inputs      map[string]*fyRunState
 	generations map[string]uint64
 }
 
@@ -76,9 +79,30 @@ func NewManager() *Manager { return &Manager{} }
 
 // NewManagerWithResolver consults the active runtime only on a fresh dial.
 func NewManagerWithResolver(resolve func(context.Context, string) string) *Manager {
-	return &Manager{dial: func(ctx context.Context, dir string) (qmpSession, error) {
-		return qmp.Dial(ctx, "unix", resolve(ctx, dir))
-	}}
+	m := NewManager()
+	m.resolve = resolve
+	return m
+}
+
+func (m *Manager) dialSession(ctx context.Context, dir string) (qmpSession, error) {
+	if m.dial != nil {
+		return m.dial(ctx, dir)
+	}
+	if m.resolve == nil {
+		return qmp.Dial(ctx, "unix", (qmp.SocketLocation{Directory: dir}).Resolve())
+	}
+	addr := m.resolve(ctx, dir)
+	if endpoint, ok := fyRunEndpoint(addr); ok {
+		if m.fyRun == nil || endpoint == "" {
+			return nil, errors.New("FyRun console endpoint or client unavailable")
+		}
+		client := m.fyRun(endpoint)
+		if client == nil {
+			return nil, errors.New("FyRun console client unavailable")
+		}
+		return &fyRunSession{ctx: ctx, fyRunState: &fyRunState{client: client, endpoint: endpoint}}, nil
+	}
+	return qmp.Dial(ctx, "unix", addr)
 }
 
 // WithVM serializes a lifecycle operation with computer-use requests for the
@@ -87,7 +111,7 @@ func (m *Manager) WithVM(ctx context.Context, vmDir string, operation func(conte
 	return m.withVM(ctx, vmDir, operation)
 }
 
-// Forget releases any cached idle QMP session for the VM. It respects the
+// Forget releases held FyRun inputs and any idle QMP session. It respects the
 // active WithVM lock scope, so lifecycle hooks may call it from inside a VM
 // operation without deadlocking.
 func (m *Manager) Forget(ctx context.Context, vmDir string) error {
@@ -100,17 +124,18 @@ func (m *Manager) Forget(ctx context.Context, vmDir string) error {
 		return err
 	}
 	defer release()
-	m.evictSession(key)
-	return nil
+	return m.evictSession(key)
 }
 
-// Close releases every cached idle QMP session and prevents further caching.
+// Close releases held FyRun inputs and idle QMP sessions and prevents caching.
 func (m *Manager) Close() {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	m.closed = true
+	inputs := m.inputs
+	m.inputs = nil
 	drained := make([]qmpSession, 0, len(m.sessions))
 	for key, session := range m.sessions {
 		if session.timer != nil {
@@ -124,6 +149,9 @@ func (m *Manager) Close() {
 	m.mu.Unlock()
 	for _, conn := range drained {
 		_ = conn.Close()
+	}
+	for _, state := range inputs {
+		_ = state.releaseAll()
 	}
 }
 
@@ -217,7 +245,17 @@ func (m *Manager) expireSession(key string, gen uint64) {
 	_ = session.conn.Close()
 }
 
-func (m *Manager) evictSession(key string) {
+func (m *Manager) evictSession(key string) error {
+	m.mu.Lock()
+	state := m.inputs[key]
+	delete(m.inputs, key)
+	m.mu.Unlock()
+	// A bound release checks the current console generation. Invalidate
+	// it only after the release, while the VM lock still excludes new work.
+	var err error
+	if state != nil {
+		err = state.releaseAll()
+	}
 	m.mu.Lock()
 	if m.generations == nil {
 		m.generations = make(map[string]uint64)
@@ -227,9 +265,10 @@ func (m *Manager) evictSession(key string) {
 	if conn, _ := m.takeSession(key); conn != nil {
 		_ = conn.Close()
 	}
+	return err
 }
 
-// Screendump writes one PPM frame while holding the VM's console lock.
+// Screendump writes one frame and returns its format under the VM's console lock.
 func (m *Manager) Screendump(ctx context.Context, vmDir, path string) (string, error) {
 	var format string
 	err := m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
@@ -245,7 +284,14 @@ func (m *Manager) ScreendumpDisplay(ctx context.Context, vmDir, path, device str
 	var format string
 	err := m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
 		var err error
-		format, err = qmp.ScreendumpDisplay(conn, path, device, head)
+		if fy, ok := fyRunConn(conn); ok {
+			if head != 0 || (device != "" && device != "gfx") {
+				return errors.New("FyRun supports only the primary display")
+			}
+			format, err = fy.Screendump(path)
+		} else {
+			format, err = qmp.ScreendumpDisplay(conn, path, device, head)
+		}
 		return err
 	})
 	return format, err
@@ -406,12 +452,27 @@ func (m *Manager) PressKey(ctx context.Context, vmDir, key string, modifiers ...
 	}
 	normalizedModifiers := make([]string, len(modifiers))
 	for i, modifier := range modifiers {
+		if code, ok := domModifiers[strings.ToLower(strings.TrimSpace(modifier))]; ok {
+			modifier = code
+		}
 		normalizedModifiers[i], err = qmp.NormalizeModifier(modifier)
 		if err != nil {
 			return err
 		}
 	}
 	return m.pressCombo(ctx, vmDir, key, normalizedModifiers)
+}
+
+// PressKey validates modifiers before selecting a transport. Normalize
+// physical DOM names here so the side survives QKeyCode validation.
+var domModifiers = map[string]string{
+	"controlleft": "ctrl", "controlright": "ctrl_r",
+	"shiftleft": "shift", "shiftright": "shift_r",
+	"altleft": "alt", "altright": "alt_r",
+	"optionleft": "alt", "optionright": "alt_r",
+	"metaleft": "meta_l", "metaright": "meta_r",
+	"cmdleft": "meta_l", "cmdright": "meta_r",
+	"commandleft": "meta_l", "commandright": "meta_r",
 }
 
 func NormalizeHeldKey(key string) (string, error) { return qmp.NormalizeHeldKey(key) }
@@ -458,12 +519,6 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 	// QEMU serves one QMP client at a time. Both locks stay held through the
 	// operation and release when it returns; an idle cached session holds no
 	// lock and is closed on expiry or before any VM lifecycle operation.
-	dial := m.dial
-	if dial == nil {
-		dial = func(ctx context.Context, vmDir string) (qmpSession, error) {
-			return qmp.Dial(ctx, "unix", (qmp.SocketLocation{Directory: vmDir}).Resolve())
-		}
-	}
 	binding, _ := ctx.Value(bindingKey{}).(binding)
 	if err := binding.check(ctx); err != nil {
 		return err
@@ -489,7 +544,7 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 		}
 	}
 	dialSpan := vmtrace.StartSpan(ctx, vmtrace.ConsoleQMPDial)
-	conn, err := dial(ctx, vmDir)
+	conn, err := m.dialSession(ctx, vmDir)
 	dialSpan.End()
 	if err != nil {
 		return err
@@ -497,6 +552,9 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 	if err := binding.check(ctx); err != nil {
 		_ = conn.Close()
 		return err
+	}
+	if fy, ok := conn.(*fyRunSession); ok {
+		return m.runFyRun(key, fy, binding, operation)
 	}
 	if binding.instance != "" {
 		conn = &boundConn{conn, binding.instance}
@@ -615,7 +673,7 @@ func (m *Manager) withVM(ctx context.Context, vmDir string, operation func(conte
 		return err
 	}
 	if m.hasLockScope(ctx, key) {
-		m.evictSession(key)
+		_ = m.evictSession(key)
 		return operation(ctx)
 	}
 	release, err := m.acquire(ctx, vmDir)
@@ -623,7 +681,7 @@ func (m *Manager) withVM(ctx context.Context, vmDir string, operation func(conte
 		return err
 	}
 	defer release()
-	m.evictSession(key)
+	_ = m.evictSession(key)
 	scope := &lockScope{manager: m, key: key}
 	scope.active.Store(true)
 	defer scope.active.Store(false)

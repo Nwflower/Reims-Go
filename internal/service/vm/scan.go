@@ -68,6 +68,12 @@ func Recheck(ctx context.Context, key InventoryKey) ([]driver.VMListItem, error)
 		return nil, err
 	}
 	rows, err := ListItems(ctx, key.Service)
+	for i := range rows {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		rows[i], _ = resolveProcess(rows[i])
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -90,7 +96,7 @@ func (s *Scanner) List(ctx context.Context, sample Observation) Scan {
 		s.pending[key] = f
 		go func() {
 			defer cancel()
-			f.scan.Rows, f.scan.Err = ListItems(work, key.Service)
+			f.scan.Rows, f.scan.Err = Recheck(work, key)
 			s.mu.Lock()
 			if s.pending[key] == f {
 				delete(s.pending, key)

@@ -8,7 +8,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
-	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
 func guestLocale(cb builtin.HostCallbacks) i18n.Locale {
@@ -72,7 +71,7 @@ func Definition(ver string, cb builtin.HostCallbacks, desired bool) plugin.Plugi
 			Contributes: plugin.Contributes{GuestDrivers: []plugin.GuestDriverContribution{{
 				ID:              IDDriver,
 				Name:            plugin.LocalizedText{ZhCN: "macOS (Reims vGPU)", EnUS: "macOS (Reims vGPU)"},
-				RuntimeKind:     rt.DefaultKind,
+				RuntimeKind:     macosdriver.NewReimsMacOSDriver(cb.GetConfig).RuntimeKind(),
 				RuntimeAPIRange: "^1.0.0",
 				Capabilities:    macosdriver.ReimsMacOSCapabilities,
 				VMRoots:         []string{"data/reims-ctl/vms"},
@@ -124,6 +123,7 @@ func Definition(ver string, cb builtin.HostCallbacks, desired bool) plugin.Plugi
 		Activate: func(ctx context.Context, sc *plugin.Scope) error {
 			drv := macosdriver.NewReimsMacOSDriver(cb.GetConfig, macosdriver.Options{
 				OwnerID:                ID,
+				FyRunAdapter:           &builtin.FyRunAdapter{Registry: sc.Registry(), Callbacks: cb},
 				ManagedByDesktop:       cb.StartColdReboot != nil,
 				WHPXFallbackEnabled:    func() bool { return settingOn(cb, SettingWHPXFallback) },
 				ColdRebootEnabled:      func() bool { return settingOn(cb, SettingWin10ColdReboot) },

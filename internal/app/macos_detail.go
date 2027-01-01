@@ -3,13 +3,19 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/fyrun"
+	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -32,11 +38,10 @@ func (a *App) GetVMDetail(name string) (reims.VMDetail, error) {
 }
 
 func (a *App) GetVMExtraDevices(name string) ([]reims.ExtraDevice, error) {
-	c, err := a.client()
-	if err != nil {
+	if err := a.requireMacOSEnabled(); err != nil {
 		return nil, err
 	}
-	vm, err := c.Show(a.baseCtx(), name)
+	vm, err := a.nativeMacOSDetail(a.baseCtx(), name)
 	if err != nil {
 		return nil, err
 	}
@@ -44,6 +49,9 @@ func (a *App) GetVMExtraDevices(name string) ([]reims.ExtraDevice, error) {
 }
 
 func (a *App) ChangeVMExtraDevice(name, action, value string) ([]reims.ExtraDevice, error) {
+	if a.usesFyRunMacOS() {
+		return nil, errors.New("extra QEMU devices are not supported by the FyRun runtime")
+	}
 	end, err := a.beginVMStart()
 	if err != nil {
 		return nil, err
@@ -78,6 +86,9 @@ func (a *App) ChangeVMExtraDevice(name, action, value string) ([]reims.ExtraDevi
 }
 
 func (a *App) GetVMUSB(name string) (reims.USBStatus, error) {
+	if a.usesFyRunMacOS() {
+		return reims.USBStatus{Message: "Host USB passthrough is not supported by the FyRun runtime."}, nil
+	}
 	c, err := a.client()
 	if err != nil {
 		return reims.USBStatus{}, err
@@ -88,6 +99,9 @@ func (a *App) GetVMUSB(name string) (reims.USBStatus, error) {
 }
 
 func (a *App) SetVMUSB(name, id string, selected bool) (reims.USBStatus, error) {
+	if a.usesFyRunMacOS() {
+		return reims.USBStatus{}, errors.New("host USB passthrough is not supported by the FyRun runtime")
+	}
 	releaseStart, err := a.beginVMStart()
 	if err != nil {
 		return reims.USBStatus{}, err
@@ -145,14 +159,30 @@ func (a *App) populateMacOSDisplaySettings(detail *reims.VMDetail, pid int, samp
 	detail.NativeWindowAspectLock = a.nativeAspectLockedLocked(vmKey(detail.Name), detail.Directory, detail.State, pid, sampledAt)
 }
 
-func (a *App) macOSAspectLockResolution(name string) (string, error) {
+func (a *App) usesFyRunMacOS() bool {
+	drv := a.driverFor(driver.VMInfo{DriverID: guest.IDDriver})
+	return drv != nil && drv.RuntimeKind() == rt.FyRunKind
+}
+
+func (a *App) nativeMacOSDetail(ctx context.Context, name string) (reims.VMDetail, error) {
+	if drv := a.driverFor(driver.VMInfo{DriverID: guest.IDDriver}); drv != nil && drv.RuntimeKind() == rt.FyRunKind {
+		vm, err := drv.Show(ctx, name)
+		if err != nil {
+			return reims.VMDetail{}, err
+		}
+		return macOSDetailFromVMInfo(vm)
+	}
 	c, err := a.client()
 	if err != nil {
-		return "", err
+		return reims.VMDetail{}, err
 	}
+	return c.Show(ctx, name)
+}
+
+func (a *App) macOSAspectLockResolution(name string) (string, error) {
 	ctx, cancel := context.WithTimeout(a.baseCtx(), 10*time.Second)
 	defer cancel()
-	detail, err := c.Show(ctx, name)
+	detail, err := a.nativeMacOSDetail(ctx, name)
 	if err != nil {
 		return "", err
 	}
@@ -203,4 +233,69 @@ func stateVMs(items []driver.VMListItem, migrating bool) []VMListItem {
 		out[i].MacOSVersion = getVMMacOS(item)
 	}
 	return out
+}
+
+func macOSBusy(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	st, err := (startprep.MutationGuard{}).Inspect(dir)
+	if err != nil || st.Running() || st.Suspended() {
+		return true
+	}
+	manager := fyrun.Manager{}
+	if manager.CheckStopped(dir) != nil {
+		return true
+	}
+	snapshot, err := manager.InspectSuspendState(dir)
+	return snapshot != nil || err != nil
+}
+
+// checkLiveMacOSVMsStopped re-verifies live VM power/suspend state directly
+// against the source data folder while holding the final cross-process
+// migration locks (after plugins were shut down in Phase 2), covering Reims
+// vGPU, FyRun, built-in Stambha, and native Apple VZ inventories.
+func (a *App) checkLiveMacOSVMsStopped(ctx context.Context, loc i18n.Locale, cfg *config.Config, prevVMs []driver.VMInfo) error {
+	for _, vm := range prevVMs {
+		if vm.Directory != "" && (reims.HasSuspendState(vm.Directory) || (vm.DriverID == guest.IDDriver && liveFyRunPID(vm.Directory) > 0)) {
+			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
+		}
+	}
+	// Check every built-in VM inventory (including native apple-vz) so VMs
+	// started directly by CLI between Phase 1 and Phase 3 cannot be relocated
+	// while running or in an unverified state.
+	for _, inv := range guest.VMInventories() {
+		if inv.DriverID == guest.IDDriver && !fyRunMacOSHost() {
+			active, err := rt.ResolveActive(cfg)
+			if err == nil && active != nil {
+				listCtx, cancel := context.WithTimeout(ctx, quitVMTimeout)
+				vms, lerr := reims.NewClient(cfg, *active).List(listCtx)
+				cancel()
+				if lerr != nil {
+					return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, lerr)
+				}
+				for _, vm := range vms {
+					if vm.State != "stopped" || (vm.PID != nil && *vm.PID > 0) || (vm.Dir != "" && reims.HasSuspendState(vm.Dir)) {
+						return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
+					}
+				}
+				continue
+			}
+		}
+		vms, err := inv.List(cfg.DataRoot)
+		if err != nil {
+			return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, err)
+		}
+		for _, vm := range vms {
+			busy := vm.State != "stopped" || (vm.PID != nil && *vm.PID > 0) || (vm.Directory != "" && reims.HasSuspendState(vm.Directory))
+			if inv.DriverID == guest.IDDriver {
+				// The registry alone has no power-state column.
+				busy = macOSBusy(vm.Directory)
+			}
+			if busy {
+				return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
+			}
+		}
+	}
+	return nil
 }

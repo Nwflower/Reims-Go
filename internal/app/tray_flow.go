@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
-	rt "github.com/Nwflower/reims-go/internal/runtime"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/tray"
 )
@@ -36,7 +35,7 @@ func (a *App) startTray() {
 			transitions := maps.Clone(a.vm.transitions)
 			a.mu.Unlock()
 			canSuspend := false
-			if active, err := rt.ResolveActive(&cfgCopy); err == nil && active != nil {
+			if active, err := macOSRuntime(&cfgCopy); err == nil && active != nil {
 				canSuspend = active.Manifest.HasCapability("vm-suspend")
 			}
 			if cached == nil || invalid {

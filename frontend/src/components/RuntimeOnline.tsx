@@ -2,9 +2,15 @@ import { CircuitBoard, Cpu, Download, ExternalLink, PackagePlus, Pause, RefreshC
 import React, { useEffect, useState } from 'react'
 import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
-import { describeRuntimeStatus, runtimePackages } from '../lib/runtimeStatus'
+import {
+  describeRuntimeStatus,
+  formatQemuVersion,
+  formatRuntimeVersion,
+  resolveFyRunStatus,
+  runtimePackages,
+} from '../lib/runtimeStatus'
 import { hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
-import { InstalledRuntime, Locale, RemoteRuntime, Task } from '../types'
+import { FyRunStatus, InstalledRuntime, Locale, RemoteRuntime, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { Segmented, Switch } from '../ui/settings'
 import { api } from '../wails'
@@ -14,6 +20,8 @@ interface Props {
   locale: Locale
   channel: 'stable' | 'alpha'
   installed: InstalledRuntime[]
+  fyrun?: FyRunStatus | null
+  fyrunPrimary?: boolean
   task: Task | null
   onChannel: (alpha: boolean) => void
   onInstall: (commit: string) => void
@@ -24,11 +32,55 @@ interface Props {
 
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.ceil(b / 1e6)} MB`)
 
-export function formatQemuVersion(raw?: string): string {
-  if (!raw) return ''
-  const cleaned = raw.replace(/^QEMU emulator version\s*/i, 'QEMU ').trim()
-  const m = /^(.*?)\s*\[(.+)\]$/.exec(cleaned)
-  return m ? `${m[1].trim()} · ${m[2].trim()}` : cleaned
+interface FyRunRowProps {
+  locale: Locale
+  installed?: readonly InstalledRuntime[] | null
+  fyrun?: FyRunStatus | null
+}
+
+function describeFyRunRow(
+  locale: Locale,
+  installed?: readonly InstalledRuntime[] | null,
+  fyrun?: FyRunStatus | null,
+) {
+  const tr = (k: I18nKey) => t(locale, k)
+  const info = resolveFyRunStatus(installed, fyrun)
+  const badgeClass = info.state === 'ready' && info.macosQ35 ? 'badge-ok' : info.state === 'not_ready' ? '' : 'badge-warn'
+  const badgeKey: I18nKey = info.state === 'ready'
+    ? (info.macosQ35 ? 'fyrunMacOSQ35Ready' : 'fyrunMacOSQ35Missing')
+    : info.state === 'failed'
+      ? 'fyrunRuntimeFailed'
+      : 'fyrunRuntimeMissing'
+  const hintKey: I18nKey = info.state === 'ready'
+    ? (info.macosQ35 ? 'fyrunMacOSQ35ReadyHint' : 'fyrunMacOSQ35MissingHint')
+    : info.state === 'failed'
+      ? 'fyrunRuntimeFailedHint'
+      : 'fyrunRuntimeMissingHint'
+  return {
+    info,
+    badgeClass,
+    badgeText: tr(badgeKey),
+    subtitle: [formatRuntimeVersion(info.runtime), tr(hintKey)].filter(Boolean).join(' · '),
+  }
+}
+
+export const FyRunStatusRow: React.FC<FyRunRowProps> = ({ locale, installed, fyrun }) => {
+  const { info, badgeClass, badgeText, subtitle } = describeFyRunRow(locale, installed, fyrun)
+  if (!info.reported) return null
+  return (
+    <div className="row">
+      <div className="row-main">
+        <div className="row-title">
+          <span>{t(locale, 'fyrunRuntimeLabel')}</span>
+          {info.runtime?.commit && (
+            <span className="mono runtime-version" title={info.runtime.commit}>{info.runtime.commit}</span>
+          )}
+          <span className={`badge rg-p-badge${badgeClass ? ` ${badgeClass}` : ''}`}>{badgeText}</span>
+        </div>
+        <div className="row-sub">{subtitle}</div>
+      </div>
+    </div>
+  )
 }
 
 const armRelease = 'https://github.com/Nwflower/Reims-Go/releases/tag/arm-preview-v0.2.16-arm.1'
@@ -117,13 +169,14 @@ export function RuntimeGraphicsModes({ locale, provider, legacy, onActivate }: M
  * The runtime rows: the active runtime and whether it is current (or, with
  * none installed, the newest release to install), then the alpha switch.
  */
-export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, task, onChannel, onInstall, onActivate, onCancel, onLatestCommit }) => {
+export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, fyrun, fyrunPrimary = false, task, onChannel, onInstall, onActivate, onCancel, onLatestCommit }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [remote, setRemote] = useState<RemoteRuntime[] | null>(null)
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
 
   useEffect(() => {
+    if (fyrunPrimary) return
     let live = true
     setRemote(null)
     setError('')
@@ -131,17 +184,40 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
       .then((list) => { if (live) setRemote(list ?? []) })
       .catch((e) => { if (live) setError(String(e).replace(/^Error:\s*/, '')) })
     return () => { live = false }
-  }, [channel, task?.status === 'done', reload])
+  }, [fyrunPrimary, channel, task?.status === 'done', reload])
 
   const latest = remote?.[0]
   const { active, latestCommit, activeIsLatest, updatable, switchRecommended } = describeRuntimeStatus(installed, latest)
-  const qemuVersion = formatQemuVersion(active?.manifest.qemu_version)
-  const activePackage = active && runtimePackages(installed).find(({ runtime, legacy }) => legacy && runtime.commit === (active.bundled_with || active.commit))
-  const running = task?.status === 'running'
 
   useEffect(() => {
-    onLatestCommit?.(latestCommit)
-  }, [latestCommit, onLatestCommit])
+    if (!fyrunPrimary) onLatestCommit?.(latestCommit)
+  }, [fyrunPrimary, latestCommit, onLatestCommit])
+
+  if (fyrunPrimary) {
+    const { info, badgeClass, badgeText, subtitle } = describeFyRunRow(locale, installed, fyrun)
+    return (
+      <div className="row runtime-heading">
+        <span className="runtime-arch-icon" aria-hidden="true"><Cpu size={19} /></span>
+        <div className="row-main">
+          <div className="row-title">
+            <h3>{tr('fyrunRuntimeLabel')}</h3>
+            {info.runtime?.commit && (
+              <span className="mono runtime-version" title={info.runtime.commit}>{info.runtime.commit}</span>
+            )}
+            <span className={`badge rg-p-badge${badgeClass ? ` ${badgeClass}` : ''}`}>{badgeText}</span>
+          </div>
+          <div className="row-sub">{subtitle}</div>
+        </div>
+      </div>
+    )
+  }
+
+  const runtimeMeta = formatRuntimeVersion(active, {
+    macosQ35Ready: tr('fyrunMacOSQ35Ready'),
+    macosQ35Missing: tr('fyrunMacOSQ35Missing'),
+  })
+  const activePackage = active && runtimePackages(installed).find(({ runtime, legacy }) => legacy && runtime.commit === (active.bundled_with || active.commit))
+  const running = task?.status === 'running'
 
   let sub: React.ReactNode
   if (running && task) {
@@ -149,11 +225,11 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
   } else if (switchRecommended && active && latest) {
     sub = (
       <div className="row-sub">
-        {[qemuVersion, tr('runtimeRecommendLatest', { v: latest.commit })].filter(Boolean).join(' · ')}
+        {[runtimeMeta, tr('runtimeRecommendLatest', { v: latest.commit })].filter(Boolean).join(' · ')}
       </div>
     )
   } else if (active && !updatable) {
-    sub = qemuVersion && <div className="row-sub">{qemuVersion}</div>
+    sub = runtimeMeta && <div className="row-sub">{runtimeMeta}</div>
   } else if (error) {
     const isRateLimit = /rate limit|HTTP 403|HTTP 429/i.test(error)
     const msg = isRateLimit ? tr('runtimeLookupRateLimit') : `${tr('runtimeLookupFailed')}: ${error}`
@@ -205,6 +281,7 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
           ) : null}
         </div>
       </div>
+      <FyRunStatusRow locale={locale} installed={installed} fyrun={fyrun} />
       {activePackage?.legacy && (
         <div className="row runtime-mode-row">
           <div className="row-main">

@@ -11,6 +11,7 @@ import (
 type Snapshot struct {
 	Installed []Installed
 	Active    *Installed
+	FyRun     *Installed
 }
 
 // LoadSnapshot scans once, using the same selection for the list and resolution.
@@ -30,5 +31,8 @@ func loadSnapshot(cfg *config.Config, read func(string) (Manifest, error)) (Snap
 	if errors.Is(err, ErrNoActiveRuntime) {
 		err = nil
 	}
-	return Snapshot{Installed: all, Active: active}, err
+	// Resolve independently so even a damaged default bundle cannot hide a
+	// usable FyRun installation. Both selections see the same inventory.
+	fyrun, _ := resolveInstalled(cfg, state, all, FyRunKind, false)
+	return Snapshot{Installed: all, Active: active, FyRun: fyrun}, err
 }

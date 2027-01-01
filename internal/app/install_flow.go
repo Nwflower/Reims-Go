@@ -80,8 +80,16 @@ func (a *App) EnterRecovery(name string) error {
 	return nil
 }
 
+func (a *App) installVMRunning(ctx context.Context, d reims.VMDetail) bool {
+	if a.usesFyRunMacOS() {
+		return d.State == "running" || liveFyRunPID(d.Directory) > 0
+	}
+	c, err := a.client()
+	return d.State == "running" || err == nil && c.IsRunning(ctx, d)
+}
+
 // AttachInstaller attaches an installer/recovery image to the VM for its next
-// start (`reims-ctl insert NAME PATH`). When installerPath is empty, the newest
+// start. When installerPath is empty, the newest
 // complete cached installer in the installers directory is used. Returns the
 // attached file's base name.
 func (a *App) AttachInstaller(name, installerPath string) (string, error) {
@@ -90,11 +98,7 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 		return "", err
 	}
 	defer release()
-	c, err := a.client()
-	if err != nil {
-		return "", err
-	}
-	d, err := c.Show(a.baseCtx(), name)
+	d, err := a.nativeMacOSDetail(a.baseCtx(), name)
 	if err != nil {
 		return "", err
 	}
@@ -123,7 +127,7 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if c.IsRunning(ctx, d) {
+	if a.installVMRunning(ctx, d) {
 		a.mu.Lock()
 		a.vm.appendPendingChanges(vmKey(name), PendingChange{
 			Field: "installer",
@@ -259,18 +263,14 @@ func (a *App) FinishInstall(name string) error {
 }
 
 // UpgradeDiskToNVMe switches an existing installed VM from legacy SATA/AHCI to
-// NVMe via `reims-ctl set --disk-controller nvme` (applies at next start if running).
+// NVMe (applies at next start if running).
 func (a *App) UpgradeDiskToNVMe(name string) error {
 	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
 	defer release()
-	c, err := a.client()
-	if err != nil {
-		return err
-	}
-	d, err := c.Show(a.baseCtx(), name)
+	d, err := a.nativeMacOSDetail(a.baseCtx(), name)
 	if err != nil {
 		return err
 	}
@@ -285,7 +285,7 @@ func (a *App) UpgradeDiskToNVMe(name string) error {
 	if _, err = svc.InvokeAction(ctx, driver.NewVMRef("", name), "upgrade_nvme", nil); err != nil {
 		return err
 	}
-	if c.IsRunning(ctx, d) {
+	if a.installVMRunning(ctx, d) {
 		a.mu.Lock()
 		a.vm.appendPendingChanges(vmKey(name), PendingChange{
 			Field: "disk_controller",

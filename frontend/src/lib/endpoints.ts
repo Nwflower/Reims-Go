@@ -6,8 +6,13 @@ import type { InstalledRuntime, VMDetail, VMEndpoint, VMInfo, VMListItem } from 
 
 const APPLE_VZ_DRIVER = 'builtin.driver.apple-vz'
 const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
+const LINUX_FYRUN_DRIVER_ID = 'reims.driver.linux-fyrun'
 export const STAMBHA_DRIVER_ID = 'builtin.driver.stambha'
 export const STAMBHA_RUNTIME_KIND = 'stambha-hosted'
+export const FYRUN_RUNTIME_KIND = 'fyrun'
+export const FYRUN_MACOS_CAPABILITY = 'x86-macos-q35'
+
+export type VMLogMode = 'app' | 'serial' | 'fyrun' | 'driver'
 
 export function hasStambhaRuntime(runtimes?: InstalledRuntime[] | null): boolean {
   return runtimes?.some((rt) => rt.kind === STAMBHA_RUNTIME_KIND && rt.manifest.runtime_api === '0.1.0') ?? false
@@ -24,7 +29,7 @@ export function isMacOSDriver(driverID?: string | null): boolean {
 
 export function canShowMacOSRestorePoints(detail: Pick<VMDetail, 'disk' | 'has_installer' | 'recovery_mode'> | null): boolean {
   if (!detail || detail.has_installer || detail.recovery_mode) return false
-  // reims-ctl appends the format and controller to the disk path for display.
+  // Backend detail formatting may append format/controller metadata in parentheses.
   const diskPath = (detail.disk ?? '').trim().replace(/ \([^()]*\)$/, '').trim()
   return /\.qcow2$/i.test(diskPath)
 }
@@ -62,13 +67,35 @@ export function driverRunnerReady(driverID?: string, host?: HostPlatform): boole
   return true
 }
 
+function isFyRunDriver(driverID?: string | null): boolean {
+  return !!driverID && (driverID === LINUX_FYRUN_DRIVER_ID || driverID.endsWith('-fyrun'))
+}
+
+/** Picks the log tab presentation for the selected VM (FyRun, legacy QEMU, or hosted driver). */
+export function resolveVMLogMode(opts: {
+  selectedVM?: Pick<VMListItem, 'driver_id' | 'state' | 'capabilities'> | null
+  selectedIsMacOS: boolean
+  driverLogMode: 'app' | 'serial' | 'driver'
+  fyrunMacOSActive: boolean
+}): VMLogMode {
+  const { selectedVM, selectedIsMacOS, driverLogMode, fyrunMacOSActive } = opts
+  if (!selectedVM || selectedVM.state === 'driver_unavailable') return 'app'
+  if (selectedIsMacOS) {
+    return fyrunMacOSActive || hasCap(selectedVM.capabilities, FYRUN_RUNTIME_KIND) ? 'fyrun' : 'serial'
+  }
+  if (driverLogMode === 'serial' && isFyRunDriver(selectedVM.driver_id)) {
+    return 'fyrun'
+  }
+  return driverLogMode
+}
+
 /** The desktop agent currently accepts the Linux FyRun configuration format. */
 export function canStartNativeMode(
   vm: Pick<VMListItem, 'driver_id' | 'state' | 'headless' | 'capabilities'> | VMInfo | null | undefined,
   state: string | undefined,
   features: Pick<VMFeatures, 'runnerReady' | 'window'>,
 ): boolean {
-  return vm?.driver_id === 'reims.driver.linux-fyrun' && vm.state === 'stopped' && state === 'stopped'
+  return vm?.driver_id === LINUX_FYRUN_DRIVER_ID && vm.state === 'stopped' && state === 'stopped'
     && !vm.headless && features.runnerReady && features.window && hasCap(vm.capabilities, 'native_display')
 }
 

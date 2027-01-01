@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -94,7 +93,7 @@ func newHotFixture(t *testing.T, perms ...string) *hotFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	m := console.NewManagerWithResolver(func(context.Context, string) string { return sock })
+	m := newComputerUseService(func(context.Context, string) string { return sock })
 	t.Cleanup(m.Close)
 	if err := mgr.Registry().Register(plugin.PluginDef{
 		Manifest: plugin.Manifest{ID: "test.console.service", Version: "1.0.0", Provides: []plugin.ServiceProvision{{Service: builtin.ServiceComputerUse, Version: "1.0.0"}}},

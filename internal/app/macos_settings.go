@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -68,6 +66,10 @@ func (a *App) validateCreate(ctx context.Context, opts reims.CreateOpts) []reims
 }
 
 func (a *App) PreviewCreate(opts reims.CreateOpts) (string, error) {
+	if a.usesFyRunMacOS() {
+		data, err := json.MarshalIndent(opts, "", "  ")
+		return string(data), err
+	}
 	if !a.dataRootUsable() {
 		return reims.PreviewCreateCommandWithCapture(opts, false)
 	}
@@ -77,6 +79,9 @@ func (a *App) PreviewCreate(opts reims.CreateOpts) (string, error) {
 }
 
 func runtimeAllowsCapture(active rt.Installed) bool {
+	if active.Kind == rt.FyRunKind {
+		return active.Manifest.HasCapability("capture")
+	}
 	return reims.ReimsCTLAllowsSetCapture(active.ReimsCtlPath(), nil)
 }
 
@@ -184,72 +189,18 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 	return nil
 }
 
-func pendingVMSettingsChanges(outcome macosdriver.SettingsOutcome, opts reims.SetOpts, nativeAspectLock, aspectLockStarting, clientSnapActive bool) []PendingChange {
-	if !outcome.Valid || !outcome.Running {
-		return nil
-	}
-	before, after := outcome.Before, outcome.After
-	candidates := []struct {
-		touched bool
-		change  PendingChange
-	}{
-		{opts.CPUs > 0, PendingChange{Field: "cpus", From: strconv.Itoa(before.CPUs), To: strconv.Itoa(after.CPUs)}},
-		{opts.Memory != "", PendingChange{Field: "memory", From: before.Memory, To: after.Memory}},
-		{opts.AutoResolution != nil, PendingChange{Field: "auto_resolution", From: strconv.FormatBool(before.AutoResolution), To: strconv.FormatBool(after.AutoResolution)}},
-		{opts.Resolution != "", PendingChange{Field: "resolution", From: before.Resolution, To: after.Resolution}},
-		{opts.GPU != "", PendingChange{Field: "gpu", From: before.GPU, To: after.GPU}},
-		{opts.Displays > 0, PendingChange{Field: "displays", From: strconv.Itoa(before.Displays), To: strconv.Itoa(after.Displays)}},
-		{strings.TrimSpace(opts.DiskController) != "", PendingChange{Field: "disk_controller", From: before.DiskController, To: after.DiskController}},
-		{strings.TrimSpace(opts.DiskCache) != "", PendingChange{Field: "disk_cache", From: before.DiskCache, To: after.DiskCache}},
-		{opts.Borderless != nil, PendingChange{Field: "borderless", From: strconv.FormatBool(before.Borderless), To: strconv.FormatBool(after.Borderless)}},
-		{opts.NestedVirt != nil, PendingChange{Field: "nested_virt", From: strconv.FormatBool(before.NestedVirt), To: strconv.FormatBool(after.NestedVirt)}},
-		{opts.Audio != nil, PendingChange{Field: "audio", From: strconv.FormatBool(before.Audio), To: strconv.FormatBool(after.Audio)}},
-		{opts.AudioBackend != "", PendingChange{Field: "audio_backend", From: before.AudioBackend, To: after.AudioBackend}},
-		{strings.TrimSpace(opts.GuestLang) != "", PendingChange{Field: "guest_lang", From: before.GuestLang, To: after.GuestLang}},
-	}
-	out := make([]PendingChange, 0, len(candidates))
-	for _, item := range candidates {
-		if item.touched || !noPendingChange(item.change) {
-			out = append(out, item.change)
-		}
-	}
-	if !aspectLockStarting && (opts.LockAspectRatio != nil || before.LockAspectRatio != after.LockAspectRatio) {
-		switch {
-		case nativeAspectLock:
-			out = append(out, newPendingAspectLock(after.LockAspectRatio))
-		case clientSnapActive:
-			out = append(out, PendingChange{Field: "lock_aspect_ratio", From: "false", To: "false"})
-		default:
-			out = append(out, PendingChange{Field: "lock_aspect_ratio", From: "false", To: strconv.FormatBool(after.LockAspectRatio)})
-		}
-	}
-	return out
-}
+type PendingChange = macosdriver.PendingChange
 
-func newPendingAspectLock(enabled bool) PendingChange {
-	return PendingChange{Field: "lock_aspect_ratio", From: "true", To: strconv.FormatBool(enabled)}
+func pendingVMSettingsChanges(outcome macosdriver.SettingsOutcome, opts reims.SetOpts, nativeAspectLock, aspectLockStarting, clientSnapActive bool) []PendingChange {
+	return macosdriver.PendingVMSettingsChanges(outcome, opts, nativeAspectLock, aspectLockStarting, clientSnapActive)
 }
 
 func mergePendingChanges(existing, incoming []PendingChange) []PendingChange {
-	merged := make([]PendingChange, 0, len(existing)+len(incoming))
-	for _, changes := range [2][]PendingChange{existing, incoming} {
-		for _, change := range changes {
-			index := slices.IndexFunc(merged, func(pending PendingChange) bool { return pending.Field == change.Field })
-			if index < 0 {
-				merged = append(merged, change)
-			} else {
-				merged[index].To = change.To
-			}
-		}
-	}
-	return slices.DeleteFunc(merged, noPendingChange)
+	return macosdriver.MergePendingChanges(existing, incoming)
 }
 
-func noPendingChange(change PendingChange) bool {
-	if change.Field == "memory" || change.Field == "resolution" || change.Field == "disk_controller" || change.Field == "disk_cache" {
-		return strings.EqualFold(change.From, change.To)
-	}
-	return change.From == change.To
+func newPendingAspectLock(enabled bool) PendingChange {
+	return PendingChange{Field: "lock_aspect_ratio", From: "true", To: fmt.Sprintf("%t", enabled)}
 }
 
 func lockMacOSDisplaySettings(vmDir string) (func(), error) {
@@ -286,15 +237,31 @@ func (a *App) ListNetworkAdapters() (result []NetworkAdapter, err error) {
 
 func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err error) {
 	defer a.localizeNetworkError(&err)
-	c, err := a.client()
-	if err != nil {
-		return result, err
-	}
 	ctx, cancel := context.WithTimeout(a.baseCtx(), 30*time.Second)
 	defer cancel()
-	d, err := c.Show(ctx, name)
-	if err != nil {
-		return result, err
+	fyRun := a.usesFyRunMacOS()
+	var (
+		d    reims.VMDetail
+		list []reims.VMListItem
+	)
+	if fyRun {
+		if err := a.requireMacOSEnabled(); err != nil {
+			return result, err
+		}
+		if d, err = a.nativeMacOSDetail(ctx, name); err != nil {
+			return result, err
+		}
+	} else {
+		c, err := a.client()
+		if err != nil {
+			return result, err
+		}
+		if d, err = c.Show(ctx, name); err != nil {
+			return result, err
+		}
+		if list, err = c.List(ctx); err != nil {
+			return result, err
+		}
 	}
 	record, err := reims.ReadNetworkRecord(d.Directory)
 	if err != nil {
@@ -311,17 +278,17 @@ func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err e
 	if record.Corrupt {
 		result.Notes = append(result.Notes, networkmsg.Text(a.locale(), "err.record_invalid"))
 	}
-	list, err := c.List(ctx)
-	if err != nil {
-		return result, err
-	}
 	a.mu.Lock()
 	transition := a.vm.transitions[vmKey(name)]
 	a.mu.Unlock()
 	result.Running = networkVMRunning(reims.VMListItem{}, d, transition)
-	for _, item := range list {
-		if item.Name == name {
-			result.Running = networkVMRunning(item, d, transition)
+	if fyRun {
+		result.Running = result.Running || liveFyRunPID(d.Directory) > 0
+	} else {
+		for _, item := range list {
+			if item.Name == name {
+				result.Running = networkVMRunning(item, d, transition)
+			}
 		}
 	}
 	var selected NetworkAdapter
@@ -340,7 +307,7 @@ func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err e
 	}
 	if d.NetworkMode == "bridge" {
 		transportOK := true
-		if result.Running || reims.HasSuspendState(d.Directory) {
+		if !fyRun && (result.Running || reims.HasSuspendState(d.Directory)) {
 			sock := reims.PacketBridgeSocket(d.ExtraArgs)
 			transportOK = sock != "" && (record.SocketPath == "" || sameSocketPath(sock, record.SocketPath))
 			if err := requireExistingUnixNetwork(d); err != nil {
@@ -387,6 +354,9 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 	defer unlock()
 	ctx, cancel := context.WithTimeout(parent, 20*time.Minute)
 	defer cancel()
+	if a.usesFyRunMacOS() {
+		return a.applyFyRunVMNetwork(ctx, name, mode, uplink)
+	}
 	c, err := a.client()
 	if err != nil {
 		return VMNetworkSettings{}, err
@@ -472,14 +442,7 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 	} else if err := a.applyPacketNetwork(ctx, c, d, mode, selected, record); err != nil {
 		return VMNetworkSettings{}, err
 	}
-	a.recordVMNetworkChanged(vmKey(name), name, mode, selected.Name)
-	a.emitStateChangedScope("vm")
-	settings, err := a.GetVMNetworkSettings(name)
-	if err != nil {
-		a.emitVMLog(name, networkmsg.Text(a.locale(), "log.refresh_failed"))
-		return VMNetworkSettings{Mode: mode, UplinkGUID: selected.GUID, UplinkName: selected.Name, Ready: true}, nil
-	}
-	return settings, nil
+	return a.finishVMNetworkChange(name, mode, selected)
 }
 
 // 未完成操作只恢复该虚拟机配置，不改宿主网卡。
@@ -701,14 +664,75 @@ func (a *App) applyPacketNetwork(ctx context.Context, c networkControlClient, d 
 		}
 		return err
 	}
+	a.afterNetworkModeApplied(d.Name, mode)
+	return nil
+}
+
+func (a *App) afterNetworkModeApplied(name, mode string) {
 	if mode != "bridge" {
 		a.mu.Lock()
 		srv := a.guestTools
 		a.mu.Unlock()
 		if srv != nil {
-			srv.StopManagementNetwork(d.Name)
+			srv.StopManagementNetwork(name)
 		}
 	}
-	a.emitVMLog(d.Name, networkmsg.Text(a.locale(), "log.mode_applied", "mode", networkmsg.Text(a.locale(), "mode."+strings.ToLower(mode))))
-	return nil
+	a.emitVMLog(name, networkmsg.Text(a.locale(), "log.mode_applied", "mode", networkmsg.Text(a.locale(), "mode."+strings.ToLower(mode))))
+}
+
+func (a *App) applyFyRunVMNetwork(ctx context.Context, name, mode, uplink string) (VMNetworkSettings, error) {
+	if err := a.requireMacOSEnabled(); err != nil {
+		return VMNetworkSettings{}, err
+	}
+	d, err := a.nativeMacOSDetail(ctx, name)
+	if err != nil {
+		return VMNetworkSettings{}, err
+	}
+	if strings.TrimSpace(d.Directory) == "" {
+		return VMNetworkSettings{}, networkmsg.Error("directory_missing", nil)
+	}
+	a.mu.Lock()
+	transition := a.vm.transitions[vmKey(name)]
+	a.mu.Unlock()
+	if networkVMRunning(reims.VMListItem{}, d, transition) || liveFyRunPID(d.Directory) > 0 || macOSBusy(d.Directory) {
+		return VMNetworkSettings{}, networkmsg.Error("stop_first", nil)
+	}
+	var selected packetbridge.Adapter
+	if mode == "bridge" {
+		adapters, err := packetbridge.ListAdapters(ctx)
+		if err != nil {
+			return VMNetworkSettings{}, err
+		}
+		if selected, err = selectPacketUplink(adapters, uplink); err != nil {
+			return VMNetworkSettings{}, err
+		}
+		if err := a.ensureNpcap(ctx, nil, d.Directory); err != nil {
+			return VMNetworkSettings{}, err
+		}
+		if err := packetbridge.CheckAdapter(selected.GUID, selected.Index); err != nil {
+			return VMNetworkSettings{}, err
+		}
+	}
+	if err := macosdriver.ApplyFyRunNetworkConfig(ctx, a.runtimeConfig().DataRoot, d.Directory, mode, selected.GUID, func() bool { return macOSBusy(d.Directory) }); err != nil {
+		if errors.Is(err, macosdriver.ErrFyRunVMRunning) {
+			return VMNetworkSettings{}, networkmsg.Error("stop_first", nil)
+		}
+		if errors.Is(err, macosdriver.ErrFyRunCustomNetwork) {
+			return VMNetworkSettings{}, networkmsg.Error("custom_topology", nil)
+		}
+		return VMNetworkSettings{}, err
+	}
+	a.stopPacketBridge(d.Name)
+	a.afterNetworkModeApplied(d.Name, mode)
+	return a.finishVMNetworkChange(name, mode, selected)
+}
+
+func (a *App) finishVMNetworkChange(name, mode string, selected packetbridge.Adapter) (VMNetworkSettings, error) {
+	a.recordVMNetworkChanged(vmKey(name), name, mode, selected.Name)
+	a.emitStateChangedScope("vm")
+	if settings, err := a.GetVMNetworkSettings(name); err == nil {
+		return settings, nil
+	}
+	a.emitVMLog(name, networkmsg.Text(a.locale(), "log.refresh_failed"))
+	return VMNetworkSettings{Mode: mode, UplinkGUID: selected.GUID, UplinkName: selected.Name, Ready: true}, nil
 }

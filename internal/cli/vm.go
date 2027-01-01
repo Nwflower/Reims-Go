@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/corectl"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
@@ -137,6 +139,8 @@ func vmQuery(args []string) bool {
 	switch args[0] {
 	case "list":
 		return true
+	case "migrate":
+		return vmMigrateQuery(args[1:])
 	case "autoinstall":
 		if len(args) > 1 {
 			return autoInstallQuery(args[1])
@@ -152,7 +156,7 @@ func vmMutation(args []string) bool {
 
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|native-handoff|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
+		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|fyrun-probe|migrate|native-handoff|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
 	}
 	ctx := context.Background()
 	if vmMutation(args) {
@@ -164,6 +168,10 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 	}
 
 	switch args[0] {
+	case "fyrun-probe":
+		return probeMacOSFyRun(ctx, cfg, loc, args[1:])
+	case "migrate":
+		return cmdVMMigrate(ctx, cfg, loc, args[1:])
 	case "provision":
 		return cmdVMMacOSProvision(ctx, cfg, loc, args[1:])
 	case "autoinstall":
@@ -684,4 +692,43 @@ func vmNativeHandoff(ctx context.Context, cfg *config.Config, args []string) err
 		},
 	})
 	return errors.Join(err, cleanupErr)
+}
+
+func createMacOSVMFyRun(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, waitAfterStart, headlessStart, viaWindow bool) error {
+	var rep host.Report
+	if strings.EqualFold(strings.TrimSpace(in.Defaults), "recommended") {
+		rep = host.Inspect(cfg.DataRoot)
+	}
+	opts, err := resolveMacOSCreateOpts(in, rep, loc, true, false)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(opts)
+	optMap := map[string]any{}
+	if err == nil {
+		err = json.Unmarshal(raw, &optMap)
+	}
+	if err != nil {
+		return err
+	}
+	mgr, router, err := openCLIPluginManager(cfg, false)
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+	drv, err := router.DriverByID(driver.BuiltinReimsMacOSDriverID)
+	if err != nil {
+		return err
+	}
+	if err := drv.Create(ctx, driver.CreateRequest{DriverID: drv.ID(), Name: opts.Name, Dir: opts.Dir, Options: optMap}, os.Stdout, os.Stderr); err != nil {
+		return err
+	}
+	mgr.Close()
+	if startAfterCreate {
+		if err := startVMWithWait(ctx, cfg, driver.BuiltinReimsMacOSDriverID, in.Name, viaWindow, waitAfterStart, headlessStart); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("\n%s\n%s\n%s\n%s\n", i18n.T(loc, "vm.install_guide.title"), i18n.T(loc, "vm.install_guide.step1"), i18n.T(loc, "vm.install_guide.step2"), i18n.T(loc, "vm.install_guide.step3", in.Name))
+	return nil
 }

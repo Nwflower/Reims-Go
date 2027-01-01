@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -19,7 +20,10 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/corectl"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/fyrun"
+	"github.com/Nwflower/reims-go/internal/macos/registry"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/pkg/pluginsdk"
@@ -291,10 +295,47 @@ func TestFrozenQueryMatchesDriverInventory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	inst := rt.Installed{Dir: filepath.Join(cfg.RuntimesDir(), "test")}
-	write(inst.ControlPath(), self)
-	write(filepath.Join(inst.Dir, "manifest.json"), []byte(`{"commit":"test","capabilities":["vm-suspend"]}`))
-	write(filepath.Join(root, "recovery", ".reims-go-recovery-picker"), []byte("on"))
+	if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" {
+		fyDir := filepath.Join(cfg.RuntimesDir(), rt.FyRunKind, "test")
+		write(filepath.Join(fyDir, "bin", "fyrun.exe"), []byte("engine"))
+		write(filepath.Join(fyDir, "bin", "reims_vgpu_c.dll"), []byte("vgpu"))
+		write(filepath.Join(fyDir, "share", "ReimsGraphics.rom"), []byte("rom"))
+		write(filepath.Join(fyDir, "manifest.json"), []byte(fmt.Sprintf(
+			`{"kind":%q,"commit":"test","runtime_api":%q,"platform":%q,"capabilities":[%q]}`,
+			rt.FyRunKind, rt.FyRunRuntimeAPI, rt.HostRuntimePlatform(), rt.FyRunMacOSCapability,
+		)))
+		store := registry.Store{Dir: registry.Dir(root)}
+		createdAt, _ := host.ProcessCreateTime(uint32(os.Getpid()))
+		for _, vm := range []struct {
+			name, dir string
+		}{
+			{"normal", filepath.Join(root, "normal")},
+			{"recovery", filepath.Join(root, "recovery")},
+		} {
+			write(filepath.Join(vm.dir, "vm.toml"), []byte(fmt.Sprintf(
+				"name = %q\nprofile = \"q35-x86_64\"\ncpus = 4\nmemory_mib = 8192\ndisk = \"disk.qcow2\"\n\n[q35]\nopencore = \"opencore.qcow2\"\nfirmware_code = \"OVMF_CODE.fd\"\nfirmware_vars = \"OVMF_VARS.fd\"\ndisk_controller = \"nvme\"\n",
+				vm.name,
+			)))
+			stateRaw, err := json.Marshal(fyrun.RuntimeState{
+				PID:       os.Getpid(),
+				CreatedAt: createdAt,
+				Endpoint:  fyrun.ControlEndpoint(vm.dir),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(filepath.Join(vm.dir, "fyrun.state.json"), stateRaw)
+			if err := store.RegisterVM(t.Context(), vm.name, vm.dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(filepath.Join(root, "recovery", ".reims-go-recovery-picker"), []byte("on"))
+	} else {
+		inst := rt.Installed{Dir: filepath.Join(cfg.RuntimesDir(), "test")}
+		write(inst.ControlPath(), self)
+		write(filepath.Join(inst.Dir, "manifest.json"), []byte(`{"commit":"test","capabilities":["vm-suspend"]}`))
+		write(filepath.Join(root, "recovery", ".reims-go-recovery-picker"), []byte("on"))
+	}
 	dev := t.TempDir()
 	write(filepath.Join(dev, "fixture.exe"), self)
 	write(filepath.Join(dev, "plugin.json"), []byte(`{
@@ -317,7 +358,7 @@ func TestFrozenQueryMatchesDriverInventory(t *testing.T) {
 		t.Fatalf("full list %+v %v", want, err)
 	}
 	mgr.Close()
-	if err := os.Remove(cfg.TempDir()); err != nil {
+	if err := os.Remove(cfg.TempDir()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
 	if err := os.Remove(mgr.Layout().DataDir("vendor.guest")); err != nil {

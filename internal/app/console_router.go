@@ -57,7 +57,8 @@ func (a *App) resolveConsoleRoute(vm driver.VMInfo) (consoleRoute, error) {
 	if cd, ok := driver.DriverServesConsole(a.driverFor(vm)); ok && driver.HasCapability(vm.Capabilities, driver.CapConsole) {
 		return consoleRoute{kind: consoleRouteDriver, vm: vm, console: cd}, nil
 	}
-	if !driver.IsHosted(vm.Capabilities) && driver.SupportsCapability(vm.Capabilities, driver.CapQMP) {
+	native := vm.DriverID == driver.BuiltinReimsMacOSDriverID && usesFyRunConsole(vm)
+	if !driver.IsHosted(vm.Capabilities) && (native || driver.SupportsCapability(vm.Capabilities, driver.CapQMP)) {
 		return consoleRoute{kind: consoleRouteQMP, vm: vm}, nil
 	}
 	return consoleRoute{}, fmt.Errorf("computer_use_unavailable: driver %q has no console the host can reach", vm.DriverID)

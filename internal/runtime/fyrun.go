@@ -1,0 +1,127 @@
+package runtime
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+
+	"github.com/Nwflower/reims-go/internal/config"
+)
+
+// CheckFyRun checks the common control plane without imposing any guest's
+// graphics requirements on Linux or Android.
+func (r Installed) CheckFyRun() error {
+	if err := CheckCompatibility(FyRunKind, "^1.0.0", r); err != nil {
+		return err
+	}
+	if err := validateHostPlatform(r.Manifest); err != nil {
+		return err
+	}
+	if r.Dir == "" || !samePath(r.ControlPath(), executablePath(r.Dir, "bin", "fyrun")) {
+		return errors.New("invalid FyRun control executable")
+	}
+	return validateKindRequiredFiles(r.Dir, KindSpec{
+		Kind: FyRunKind, RequiredFiles: []string{"bin/" + filepath.Base(r.ControlPath())},
+	}, true)
+}
+
+// CheckFyRunMacOS verifies the installed Q35 payload. The declaration alone
+// cannot establish readiness after a partial install or manual file removal.
+func (r Installed) CheckFyRunMacOS() error {
+	if err := r.CheckFyRun(); err != nil {
+		return err
+	}
+	if HostRuntimePlatform() != "windows-x86_64" || !r.Manifest.HasCapability(FyRunMacOSCapability) {
+		return fmt.Errorf("FyRun %s does not support %s on this host", r.Commit, FyRunMacOSCapability)
+	}
+	const rom = "share/ReimsGraphics.rom"
+	if err := validateKindRequiredFiles(r.Dir, KindSpec{
+		Kind: FyRunKind, RequiredFiles: []string{"bin/reims_vgpu_c.dll", rom},
+	}, true); err != nil {
+		return err
+	}
+	info, err := os.Stat(filepath.Join(r.Dir, rom))
+	if err != nil {
+		return err
+	}
+	if info.Size() > 16<<20 {
+		return errors.New("FyRun graphics ROM exceeds 16 MiB")
+	}
+	return nil
+}
+
+func isTransientWindowsRenameErr(err error) bool {
+	if err == nil || goruntime.GOOS != "windows" {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	return errors.Is(err, os.ErrPermission) || strings.Contains(m, "access is denied") || strings.Contains(m, "being used by another process")
+}
+
+func legacyDefaultSupersededByFyRun(list []Installed) bool {
+	if HostRuntimePlatform() != "windows-x86_64" {
+		return false
+	}
+	for _, item := range list {
+		if item.Kind == FyRunKind && item.CheckFyRunMacOS() == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func checkRemovableSelection(current config.Config, list []Installed, multiState MultiKindState, match Installed) error {
+	if match.Kind == DefaultKind && legacyDefaultSupersededByFyRun(list) {
+		return nil
+	}
+	selected := strings.TrimPrefix(current.ActiveRuntime, DefaultKind+"/")
+	kindSelected := multiState.ActiveForKind(match.Kind)
+	if match.Active ||
+		(kindSelected != "" && (kindSelected == match.Commit || kindSelected == match.Kind+"/"+match.Commit)) ||
+		(match.Kind == DefaultKind && (selected == match.Commit || selected == match.Commit+wire2Suffix)) {
+		return fmt.Errorf("%w: %s", ErrRemoveActive, match.Commit)
+	}
+	// Removing files does not execute a runtime. Use the inventory and saved
+	// selection so that damage in an unrelated installation cannot prevent removal.
+	active := lookupSelection(list, current.ActiveRuntime)
+	if active == nil || active.Kind != DefaultKind {
+		active = fallbackRuntime(list, DefaultKind, current.ActiveRuntime)
+	}
+	if active != nil && (samePath(active.Dir, match.Dir) || active.BundledWith == match.Commit && match.Kind == DefaultKind) {
+		return fmt.Errorf("%w: %s", ErrRemoveActive, match.Commit)
+	}
+	return nil
+}
+
+func clearRemovedLegacySelection(cfg *config.Config, multiState MultiKindState, match Installed) {
+	if cfg == nil || match.Kind != DefaultKind {
+		return
+	}
+	selected := strings.TrimPrefix(cfg.ActiveRuntime, DefaultKind+"/")
+	kindSelected := multiState.ActiveForKind(DefaultKind)
+	cleared := false
+	if kindSelected == match.Commit || kindSelected == match.Commit+wire2Suffix || kindSelected == DefaultKind+"/"+match.Commit {
+		multiState.SetActiveForKind(DefaultKind, "")
+		_ = SaveMultiKindState(cfg, multiState)
+		cleared = true
+	}
+	if selected == match.Commit || selected == match.Commit+wire2Suffix {
+		cfg.ActiveRuntime = ""
+		cleared = true
+	}
+	if !cleared || cfg.DataRoot == "" {
+		return
+	}
+	saved, err := config.LoadExisting(filepath.Join(cfg.DataRoot, "reims-go.json"))
+	if err != nil {
+		return
+	}
+	savedSelected := strings.TrimPrefix(saved.ActiveRuntime, DefaultKind+"/")
+	if savedSelected == match.Commit || savedSelected == match.Commit+wire2Suffix {
+		saved.ActiveRuntime = ""
+		_ = config.Save("", saved)
+	}
+}

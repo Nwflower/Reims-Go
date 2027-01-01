@@ -33,6 +33,7 @@ const (
 	DefaultRuntimeAPI = "1.0.0"
 	// FyRunRuntimeAPI is the baseline JSON-lines control plane API version for fyrun.
 	FyRunRuntimeAPI            = "1.0.0"
+	FyRunMacOSCapability       = "x86-macos-q35"
 	WindowAspectLockCapability = "window-aspect-lock"
 )
 

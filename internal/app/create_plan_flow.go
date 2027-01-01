@@ -43,17 +43,8 @@ func (a *App) GetCreatePlan(req CreatePlanRequest) (CreatePlan, error) {
 }
 
 func (a *App) lookupDriverForCreatePlan(id string) (driver.Driver, bool) {
-	a.mu.Lock()
-	dr := a.driverRouter
-	a.mu.Unlock()
-	if dr == nil {
-		return nil, false
-	}
-	drv, err := dr.DriverByID(id)
-	if err != nil || drv == nil {
-		return nil, false
-	}
-	return drv, true
+	drv := a.driverFor(driver.VMInfo{DriverID: id})
+	return drv, drv != nil
 }
 
 func (a *App) getCreatePlan(req CreatePlanRequest, deps createPlanDeps) (CreatePlan, error) {
@@ -134,6 +125,15 @@ func (a *App) getCreatePlan(req CreatePlanRequest, deps createPlanDeps) (CreateP
 		plan.GuestLang, plan.Displays = desktop.GuestLang, desktop.Displays
 		plan.Borderless, plan.Audio, plan.Logs = desktop.Borderless, desktop.Audio, desktop.Logs
 		plan.SSHPort, plan.Capture = desktop.SSHPort, desktop.Capture
+		if driverID == driver.BuiltinReimsMacOSDriverID && drv.RuntimeKind() == rt.FyRunKind {
+			plan.DiskController = "nvme"
+			_, err := macOSRuntime(&cfg)
+			ready = err == nil
+			plan.HostReady = &ready
+			if err != nil {
+				plan.HostReadinessReason = err.Error()
+			}
+		}
 	}
 	return plan, nil
 }
@@ -152,7 +152,7 @@ func (a *App) probeCreatePlanRuntimeCaps(cfg *config.Config) (fixedModeSupported
 	if !a.dataRootUsable() || cfg == nil || strings.TrimSpace(cfg.DataRoot) == "" {
 		return false, false
 	}
-	active, err := rt.ResolveActive(cfg)
+	active, err := macOSRuntime(cfg)
 	if err != nil || active == nil {
 		return false, false
 	}

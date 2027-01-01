@@ -2,14 +2,17 @@ package macosdriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
@@ -25,7 +28,7 @@ var _ driver.SuspendDriver = (*ReimsMacOSDriver)(nil)
 func (d *ReimsMacOSDriver) vmCapabilities(active rt.Installed, kind string, rawDisk bool) []string {
 	caps := d.Capabilities()
 	low := strings.ToLower(kind)
-	if !rawDisk && active.Manifest.HasCapability("vm-suspend") && !strings.Contains(low, "arm64") && !strings.Contains(low, "aarch64") {
+	if !rawDisk && (active.Manifest.HasCapability("vm-suspend") || d.fyRun && active.Manifest.HasCapability(rt.FyRunMacOSCapability)) && !strings.Contains(low, "arm64") && !strings.Contains(low, "aarch64") {
 		caps = append(caps, driver.CapSuspend)
 	}
 	return caps
@@ -41,6 +44,32 @@ func enrichSuspendDetail(det *reims.VMDetail) {
 }
 
 func (d *ReimsMacOSDriver) Suspend(ctx context.Context, req driver.SuspendRequest) (driver.SuspendResult, error) {
+	if d.fyRun {
+		cur, release, err := d.lockFyVM(ctx, req.Ref.Name, false)
+		if err != nil {
+			return driver.SuspendResult{}, err
+		}
+		defer release()
+		guard := d.guard()
+		st, err := guard.Inspect(cur.Directory)
+		if err != nil {
+			return driver.SuspendResult{}, err
+		}
+		if st.LegacyQEMURunning {
+			return driver.SuspendResult{}, startprep.ErrLegacyQEMURunning
+		}
+		if st.Suspended() {
+			return driver.SuspendResult{}, startprep.ErrLegacySuspended
+		}
+		if !st.FyRunRunning {
+			return driver.SuspendResult{}, fmt.Errorf("start %s under FyRun before suspending", cur.Name)
+		}
+		info, err := guard.FyRun.SuspendVM(ctx, cur.Directory)
+		if err != nil {
+			return driver.SuspendResult{}, err
+		}
+		return driver.SuspendResult{VMStateSize: info.VMStateSize, SavedAt: info.CreatedAt}, nil
+	}
 	c, active, err := d.startClient()
 	if err != nil {
 		return driver.SuspendResult{}, err
@@ -85,6 +114,9 @@ func (d *ReimsMacOSDriver) Resume(ctx context.Context, req driver.ResumeRequest)
 }
 
 func (d *ReimsMacOSDriver) resumeWithHost(ctx context.Context, req driver.ResumeRequest, inspect func(string) host.Report) (driver.StartResult, error) {
+	if d.fyRun {
+		return d.startFyRun(ctx, driver.StartRequest{Ref: req.Ref, Stdout: req.Stdout, Stderr: req.Stderr}, true, req.ExtraEnv, inspect)
+	}
 	c, active, err := d.startClient()
 	if err != nil {
 		return driver.StartResult{}, err
@@ -188,6 +220,21 @@ func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, ac
 }
 
 func (d *ReimsMacOSDriver) DiscardSuspend(ctx context.Context, name string) error {
+	if d.fyRun {
+		cur, release, err := d.lockFyVM(ctx, name, false)
+		if err != nil {
+			return err
+		}
+		defer release()
+		guard := d.guard()
+		if err = guard.Check(cur.Directory, name, "discarding the FyRun snapshot"); err != nil {
+			return err
+		}
+		if err := guard.FyRun.CheckStopped(cur.Directory); err != nil {
+			return err
+		}
+		return guard.FyRun.DiscardSuspendState(cur.Directory)
+	}
 	c, err := d.client()
 	if err != nil {
 		return err
@@ -275,4 +322,172 @@ func readSealedToolsConfig(path string, tools bool) ([]byte, error) {
 	data := make([]byte, size)
 	_, err = f.ReadAt(data, offset)
 	return data, err
+}
+func (d *ReimsMacOSDriver) stopFyRun(ctx context.Context, name string, force bool) error {
+	cur, release, err := d.lockFyVM(ctx, name, false)
+	if err != nil {
+		return err
+	}
+	defer release()
+	guard := d.guard()
+	st, err := guard.Inspect(cur.Directory)
+	if err != nil {
+		return err
+	}
+	if st.LegacyQEMURunning {
+		return fmt.Errorf("stop %s with the previous runtime: %w", name, startprep.ErrLegacyQEMURunning)
+	}
+	return guard.FyRun.StopVM(ctx, cur.Directory, force, time.Duration(cur.StopTimeout)*time.Second)
+}
+
+// Keep the start context through both handshakes. Once ready, the VM and
+// bridge belong to the supervision session, independent of the RPC caller.
+func (d *ReimsMacOSDriver) startFyRun(ctx context.Context, req driver.StartRequest, resume bool, env []string, inspect func(string) host.Report) (driver.StartResult, error) {
+	var result driver.StartResult
+	if req.Ref.DriverID != d.ID() || req.Ref.Name == "" {
+		return result, fmt.Errorf("invalid FyRun VM reference")
+	}
+	cfg := d.getConfig()
+	mgr := fyrun.Manager{Config: &cfg}
+	dir, err := d.vmDir(req.Ref.Name)
+	if err != nil {
+		return result, err
+	}
+	headless := vmstart.Headless(ctx)
+	ready := make(chan error, 1)
+	var cleanup, release func()
+	finish := func() {
+		if release != nil {
+			release()
+			release = nil
+		}
+		if cleanup != nil {
+			cleanup()
+			cleanup = nil
+		}
+	}
+	var started, restoring bool
+	sup := fyrun.Supervisor{VMDir: dir, RebootDelay: fyrun.DefaultRebootDelay}
+	// LaunchVM has already published state before the handshake. A second
+	// disk write after successful resume could fail and kill the restored VM.
+	sup.WriteState = func(_ string, value any, _ os.FileMode) error {
+		st, live := mgr.InspectRunning(dir)
+		if !live || st != value {
+			return errors.New("FyRun process changed before supervision")
+		}
+		return nil
+	}
+	sup.Launch = func(session context.Context, attempt int) (fyrun.ManagedProcess, error) {
+		finish()
+		run := session
+		if attempt == 1 {
+			run = ctx
+		}
+		cur, unlock, err := d.lockFyVM(run, req.Ref.Name, false)
+		if err != nil {
+			return nil, err
+		}
+		release = unlock
+		if dir != cur.Directory {
+			return nil, fmt.Errorf("VM relocated during launch")
+		}
+		if err = d.guard().Check(dir, cur.Name, "starting FyRun"); err != nil {
+			return nil, err
+		}
+		if err := mgr.CheckStopped(dir); err != nil {
+			return nil, err
+		}
+		snapshot, err := mgr.InspectSuspendState(dir)
+		if err != nil {
+			return nil, err
+		}
+		if resume && attempt == 1 && snapshot == nil {
+			return nil, fmt.Errorf("no saved FyRun state for %s", cur.Name)
+		}
+		if snapshot != nil && attempt > 1 {
+			return nil, fmt.Errorf("VM suspended during reboot")
+		}
+		active, err := d.fyRuntime()
+		if err != nil {
+			return nil, err
+		}
+		if err = rt.CheckLaunch(run, cfg, active, req.Stderr); err != nil {
+			return nil, err
+		}
+		releaseDisk, err := d.lockFyDisk(run, cur)
+		if err != nil {
+			return nil, err
+		}
+		defer releaseDisk()
+		if err = d.prepareFyBoot(run, active, cur, snapshot != nil); err != nil {
+			return nil, err
+		}
+		rep := inspect(cfg.DataRoot)
+		prep := startprep.Prep{Runtime: active}
+		if err = prep.CheckVirtualization(rep); err != nil {
+			return nil, err
+		}
+		if err = prep.CheckMemory(cur.Memory, rep); err != nil {
+			return nil, err
+		}
+		if snapshot != nil {
+			restoring = true
+			headless = snapshot.Headless
+		} else if !headless && vmstart.SupportsAutoResolution(cur.Graphics) {
+			if res, _, enabled := vmstart.ResolveAutoResolution(dir, rep.Displays, cur.Borderless, false); enabled && res != "" {
+				cur.Resolution = res
+			}
+		}
+		opts, intent, err := d.fyLaunchOptions(run, req, cur, active, rep, headless)
+		if err != nil {
+			return nil, err
+		}
+		cleanup = intent.Cleanup
+		opts.Env = append(opts.Env, env...)
+		opts.LoadStatePath, err = mgr.ResumeStatePath(dir)
+		if err != nil {
+			return nil, err
+		}
+		child, err := mgr.LaunchVM(run, opts, attempt)
+		if err != nil {
+			return nil, err
+		}
+
+		if pendingProvision(cur) && !cur.HasInstaller && !startprep.IsRecoveryMarkerActive(dir) {
+			installer.ClearProvisionStagedMarker(dir)
+		}
+		return child, nil
+	}
+	sup.OnStateChange = func(st fyrun.RuntimeState, attempt int) {
+		if attempt == 1 {
+			if restoring {
+				if err := mgr.DiscardSuspendState(dir); err != nil {
+					startLog(req.Stderr, "Could not remove consumed FyRun snapshot: "+err.Error())
+				}
+			}
+			started = true
+		}
+		release()
+		release = nil
+		if attempt == 1 {
+			startLog(req.Stdout, fmt.Sprintf("Started %s under FyRun (PID %d)", req.Ref.Name, st.PID))
+			req.Stdout, req.Stderr = nil, nil
+			ready <- nil
+		}
+	}
+	go func() {
+		res, err := sup.Run(context.WithoutCancel(ctx))
+		finish()
+		if !started {
+			ready <- err
+			return
+		}
+		if err != nil && res.Launches > 0 {
+			if log, openErr := os.OpenFile(filepath.Join(dir, "logs", "fyrun.log"), os.O_APPEND|os.O_WRONLY, 0600); openErr == nil {
+				_, _ = fmt.Fprintln(log, host.RedactText(err.Error()))
+				_ = log.Close()
+			}
+		}
+	}()
+	return result, <-ready
 }

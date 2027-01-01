@@ -12,12 +12,10 @@
 </p>
 
 <p align="center">
-  <strong>A macOS virtual machine for Windows. GPU-accelerated, ready out of the box.</strong>
+  <strong>Run macOS in a virtual machine on your Windows PC.</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS-Tahoe%2026-3b8cff?style=flat-square&logo=apple&logoColor=white&labelColor=1f2433" alt="macOS Tahoe 26" />
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-3b8cff?style=flat-square&labelColor=1f2433" alt="Windows 10 | 11 x64" />
   <a href="https://github.com/Nwflower/Reims-Go/releases/latest"><img src="https://img.shields.io/github/v/release/Nwflower/Reims-Go?style=flat-square&label=release&color=3b8cff&labelColor=1f2433" alt="Latest release" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-3b8cff?style=flat-square&labelColor=1f2433" alt="License Apache-2.0" /></a>
   <a href="https://discord.gg/Tj682rW5rS"><img src="https://img.shields.io/badge/Discord-Join-3b8cff?style=flat-square&logo=discord&logoColor=white&labelColor=1f2433" alt="Discord" /></a>
@@ -25,212 +23,83 @@
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/385884?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-385884" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/385884/daily?language=Go" alt="Nwflower%2FReims-Go | Trendshift" width="250" height="55"/></a>
+  <a href="https://trendshift.io/repositories/385884?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-385884" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/385884/daily?language=Go" alt="Nwflower%2FReims-Go | Trendshift" width="250" height="55" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Nwflower/Reims-Go/releases/latest"><strong>Download</strong></a> ·
-  <a href="https://reims.dev/en">Website</a> ·
-  <a href="https://reims.dev/en/docs/quick-start">Docs</a> ·
-  <a href="#quick-start">Quick Start</a> ·
-  <a href="#faq">FAQ</a> ·
-  <a href="./CHANGELOG.md">Changelog</a> ·
-  <a href="#community">Community</a>
+  <a href="./.github/readme/macos-desktop.webp">
+    <img src="./.github/readme/hero-mockup.webp" width="100%" alt="The macOS Tahoe 26 desktop running on a Windows PC through Reims-Go" />
+  </a>
 </p>
-
-<br />
-
-<p align="center">
-  <img src="./.github/readme/hero.webp" width="100%" alt="Reims-Go main window showing the VM page in light mode and the Engine page in dark mode" />
-</p>
-
-<br />
-
-Reims-Go is a community-built Windows desktop app for [reims-vgpu](https://github.com/steelbrain/reims-vgpu). Installing the runtime, downloading macOS, creating VMs and using them day to day all happen in one window.
-
-> [!NOTE]
-> Early development. Testing so far has focused on NVIDIA RTX GPUs and macOS Tahoe 26; please report other setups to the [community](#community).
 
 <p align="center">
   <a href="https://github.com/Nwflower/Reims-Go/releases/latest"><img src="https://img.shields.io/badge/Download-Windows%20x64-3b8cff?style=for-the-badge&logo=github&logoColor=white&labelColor=1f2433" alt="Download from GitHub Releases" /></a>
 </p>
 
-## Features
+## Requirements
 
-### GPU acceleration
+| | Requirement |
+| --- | --- |
+| **System** | 64-bit Windows 10 or 11, with hardware virtualization enabled in BIOS |
+| **GPU** | A discrete GPU with Vulkan support |
+| **Memory** | 16 GB or more |
+| **Storage** | At least 150 GB free outside the system drive |
 
-macOS Metal graphics run on your Windows discrete GPU through Vulkan.
+Testing so far has focused on macOS Tahoe 26. Read the [disclaimer](./docs/FAQ.md#disclaimer) before use.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/feature-gpu-en-dark.svg" />
-    <img src="./.github/readme/feature-gpu-en-light.svg" width="100%" alt="GPU acceleration diagram: Metal apps, guest driver, virtual GPU, metal2vulkan, host GPU" />
-  </picture>
-</p>
+## Quick start
 
-### No typing during install
+1. [Download](https://github.com/Nwflower/Reims-Go/releases/latest) and run the exe, then follow the setup guide.
+2. Click **+** and choose **Offline installer** to download macOS from Apple.
+3. Start the VM and click the keyboard icon to install. At Setup Assistant, click **Exit recovery mode**.
+4. Click **Install…** in the Guest Tools row and follow the prompt to share the clipboard and files.
 
-Installers come straight from Apple, and one click in Recovery starts the install.
+If you have a VM from an older version, read the [migration guide](./docs/MIGRATION.md) first.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/feature-install-en-dark.svg" />
-    <img src="./.github/readme/feature-install-en-light.svg" width="100%" alt="Install flow diagram: download and setup are automatic, then three clicks" />
-  </picture>
-</p>
+## Highlights
 
-### Works with Windows
+**GPU acceleration**: [reims-vgpu](https://github.com/steelbrain/reims-vgpu) translates macOS Metal graphics to Vulkan and runs them on your discrete GPU.
 
-Clipboard, shared folders, drag-and-drop file transfer and Windows IMEs just work, plus SSH and VS Code Remote-SSH.
+**No typing during install**: the download, boot disk and virtual disk are prepared for you. The rest takes a few clicks.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/feature-interop-en-dark.svg" />
-    <img src="./.github/readme/feature-interop-en-light.svg" width="100%" alt="Interop diagram: clipboard, shared folder, drag-and-drop, IME and SSH" />
-  </picture>
-</p>
+**Works with Windows**: share a clipboard and a folder, drag files into the VM, and type with your Windows input method.
 
-There are also one-click restore points, instant VM clones, a tray mode and a command line; see the [changelog](./CHANGELOG.md) for more.
+## Support status
 
-## Quick Start
+✅ Supported　🟡 Partial or unverified　❌ Not supported yet
 
-Reims-Go requires 64-bit Windows 10 or 11 with virtualization enabled in BIOS, a Vulkan-capable discrete GPU (NVIDIA RTX recommended), at least 16 GB of RAM, and at least 150 GB of free disk space outside the system drive.
+| | Feature | Notes |
+| :---: | --- | --- |
+| ✅ | Sharing files and the clipboard with Windows | Drag and drop or a shared folder; requires Guest Tools |
+| 🟡 | Apple Account, iCloud, App Store, iMessage | Users report it working; [new accounts may be restricted](https://github.com/Nwflower/Reims-Go/issues/397) |
+| ❌ | AirDrop, iPhone Mirroring | [The VM has no Apple wireless card](https://github.com/Nwflower/Reims-Go/issues/150); use the shared folder for files |
+| ❌ | Wi-Fi, Bluetooth | Internet access works, but macOS shows a wired network |
+| ❌ | USB passthrough, including iPhone | Not in FyRun yet; [progress](https://github.com/Nwflower/Reims-Go/issues/31) |
+| ❌ | Camera | [Progress](https://github.com/Nwflower/Reims-Go/issues/145) |
+| 🟡 | Sound and microphone | Sound works; the microphone is unverified |
+| 🟡 | Video playback | [Some web videos flicker](https://github.com/Nwflower/Reims-Go/issues/471); [Apple TV shows a black picture](https://github.com/Nwflower/Reims-Go/issues/393) |
+| 🟡 | Apps that need Apple silicon | Use the [ARM64 macOS preview (Chinese)](./docs/arm64-preview.md) |
+| 🟡 | AMD and Intel GPUs | Not yet well tested |
+| 🟡 | Suspend and resume, bridged networking | Unverified |
+| ❌ | Multiple displays | One virtual display for now |
 
-Download the executable from [Releases](https://github.com/Nwflower/Reims-Go/releases/latest) and double-click it.
+## More
 
-1. Pick a data folder, check your PC, and install the runtime on first launch; if Windows virtualization is off, turn it on in one click and restart Windows.
-2. Click **+** in the sidebar and choose **Offline installer** as the source.
-3. Start the VM, click the keyboard icon in Recovery Terminal to start installing, and click **Exit recovery mode** once Setup Assistant appears.
-4. Click **Install…** on the Guest Tools row of the VM page, then run the displayed command in macOS Terminal.
+[FAQ](./docs/FAQ.md) · [Migrate older VMs](./docs/MIGRATION.md) · [Command line](./docs/CLI.md) · [Build from source](./docs/BUILD.md) · [Architecture](./docs/ARCHITECTURE.md) · [Plugins](https://reims.dev/en/plugins) · [Changelog](./CHANGELOG.md)
 
-<details>
-<summary>Command line</summary>
+Report problems in [Issues](https://github.com/Nwflower/Reims-Go/issues), or chat on Discord or QQ using the links above. Community link: [LINUX DO](https://linux.do/).
 
-```powershell
-reims-go doctor | Out-Host                    # Check your PC
-reims-go runtime fetch | Out-Host             # Install the runtime
-reims-go installer download tahoe | Out-Host  # Download an installer
-reims-go vm create macos-tahoe | Out-Host     # Create a VM
-reims-go vm start macos-tahoe | Out-Host      # Start the VM
-```
+## License and acknowledgements
 
-`| Out-Host` (or `| more` in cmd) makes the terminal wait for the command to finish; `reims-go help` lists every subcommand.
+[Apache-2.0](./LICENSE); see [NOTICE](./NOTICE.md) for third-party components. This project is not affiliated with Apple and distributes no Apple files.
 
-</details>
-
-<details>
-<summary>Build from source</summary>
-
-With Go 1.27.5+, Node.js 22, pnpm 10 and the [Wails CLI](https://wails.io/docs/gettingstarted/installation) v2.17.1, run `wails build` in the repository root; the binary is written to `build\bin\reims-go.exe`. The runtime is built separately by the [Reims vGPU fork](https://github.com/reims-go/reims-vgpu).
-
-On Apple silicon, the experimental client uses the standalone Nivfold runner instead of the Windows QEMU runtime. Run `sh build.sh` in a separate `nivfold` checkout first. Building the runner requires Xcode with Swift 6, and running it requires macOS 13 or later. The example assumes sibling checkouts; omit `--runtime` to build only the client.
-
-```sh
-node scripts/build-macos.mjs --runtime ../nivfold/.debug/runs/nivfold/nivfold
-.debug/runs/macos-client/reims-go doctor
-.debug/runs/macos-client/reims-go
-```
-
-Run `node scripts/build-macos.mjs` for the client alone. It verifies the ARM64 architecture, version and local code signature and leaves any existing runner in place. Use only trusted Nivfold builds. Refresh the host view after installing one. Mac updates are manual. The app links to official release notes and offers a download only for a matching ARM64 Mac asset.
-
-On any Arch Linux x86_64 host, follow [Run Reims-Go on Arch Linux](docs/linux-arch.md). Install the listed official packages, enable KVM, build with `node scripts/build-linux.mjs`, and start `.debug/runs/linux-client/reims-go`. The Linux build does not need the Wails CLI. Online `runtime fetch` currently reports that the Linux runtime is unpublished, so install a trusted local `linux-x86_64` archive before starting a VM. Guest networking is NAT; macOS sees that adapter as Ethernet. Other Arch machines, GPUs, and full unattended auto-install remain unverified.
-
-```sh
-node scripts/build-linux.mjs
-.debug/runs/linux-client/reims-go doctor
-.debug/runs/linux-client/reims-go
-```
-
-Run `node scripts/test.mjs ci` for frontend, Go, Darwin filesystem and simulated driver tests. Set `REIMS_TEST_KEYCHAIN=1` to include a temporary, randomly named Keychain entry that the test removes. With a runner installed, `node scripts/test.mjs applevz .debug/runs/macos-client/nivfold` checks the signature, protocol and empty inventory without starting a VM.
-
-Windows retains the existing DPAPI format. Mac encrypts plugin secrets with AES-256-GCM under a persistent per-user Keychain key. Authentication binds the format, plugin, VM scope and setting. Older clients cannot decrypt this format. Moving the data folder does not transfer the key. Restore the original account and key to access existing credentials. A failed authorization or decryption prevents replacement.
-
-Migration checks source changes and verifies copied attributes, including quarantine and symlink metadata. macOS manages destination provenance. Unsupported metadata such as ACLs and resource forks or a destination unable to preserve sparse disks stops migration with the source intact.
-
-In New VM, download the compatible macOS restore image offered by Apple for the current host, or choose an existing local `.ipsw`. The Images page can also download and manage cached images. Transfer only starts when you click Download, and downloaded images can be reused. Creation installs macOS onto a new virtual disk. When it finishes, start the VM and complete Setup Assistant manually in the separate guest window. CLI creation takes the absolute path to a local restore image:
-
-```sh
-client=.debug/runs/macos-client/reims-go
-"$client" vm create --ipsw /absolute/path/to/Restore.ipsw mac-test
-"$client" vm list
-"$client" vm start mac-test
-"$client" vm stop mac-test
-```
-
-The native backend cannot open Windows x86-64 VMs or their snapshots. This experimental build does not support snapshots, suspend, restore points, shared folders, or Reims vGPU.
-
-</details>
-
-## FAQ
-
-<details>
-<summary><b>Is it legal to run macOS on a non-Apple PC?</b></summary>
-<br>
-
-The macOS license only permits virtualization on Apple hardware; do not use it beyond personal study and research. Reims-Go distributes no Apple files, and installers are downloaded directly from Apple by your own machine.
-
-</details>
-
-<details>
-<summary><b>Does it work with AMD GPUs or integrated graphics?</b></summary>
-<br>
-
-Not yet verified. If acceleration fails, switch graphics to VMware SVGA in the VM settings to boot without GPU acceleration.
-
-</details>
-
-<details>
-<summary><b>Windows blocked the exe. What now?</b></summary>
-<br>
-
-The exe isn't code-signed yet. Click **More info** → **Run anyway**, or verify it against `SHA256SUMS.txt` from Releases.
-
-</details>
-
-<details>
-<summary><b>Does it need admin rights or upload my data?</b></summary>
-<br>
-
-Admin approval is only needed to turn on WHPX. The app only talks to Apple, GitHub and the plugin market, and collects no usage statistics.
-
-</details>
-
-<details>
-<summary><b>How do I uninstall it?</b></summary>
-<br>
-
-Quit from the tray, then delete the exe and the data folder you chose.
-
-</details>
-
-## Plugins
-
-Install themes, language packs, VM templates and more from the app's **Plugins** page, or browse them on the [website](https://reims.dev/en/plugins); if a plugin breaks startup, launch with `reims-go --safe-mode` to skip it. To write plugins, see [`pkg/pluginproto`](./pkg/pluginproto).
-
-## Community
-
-- Join the [Discord server](https://discord.gg/Tj682rW5rS) for English and Chinese discussion, troubleshooting, and hardware reports.
-- Join QQ Group [1136042744](https://qm.qq.com/q/TBmRJlVbSo) for Chinese community chat.
-- Browse the [`reims-go`](https://github.com/reims-go) GitHub organization for the official plugin market.
-
-Report bugs in [Issues](https://github.com/Nwflower/Reims-Go/issues) with the output of `reims-go doctor`.
-
-## License and Acknowledgements
-
-Reims-Go is licensed under [Apache-2.0](./LICENSE) and provided "as is". Runtime component licenses are listed in [`NOTICE.md`](./NOTICE.md). Thanks to [reims-vgpu](https://github.com/steelbrain/reims-vgpu), [QEMU](https://www.qemu.org/), [OpenCore](https://github.com/acidanthera/OpenCorePkg), and [Wails](https://wails.io/).
-
-Community link to [LINUX DO](https://linux.do/).
+Thanks to [reims-vgpu](https://github.com/steelbrain/reims-vgpu), [OpenCore](https://github.com/acidanthera/OpenCorePkg), [Lilu](https://github.com/acidanthera/Lilu), [VirtualSMC](https://github.com/acidanthera/VirtualSMC), [QEMU](https://www.qemu.org/) and [Wails](https://wails.io/).
 
 ## Star History
 
 <a href="https://www.star-history.com/#Nwflower/Reims-Go&Date">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Nwflower/Reims-Go&type=Date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Nwflower/Reims-Go&type=Date" />
     <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Nwflower/Reims-Go&type=Date" />
   </picture>
 </a>
-
-<br />
-
-<p align="center"><sub>Reims-Go is not affiliated with Apple Inc. or the upstream reims-vgpu project. macOS is a registered trademark of Apple Inc.</sub></p>

@@ -58,9 +58,17 @@ func matchesImage(pid int, image string) bool {
 // resolveProcess supplements driver observations for managed x86 macOS VMs.
 // Other drivers own their PID lifecycle, including the broker's job trees.
 func resolveProcess(vm driver.VMListItem) (driver.VMListItem, string) {
+	return resolveProcessWith(vm, journal.ProcessAliveCheck, matchesImage)
+}
+
+func resolveProcessWith(
+	vm driver.VMListItem,
+	checkAlive func(uint32, int64) (bool, error),
+	checkImage func(int, string) bool,
+) (driver.VMListItem, string) {
 	pid := vm.RunningPID()
 	if driver.NewVMRef(vm.DriverID, vm.Name).DriverID != driver.BuiltinReimsMacOSDriverID {
-		if matchesImage(pid, FyRunImage) {
+		if checkImage(pid, FyRunImage) {
 			return vm, FyRunImage
 		}
 		return vm, QEMUImage
@@ -70,20 +78,31 @@ func resolveProcess(vm driver.VMListItem) (driver.VMListItem, string) {
 	}
 	var st fyRunState
 	if raw := readProcessRecord(vm.Dir, "fyrun.state.json"); len(raw) != 0 {
-		if json.Unmarshal(raw, &st) == nil && st.CreatedAt > 0 && (pid == 0 || pid == st.PID) && matchesImage(st.PID, FyRunImage) {
-			if alive, err := journal.ProcessAliveCheck(uint32(st.PID), st.CreatedAt); err == nil && alive {
+		indeterminate := false
+		if json.Unmarshal(raw, &st) == nil && st.CreatedAt > 0 && (pid == 0 || pid == st.PID) && checkImage(st.PID, FyRunImage) {
+			alive, err := checkAlive(uint32(st.PID), st.CreatedAt)
+			if err == nil && alive {
 				vm.State, vm.PID, vm.Headless = "running", &st.PID, st.Headless
 				return vm, FyRunImage
 			}
+			if err != nil {
+				indeterminate = true
+			}
 		}
-		if pid > 0 && (st.PID == pid || matchesImage(pid, FyRunImage)) && !matchesImage(pid, QEMUImage) {
+		if indeterminate {
+			if pid > 0 && (st.PID == pid || checkImage(pid, FyRunImage)) {
+				return vm, FyRunImage
+			}
+			return vm, QEMUImage
+		}
+		if pid > 0 && (st.PID == pid || checkImage(pid, FyRunImage)) && !checkImage(pid, QEMUImage) {
 			vm.State, vm.PID, vm.Headless = "stopped", nil, false
 			pid = 0
 		}
 	}
 	if pid == 0 {
 		raw := readProcessRecord(vm.Dir, "qemu.pid")
-		if qpid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && matchesImage(qpid, QEMUImage) {
+		if qpid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && checkImage(qpid, QEMUImage) {
 			vm.State, vm.PID = "running", &qpid
 		}
 	}

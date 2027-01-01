@@ -110,21 +110,25 @@ func (s *fyRunSession) Execute(command string, args any) error {
 		}
 	}
 	// Validate the entire report first. Keep releasing the remaining inputs
-	// if one release fails, but never continue a partially applied press.
+	// if a press or earlier release fails, but never continue a partially
+	// applied press.
 	var result error
 	for _, k := range keys {
 		if k.down && result != nil {
-			return result
+			continue
 		}
 		if err := s.key(k.usage, k.down); err != nil {
-			if k.down {
-				return err
-			}
 			result = errors.Join(result, err)
 		}
 	}
 	if pointer {
-		result = errors.Join(result, s.pointer(x, y, buttons, scroll))
+		if result != nil {
+			if released := s.buttons &^ buttons; released != 0 {
+				result = errors.Join(result, s.pointer(s.x, s.y, s.buttons&^released, 0))
+			}
+		} else {
+			result = errors.Join(result, s.pointer(x, y, buttons, scroll))
+		}
 	}
 	return result
 }

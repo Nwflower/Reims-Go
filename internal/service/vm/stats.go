@@ -119,8 +119,16 @@ func processLogs(dir, image string) (string, string) {
 	if dir == "" {
 		return "", ""
 	}
+	useFyRun := image == FyRunImage
+	if !useFyRun {
+		if fyInfo, err := os.Stat(filepath.Join(dir, "logs", "fyrun.log")); err == nil && fyInfo.Mode().IsRegular() {
+			if qInfo, qerr := os.Stat(filepath.Join(dir, "logs", "qemu.log")); qerr != nil || !fyInfo.ModTime().Before(qInfo.ModTime()) {
+				useFyRun = true
+			}
+		}
+	}
 	process, serial := "qemu.log", "serial.log"
-	if image == FyRunImage {
+	if useFyRun {
 		process, serial = "fyrun.log", "fyrun-serial.log"
 	}
 	return filepath.Join(dir, "logs", process), filepath.Join(dir, "logs", serial)

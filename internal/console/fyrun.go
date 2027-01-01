@@ -82,6 +82,9 @@ func (m *Manager) runFyRun(key string, s *fyRunSession, b binding, operation fun
 		old.client = s.client
 		s.fyRunState = old
 	} else {
+		if old != nil {
+			_ = old.releaseAll()
+		}
 		s.held = make(map[uint16]bool)
 	}
 	if b.instance != "" {

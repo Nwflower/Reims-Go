@@ -18,7 +18,8 @@ const MaxHostDropTotalBytes int64 = 4 << 30
 
 const MaxHostDropFolderFiles = 256
 
-// CopyFileAtomic copies picked into sharedDir via a temporary file and atomic rename.
+// CopyFileAtomic copies picked into sharedDir via a temporary file and
+// publishes it under a unique filename without overwriting existing files.
 func CopyFileAtomic(sharedDir, picked string) (string, error) {
 	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
 		return "", err
@@ -28,26 +29,32 @@ func CopyFileAtomic(sharedDir, picked string) (string, error) {
 		return "", err
 	}
 	defer src.Close()
+	mode := os.FileMode(0o644)
+	if st, err := src.Stat(); err == nil {
+		mode |= st.Mode().Perm() & 0o111
+	}
 	base := filepath.Base(picked)
 	tmp, err := os.CreateTemp(sharedDir, ".reims-deliver-*")
 	if err != nil {
 		return "", err
 	}
 	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
 	if _, err := io.Copy(tmp, src); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpName)
 		return "", err
 	}
+	_ = tmp.Chmod(mode)
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
 		return "", err
 	}
-	if err := os.Rename(tmpName, filepath.Join(sharedDir, base)); err != nil {
-		_ = os.Remove(tmpName)
-		return "", err
-	}
-	return base, nil
+	return AllocUniqueDropName(base, true, func(candidate string) (bool, error) {
+		err := os.Link(tmpName, filepath.Join(sharedDir, candidate))
+		if errors.Is(err, os.ErrExist) {
+			return false, nil
+		}
+		return err == nil, err
+	})
 }
 
 func DropSegment(s string) bool {

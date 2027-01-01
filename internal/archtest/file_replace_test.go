@@ -10,7 +10,6 @@ import (
 // several files that must change together.
 var renameOwners = map[string]bool{
 	"internal/android/androiddriver/adb.go":           true, // platform-tools directory atomic publish
-	"internal/service/guestlink/delivery.go":          true, // file copied into the shared folder
 	"internal/app/ui_health.go":                       true, // log rotation
 	"internal/distro/qcow2.go":                        true, // disk image conversion
 	"internal/distro/sparse_copy.go":                  true, // sparse disk image copy

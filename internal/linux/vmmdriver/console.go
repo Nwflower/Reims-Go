@@ -129,8 +129,6 @@ func scaleImageNearest(src image.Image, dstW, dstH int) *image.NRGBA {
 	return dst
 }
 
-const maxScrollNotches = 120
-
 // ConsolePointer translates a driver.ConsolePointerRequest into virtio-tablet events.
 func (d *Driver) ConsolePointer(ctx context.Context, name string, req driver.ConsolePointerRequest) error {
 	sess := d.getSession(name)
@@ -209,25 +207,9 @@ func (c *ControlClient) ConsolePointer(ctx context.Context, req driver.ConsolePo
 		c.mu.Lock()
 		held := c.pointerButtons
 		c.mu.Unlock()
-		// Delta is positive downwards and the tablet's wheel positive upwards.
-		// macOS only follows a wheel that reports one notch at a time.
-		notch, steps := int32(-1), req.Delta
-		if steps < 0 {
-			notch, steps = 1, -steps
-		}
-		for i := range min(steps, maxScrollNotches) {
-			if i > 0 {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(15 * time.Millisecond):
-				}
-			}
-			if err := c.InputPointer(ctx, tx, ty, held, notch); err != nil {
-				return err
-			}
-		}
-		return nil
+		return driver.SendScrollNotches(ctx, req.Delta, func(notch int32) error {
+			return c.InputPointer(ctx, tx, ty, held, notch)
+		})
 	default:
 		return fmt.Errorf("unsupported pointer action %q", req.Action)
 	}

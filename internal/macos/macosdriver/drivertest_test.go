@@ -31,6 +31,9 @@ type fakeCtlData struct {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv("REIMS_TEST_WIRELESS_HUB") == "1" {
+		os.Exit(runFakeWirelessHub())
+	}
 	if os.Getenv("REIMS_TEST_QEMU_CHILD") == "1" {
 		os.Exit(runIncomingQEMU())
 	}

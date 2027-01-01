@@ -16,6 +16,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
+	"github.com/Nwflower/reims-go/internal/macos/registry"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
@@ -269,7 +270,7 @@ func (d *ReimsMacOSDriver) cloneFyRun(ctx context.Context, source, name string, 
 	return d.publishFyVM(ctx, options, source, log)
 }
 
-func (d *ReimsMacOSDriver) createFyOverlay(ctx context.Context, img fyrun.ImgClient, stage, source string, o reims.CreateOpts) (func(), error) {
+func (d *ReimsMacOSDriver) createFyOverlay(ctx context.Context, img fyrun.ImgClient, stage, source string, o reims.CreateOpts, reg *registry.Registry) (func(), error) {
 	src, release, err := d.lockFyVM(ctx, source, true)
 	if err != nil {
 		return nil, err
@@ -280,8 +281,23 @@ func (d *ReimsMacOSDriver) createFyOverlay(ctx context.Context, img fyrun.ImgCli
 			release()
 		}
 	}()
-	if src.DiskPath() != o.Disk || src.HasInstaller || startprep.IsRecoveryMarkerActive(src.Directory) {
+	if src.DiskPath() != o.Disk || src.HasInstaller || startprep.IsRecoveryMarkerActive(src.Directory) ||
+		src.CPUs != o.CPUs || src.Memory != o.Memory || src.DiskController != o.DiskController {
 		return nil, errors.New("clone source changed during preparation")
+	}
+	if o.SSHPort > 0 && reg != nil {
+		for _, entry := range reg.VMs {
+			if strings.EqualFold(entry.Name, o.Name) {
+				continue
+			}
+			doc, rerr := registry.ReadVMConfig(entry.Dir)
+			if rerr != nil {
+				continue
+			}
+			if fyInt(doc.Table("network")["ssh_port"]) == o.SSHPort {
+				return nil, fmt.Errorf("allocated clone SSH port %d is already in use by %s", o.SSHPort, entry.Name)
+			}
+		}
 	}
 	cfg := d.getConfig()
 	root, err := filepath.Abs(cfg.DataRoot)

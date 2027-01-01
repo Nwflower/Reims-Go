@@ -196,7 +196,7 @@ func (d *ReimsMacOSDriver) publishFyVM(ctx context.Context, o reims.CreateOpts, 
 		}
 		if source != "" {
 			var err error
-			release, err = d.createFyOverlay(ctx, img, stage, source, o)
+			release, err = d.createFyOverlay(ctx, img, stage, source, o, reg)
 			if err != nil {
 				return err
 			}

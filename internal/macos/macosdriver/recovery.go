@@ -281,11 +281,7 @@ func (d *ReimsMacOSDriver) finishFyInstall(ctx context.Context, name string) (ma
 			return errors.New("finish the SATA installation in the previous release before changing storage")
 		}
 		if startprep.ReadRecoveryMarker(cur.Directory) != "" {
-			active, err := d.fyRuntime()
-			if err != nil {
-				return err
-			}
-			if err := d.refreshFyPicker(ctx, cur, fyrun.ImgClient{Exe: active.ControlPath()}, false); err != nil {
+			if _, err := d.fyRuntime(); err != nil {
 				return err
 			}
 		}
@@ -298,14 +294,33 @@ func (d *ReimsMacOSDriver) finishFyInstall(ctx context.Context, name string) (ma
 		}
 		// Keep the saved network selection, including an explicit offline choice.
 		result = map[string]any{"running": false, "upgraded_nvme": false, "installer_ejected": cur.HasInstaller, "network_enabled": false, "disk_controller_from": cur.DiskController, "recovery_pending": false, "helper_stripped": stripped != cur.ExtraArgs}
-		wipeErr := installer.SecureRemoveProvisionImage(cur.Directory)
-		result["provision_wiped"] = wipeErr == nil
-		if wipeErr != nil {
-			result["provision_wipe_error"] = wipeErr.Error()
-		}
 		return nil
 	})
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	// Run heavy disk I/O (provision wipe and OpenCore ESP rebuild) under only
+	// the per-VM lock so the global registry lock is not held across image I/O.
+	cur, release, err := d.lockFyVM(ctx, name, true)
+	if err != nil {
+		return result, err
+	}
+	defer release()
+	wipeErr := installer.SecureRemoveProvisionImage(cur.Directory)
+	result["provision_wiped"] = wipeErr == nil
+	if wipeErr != nil {
+		result["provision_wipe_error"] = wipeErr.Error()
+	}
+	if startprep.ReadRecoveryMarker(cur.Directory) != "" {
+		active, err := d.fyRuntime()
+		if err != nil {
+			return result, err
+		}
+		if err := d.refreshFyPicker(ctx, cur, fyrun.ImgClient{Exe: active.ControlPath()}, false); err != nil {
+			return result, err
+		}
+	}
+	return result, nil
 }
 
 func (d *ReimsMacOSDriver) refreshFyPicker(ctx context.Context, cur reims.VMDetail, img fyrun.ImgClient, show bool) error {

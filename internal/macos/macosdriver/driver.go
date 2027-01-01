@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 
@@ -491,9 +490,15 @@ func (d *ReimsMacOSDriver) ValidateSet(ctx context.Context, req driver.SetReques
 	opts.Name = req.Name
 	var cur reims.VMDetail
 	if d.fyRun {
-		if dir, err := d.vmDir(req.Name); err == nil {
-			cur, _, _ = d.fyDetail(req.Name, dir)
+		dir, err := d.vmDir(req.Name)
+		if err != nil {
+			return []driver.ValidationIssue{{Field: "name", Message: err.Error()}}
 		}
+		det, _, err := d.fyDetail(req.Name, dir)
+		if err != nil {
+			return []driver.ValidationIssue{{Field: "name", Message: err.Error()}}
+		}
+		cur = det
 	} else if c, err := d.client(); err == nil {
 		if det, err := c.Show(ctx, req.Name); err == nil {
 			cur = det
@@ -661,71 +666,4 @@ func decodeMap(m map[string]any, dst any) error {
 		return fmt.Errorf("marshal options: %w", err)
 	}
 	return json.Unmarshal(raw, dst)
-}
-
-func (d *ReimsMacOSDriver) deleteFyRun(ctx context.Context, name string, keep bool) error {
-	var dir string
-	var unlock func()
-	defer func() {
-		if unlock != nil {
-			unlock()
-		}
-	}()
-	err := d.store().UpdateRegistry(ctx, func(reg *registry.Registry) error {
-		for i, e := range reg.VMs {
-			if e.Name != name {
-				continue
-			}
-			dir = e.Dir
-			if !filepath.IsAbs(dir) || filepath.Dir(dir) == dir {
-				return errors.New("unsafe VM directory")
-			}
-			var err error
-			unlock, err = reims.LockVMDirectory(dir)
-			if err != nil {
-				return err
-			}
-			if err = d.checkFyMutable(dir, name); err != nil {
-				return err
-			}
-			if !keep {
-				if driver.ReadOwnerDriver(dir) != d.ID() {
-					return errors.New("cannot remove unowned VM files; unregister with keep-files instead")
-				}
-				cfg := d.getConfig()
-				for _, other := range reg.VMs {
-					if other.Name != name && insideVMDir(dir, other.Dir) {
-						return fmt.Errorf("VM directory contains %s", other.Name)
-					}
-				}
-				if insideVMDir(dir, cfg.DataRoot) {
-					return errors.New("refusing to delete data root")
-				}
-				det, _, err := d.fyDetail(name, dir)
-				if err != nil {
-					return err
-				}
-				releaseDisk, err := d.lockFyDisk(ctx, det)
-				if err != nil {
-					return err
-				}
-				releaseVM := unlock
-				unlock = func() { releaseDisk(); releaseVM() }
-			}
-			reg.VMs = slices.Delete(reg.VMs, i, i+1)
-			return nil
-		}
-		return os.ErrNotExist
-	})
-	if err != nil || keep {
-		return err
-	}
-	unlock()
-	unlock = nil
-	return os.RemoveAll(dir)
-}
-
-func insideVMDir(dir, path string) bool {
-	rel, err := filepath.Rel(dir, path)
-	return err == nil && filepath.IsLocal(rel)
 }

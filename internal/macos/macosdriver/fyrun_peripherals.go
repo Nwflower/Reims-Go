@@ -304,7 +304,8 @@ func StartFyRunWirelessHub(ctx context.Context, fyrunExe, vmDir string) (string,
 	}
 	readyCh := make(chan error, 1)
 	go func() {
-		line, readErr := bufio.NewReader(stdout).ReadString('\n')
+		reader := bufio.NewReader(stdout)
+		line, readErr := reader.ReadString('\n')
 		if readErr != nil {
 			readyCh <- fmt.Errorf("wireless hub exited early: %w (%s)", readErr, strings.TrimSpace(stderr.String()))
 			return
@@ -317,6 +318,7 @@ func StartFyRunWirelessHub(ctx context.Context, fyrunExe, vmDir string) (string,
 			return
 		}
 		readyCh <- nil
+		_, _ = io.Copy(io.Discard, reader)
 	}()
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()

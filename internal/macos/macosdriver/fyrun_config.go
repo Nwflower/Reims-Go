@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/macos/registry"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 var (
@@ -82,8 +85,9 @@ func ClearManagedNetworkLedger(vmDir string) {
 	}
 }
 
-// ApplyFyRunNetworkConfig updates vm.toml networking fields, clears legacy
-// QEMU transport ledger entries, and persists the FyRun bridge record.
+// ApplyFyRunNetworkConfig updates vm.toml networking fields, persists the FyRun
+// bridge record inside the same VM lock (rolling back if vm.toml publish fails),
+// and clears legacy QEMU transport ledger entries.
 func ApplyFyRunNetworkConfig(ctx context.Context, dataRoot, vmDir, mode, uplinkGUID string, isBusy func() bool) error {
 	if mode == "bridge" {
 		if _, err := reims.ReadVMNetworkMAC(vmDir); err != nil {
@@ -94,6 +98,13 @@ func ApplyFyRunNetworkConfig(ctx context.Context, dataRoot, vmDir, mode, uplinkG
 	if err != nil {
 		return err
 	}
+	recordPath := filepath.Join(vmDir, reims.NetworkRecordFile)
+	prevRaw, prevReadErr := os.ReadFile(recordPath)
+	hadPrevFile := prevReadErr == nil
+	if prevReadErr != nil && !errors.Is(prevReadErr, os.ErrNotExist) {
+		return prevReadErr
+	}
+	recordMutated := false
 	store := registry.Store{Dir: registry.Dir(dataRoot)}
 	err = store.UpdateVMConfig(ctx, vmDir, func(doc registry.VMConfig) error {
 		if isBusy != nil && isBusy() {
@@ -118,19 +129,37 @@ func ApplyFyRunNetworkConfig(ctx context.Context, dataRoot, vmDir, mode, uplinkG
 		if mode != "nat" {
 			delete(netTable, "ssh_port")
 		}
+		if mode == "bridge" {
+			if err := reims.SaveNetworkRecord(vmDir, reims.NetworkRecord{Version: 1, Mode: "bridge", UplinkGUID: uplinkGUID}); err != nil {
+				return err
+			}
+		} else {
+			if err := reims.RemoveNetworkRecord(vmDir); err != nil {
+				return err
+			}
+		}
+		recordMutated = true
 		return nil
 	})
-	if errors.Is(err, registry.ErrActiveVM) || errors.Is(err, registry.ErrSuspended) {
-		return ErrFyRunVMRunning
-	}
 	if err != nil {
+		if recordMutated {
+			var rollbackErr error
+			if hadPrevFile {
+				rollbackErr = atomicfile.Write(recordPath, prevRaw, 0o600)
+			} else {
+				rollbackErr = reims.RemoveNetworkRecord(vmDir)
+			}
+			if rollbackErr != nil {
+				log.Printf("[macosdriver] rollback network record failed (%s): %v", vmDir, rollbackErr)
+			}
+		}
+		if errors.Is(err, registry.ErrActiveVM) || errors.Is(err, registry.ErrSuspended) {
+			return ErrFyRunVMRunning
+		}
 		return err
 	}
 	ClearManagedNetworkLedger(vmDir)
-	if mode == "bridge" {
-		return reims.SaveNetworkRecord(vmDir, reims.NetworkRecord{Version: 1, Mode: "bridge", UplinkGUID: uplinkGUID})
-	}
-	return reims.RemoveNetworkRecord(vmDir)
+	return nil
 }
 
 // UpdateFyRunExtraArgs atomically rewrites vm.toml extra_args via transform.

@@ -4,6 +4,7 @@ package host
 
 import (
 	"encoding/binary"
+	"errors"
 	"maps"
 	"math/bits"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -598,4 +600,103 @@ func TestProbeDisplaysNoCallbackLeak(t *testing.T) {
 	for i := 0; i < 2100; i++ {
 		_ = probeDisplays()
 	}
+}
+
+func TestDisablePowerThrottlingWithFallback(t *testing.T) {
+	const (
+		wantBoth = uint32(powerThrottlingExecutionSpeed | powerThrottlingIgnoreTimerResolution)
+		wantExec = uint32(powerThrottlingExecutionSpeed)
+	)
+
+	t.Run("accepts combined mask on first call", func(t *testing.T) {
+		var calls []uint32
+		err := disablePowerThrottlingWithFallback(func(mask uint32) error {
+			calls = append(calls, mask)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !slices.Equal(calls, []uint32{wantBoth}) {
+			t.Fatalf("calls = %#x, want [%#x]", calls, wantBoth)
+		}
+	})
+
+	t.Run("falls back to execution speed when 0x5 is rejected", func(t *testing.T) {
+		var calls []uint32
+		err := disablePowerThrottlingWithFallback(func(mask uint32) error {
+			calls = append(calls, mask)
+			if mask == wantBoth {
+				return errors.New("ERROR_INVALID_PARAMETER")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !slices.Equal(calls, []uint32{wantBoth, wantExec}) {
+			t.Fatalf("calls = %#x, want [%#x %#x]", calls, wantBoth, wantExec)
+		}
+	})
+
+	t.Run("returns error when both masks fail", func(t *testing.T) {
+		wantErr := errors.New("access denied")
+		var calls []uint32
+		err := disablePowerThrottlingWithFallback(func(mask uint32) error {
+			calls = append(calls, mask)
+			return wantErr
+		})
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+		if !slices.Equal(calls, []uint32{wantBoth, wantExec}) {
+			t.Fatalf("calls = %#x, want [%#x %#x]", calls, wantBoth, wantExec)
+		}
+	})
+}
+
+func TestDisableProcessPowerThrottlingSelf(t *testing.T) {
+	procGetProcessInformation := kernel32.NewProc("GetProcessInformation")
+	if err := procGetProcessInformation.Find(); err != nil {
+		t.Skipf("GetProcessInformation unavailable: %v", err)
+	}
+
+	t.Cleanup(func() {
+		reset := processPowerThrottlingState{
+			Version:     powerThrottlingCurrentVersion,
+			ControlMask: 0,
+			StateMask:   0,
+		}
+		_, _, _ = procSetProcessInformation.Call(
+			uintptr(windows.CurrentProcess()),
+			uintptr(processPowerThrottlingClass),
+			uintptr(unsafe.Pointer(&reset)),
+			uintptr(unsafe.Sizeof(reset)),
+		)
+	})
+
+	pid := uint32(os.Getpid())
+	if err := DisableProcessPowerThrottling(pid); err != nil {
+		t.Fatalf("DisableProcessPowerThrottling(%d): %v", pid, err)
+	}
+
+	state := processPowerThrottlingState{
+		Version: powerThrottlingCurrentVersion,
+	}
+	r, _, err := procGetProcessInformation.Call(
+		uintptr(windows.CurrentProcess()),
+		uintptr(processPowerThrottlingClass),
+		uintptr(unsafe.Pointer(&state)),
+		uintptr(unsafe.Sizeof(state)),
+	)
+	if r == 0 {
+		t.Fatalf("GetProcessInformation(ProcessPowerThrottling): %v", err)
+	}
+	if state.ControlMask&powerThrottlingExecutionSpeed == 0 {
+		t.Fatalf("ControlMask = 0x%X, want bit 0x%X set", state.ControlMask, powerThrottlingExecutionSpeed)
+	}
+	if state.StateMask&(powerThrottlingExecutionSpeed|powerThrottlingIgnoreTimerResolution) != 0 {
+		t.Fatalf("StateMask = 0x%X, want bits 0x%X clear", state.StateMask, powerThrottlingExecutionSpeed|powerThrottlingIgnoreTimerResolution)
+	}
+	t.Logf("ProcessPowerThrottling readback: ControlMask=0x%X StateMask=0x%X", state.ControlMask, state.StateMask)
 }

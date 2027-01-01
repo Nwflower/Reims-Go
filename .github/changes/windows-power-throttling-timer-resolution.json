@@ -1,0 +1,7 @@
+{
+  "authors": ["hinatamaxxx"],
+  "group": "fixes",
+  "order": 50,
+  "zh": "修复 Windows 11 22H2 及以上版本上未为 QEMU 进程关闭后台计时器分辨率节流（`IGNORE_TIMER_RESOLUTION`）的问题，同时保持 Windows 10 与旧版 Windows 11 兼容。",
+  "en": "Opt Windows QEMU processes out of Windows 11 22H2+ background timer-resolution throttling (`IGNORE_TIMER_RESOLUTION`) alongside EcoQoS execution-speed throttling, with automatic fallback for older Windows releases."
+}

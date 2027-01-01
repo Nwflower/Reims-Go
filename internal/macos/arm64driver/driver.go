@@ -2,6 +2,8 @@ package arm64driver
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -21,9 +23,11 @@ import (
 
 // Driver manages native ARM64 vmapple macOS VMs directly on FyRun's JIT engine.
 type Driver struct {
-	getConfig func() config.Config
-	images    driver.ConsoleFrameImages
-	pointers  sync.Map // control endpoint -> *pointerState
+	getConfig   func() config.Config
+	images      driver.ConsoleFrameImages
+	pointers    sync.Map // control endpoint -> *pointerState
+	supMu       sync.Mutex
+	supervisors map[string]*supervisorHandle
 }
 
 var (
@@ -35,9 +39,6 @@ var (
 	_ driver.GracefulShutdownDriver = (*Driver)(nil)
 	_ driver.ActionDriver           = (*Driver)(nil)
 )
-
-// vmLockFile serializes operations on one VM directory.
-const vmLockFile = ".vm.lock"
 
 // New constructs the built-in FyRun ARM64 macOS driver.
 func New(getConfig func() config.Config, images driver.ConsoleFrameImages) *Driver {
@@ -162,31 +163,43 @@ func (d *Driver) vmDir(name string) (string, error) {
 	return filepath.Join(root, name), nil
 }
 
+// vmLockPath returns a per-VM lock file outside dir so Delete can hold the lock
+// across atomic rename and removal on Windows without holding a handle inside dir.
+func vmLockPath(dir string) string {
+	clean := filepath.Clean(dir)
+	name := strings.ToLower(filepath.Base(clean))
+	return filepath.Join(filepath.Dir(clean), ".locks", name+".lock")
+}
+
 func (d *Driver) lockVM(ctx context.Context, dir string) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return filelock.AcquireTimeout(ctx, filepath.Join(dir, vmLockFile), 10*time.Second, 50*time.Millisecond)
+	lockPath := vmLockPath(dir)
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		return nil, err
+	}
+	return filelock.AcquireTimeout(ctx, lockPath, 10*time.Second, 50*time.Millisecond)
 }
 
-// removeLockedVMDir deletes the VM while its operation lock is held, so no
-// start or edit can slip in, and releases the lock only to remove the lock
-// file (Windows refuses to remove it while open) and the then-empty directory.
-func removeLockedVMDir(dir string, unlock func()) error {
-	entries, err := os.ReadDir(dir)
-	for _, entry := range entries {
-		if err == nil && entry.Name() != vmLockFile {
-			err = os.RemoveAll(filepath.Join(dir, entry.Name()))
-		}
-	}
-	unlock()
-	if err != nil {
+// removeLockedVMDir atomically renames dir out of the VM root while the caller
+// holds the external lock, then removes the renamed directory. If Rename fails
+// (for example due to an open handle on Windows), dir remains intact, owned,
+// and retryable.
+func removeLockedVMDir(dir string) error {
+	clean := filepath.Clean(dir)
+	var nonce [6]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(dir, vmLockFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	trashDir := filepath.Join(filepath.Dir(clean), fmt.Sprintf(".deleting-%s-%s", filepath.Base(clean), hex.EncodeToString(nonce[:])))
+	if err := os.Rename(clean, trashDir); err != nil {
 		return err
 	}
-	return os.Remove(dir)
+	if err := os.RemoveAll(trashDir); err != nil {
+		return fmt.Errorf("VM moved to %s but cleanup failed: %w", trashDir, err)
+	}
+	return nil
 }
 
 func (d *Driver) List(ctx context.Context) ([]driver.VMInfo, error) {
@@ -598,19 +611,28 @@ func (d *Driver) Delete(ctx context.Context, name string, keepFiles bool, _, _ i
 	if err != nil {
 		return err
 	}
-	if err := d.manager().CheckStopped(dir); err != nil {
-		unlock()
+	defer unlock()
+
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("VM %q: %w", name, os.ErrNotExist)
+	}
+	mgr := d.manager()
+	if err := mgr.CheckStopped(dir); err != nil {
+		return err
+	}
+	if !keepFiles && driver.ReadOwnerDriver(dir) != DriverID {
+		return errors.New("cannot remove unowned ARM64 VM files")
+	}
+	if err := d.stopSupervisor(ctx, dir); err != nil {
+		return err
+	}
+	if err := mgr.CheckStopped(dir); err != nil {
 		return err
 	}
 	if keepFiles {
-		unlock()
 		return os.Remove(filepath.Join(dir, driver.OwnerMarkerFile))
 	}
-	if driver.ReadOwnerDriver(dir) != DriverID {
-		unlock()
-		return errors.New("cannot remove unowned ARM64 VM files")
-	}
-	return removeLockedVMDir(dir, unlock)
+	return removeLockedVMDir(dir)
 }
 
 func (d *Driver) ReadLogs(_ context.Context, name string, serial bool) (string, error) {

@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 )
 
@@ -298,5 +300,159 @@ func TestEraserCrashScannerMatchesMarkersInEitherOrder(t *testing.T) {
 		if !s.Check() {
 			t.Fatalf("missed %q followed by %q", parts[0], parts[1])
 		}
+	}
+}
+
+func TestDeleteExternalLockAndAtomicRetry(t *testing.T) {
+	dataRoot := t.TempDir()
+	cfg := config.Config{DataRoot: dataRoot}
+	drv := New(func() config.Config { return cfg }, driver.ConsoleFrameImages{})
+
+	vmName := "del-retry"
+	dir, err := drv.vmDir(vmName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProfile(dir, Profile{Name: vmName, CPUs: 4, MemoryMiB: 8192, Disk: "disk.img", Firmware: "fw.bin", Aux: "aux.img"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.WriteOwnerDriver(dir, DriverID); err != nil {
+		t.Fatal(err)
+	}
+	diskPath := filepath.Join(dir, "disk.img")
+	f, err := os.OpenFile(diskPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Lock path must live outside dir so Delete can hold it across rename/remove.
+	lockPath := vmLockPath(dir)
+	if rel, err := filepath.Rel(dir, lockPath); err == nil && filepath.IsLocal(rel) {
+		t.Fatalf("lock path %q must be outside VM dir %q", lockPath, dir)
+	}
+
+	// While an exclusive external lock is held, Delete must block/fail without touching dir.
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	unlock, err := filelock.AcquireTimeout(t.Context(), lockPath, time.Second, 10*time.Millisecond)
+	if err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	shortCtx, cancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+	delErr := drv.Delete(shortCtx, vmName, false, nil, nil)
+	cancel()
+	unlock()
+	if delErr == nil {
+		_ = f.Close()
+		t.Fatal("Delete succeeded while external VM lock was held")
+	}
+	if driver.ReadOwnerDriver(dir) != DriverID {
+		_ = f.Close()
+		t.Fatalf("Delete modified owner marker while lock was held")
+	}
+
+	// On Windows, holding an open file handle inside dir forces os.Rename to fail
+	// atomically before deleting any files, leaving the VM intact and retryable.
+	if err := drv.Delete(t.Context(), vmName, false, nil, nil); err == nil {
+		_ = f.Close()
+		t.Skip("OS permits renaming a directory with an open file handle inside it")
+	}
+	if driver.ReadOwnerDriver(dir) != DriverID {
+		_ = f.Close()
+		t.Fatalf("failed Delete removed owner marker; VM is no longer retryable")
+	}
+	if _, err := os.Stat(filepath.Join(dir, profileName)); err != nil {
+		_ = f.Close()
+		t.Fatalf("failed Delete removed %s: %v", profileName, err)
+	}
+
+	// Closing the handle makes retry succeed cleanly and leaves no trash dirs behind.
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.Delete(t.Context(), vmName, false, nil, nil); err != nil {
+		t.Fatalf("Delete retry failed: %v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("VM dir still exists after Delete retry: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".deleting-") {
+			t.Fatalf("leftover staging directory after Delete: %s", e.Name())
+		}
+	}
+}
+
+func TestDeleteCancelsSupervisorAndWaits(t *testing.T) {
+	dataRoot := t.TempDir()
+	cfg := config.Config{DataRoot: dataRoot}
+	drv := New(func() config.Config { return cfg }, driver.ConsoleFrameImages{})
+
+	vmName := "del-sup"
+	dir, err := drv.vmDir(vmName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProfile(dir, Profile{Name: vmName, CPUs: 4, MemoryMiB: 8192, Disk: "disk.img", Firmware: "fw.bin", Aux: "aux.img"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.WriteOwnerDriver(dir, DriverID); err != nil {
+		t.Fatal(err)
+	}
+
+	supCtx, h := drv.registerSupervisor(dir)
+	var exited atomic.Bool
+	go func() {
+		<-supCtx.Done()
+		time.Sleep(40 * time.Millisecond)
+		exited.Store(true)
+		drv.finishSupervisor(dir, h)
+	}()
+
+	if err := drv.Delete(t.Context(), vmName, false, nil, nil); err != nil {
+		t.Fatalf("Delete with active supervisor failed: %v", err)
+	}
+	if !exited.Load() {
+		t.Fatal("Delete returned before background supervisor finished exiting")
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("VM dir still exists after Delete: %v", err)
+	}
+}
+
+func TestSupervisorMarksStoppingAndAbortsRelaunch(t *testing.T) {
+	drv := New(func() config.Config { return config.Config{DataRoot: t.TempDir()} }, driver.ConsoleFrameImages{})
+	dir := t.TempDir()
+	ctx, h := drv.registerSupervisor(dir)
+	defer drv.finishSupervisor(dir, h)
+
+	finish := drv.markSupervisorStopping(dir)
+	if !h.stopRequested.Load() {
+		t.Fatal("expected stopRequested=true while stopping")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("markSupervisorStopping must not kill the live VM before graceful stop completes")
+	}
+	finish(false)
+	if h.stopRequested.Load() || ctx.Err() != nil {
+		t.Fatal("failed stop should clear stopRequested without cancelling supervisor")
+	}
+	finish = drv.markSupervisorStopping(dir)
+	finish(true)
+	if ctx.Err() == nil {
+		t.Fatal("successful stop should cancel supervisor")
 	}
 }

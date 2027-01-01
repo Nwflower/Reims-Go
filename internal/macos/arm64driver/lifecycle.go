@@ -6,13 +6,89 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
+
+type supervisorHandle struct {
+	cancel        context.CancelFunc
+	done          chan struct{}
+	stopRequested atomic.Bool
+}
+
+func supervisorKey(dir string) string {
+	return strings.ToLower(filepath.Clean(dir))
+}
+
+func (d *Driver) registerSupervisor(dir string) (context.Context, *supervisorHandle) {
+	key := supervisorKey(dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	h := &supervisorHandle{cancel: cancel, done: make(chan struct{})}
+	d.supMu.Lock()
+	if d.supervisors == nil {
+		d.supervisors = make(map[string]*supervisorHandle)
+	}
+	d.supervisors[key] = h
+	d.supMu.Unlock()
+	return ctx, h
+}
+
+func (d *Driver) finishSupervisor(dir string, h *supervisorHandle) {
+	key := supervisorKey(dir)
+	d.supMu.Lock()
+	if d.supervisors != nil && d.supervisors[key] == h {
+		delete(d.supervisors, key)
+	}
+	d.supMu.Unlock()
+	h.cancel()
+	close(h.done)
+}
+
+func (d *Driver) stopSupervisor(ctx context.Context, dir string) error {
+	key := supervisorKey(dir)
+	d.supMu.Lock()
+	h := d.supervisors[key]
+	d.supMu.Unlock()
+	if h == nil {
+		return nil
+	}
+	h.stopRequested.Store(true)
+	h.cancel()
+	if ctx == nil {
+		<-h.done
+		return nil
+	}
+	select {
+	case <-h.done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for ARM64 supervisor to stop: %w", ctx.Err())
+	}
+}
+
+func (d *Driver) markSupervisorStopping(dir string) func(stopped bool) {
+	key := supervisorKey(dir)
+	d.supMu.Lock()
+	h := d.supervisors[key]
+	d.supMu.Unlock()
+	if h == nil {
+		return func(bool) {}
+	}
+	h.stopRequested.Store(true)
+	return func(stopped bool) {
+		if stopped {
+			h.cancel()
+		} else {
+			h.stopRequested.Store(false)
+		}
+	}
+}
 
 func (d *Driver) buildLaunchOptions(dir string, p Profile, headless bool, loadState string, extraEnv []string) fyrun.Arm64LaunchOptions {
 	return fyrun.Arm64LaunchOptions{
@@ -83,7 +159,12 @@ func (d *Driver) startManaged(ctx context.Context, name string, headless bool, e
 
 	// Supervise guest reboots (exit code 10) in the background without holding
 	// the Start request open.
-	go d.supervise(dir, p, headless, extraEnv, proc)
+	if err := d.stopSupervisor(ctx, dir); err != nil {
+		_ = mgr.StopVM(context.Background(), dir, true, 5*time.Second)
+		return driver.StartResult{}, err
+	}
+	supCtx, supHandle := d.registerSupervisor(dir)
+	go d.supervise(supCtx, supHandle, dir, p, headless, extraEnv, proc)
 	return driver.StartResult{}, nil
 }
 
@@ -144,7 +225,8 @@ func confirmArm64Running(
 	}
 }
 
-func (d *Driver) supervise(dir string, p Profile, headless bool, extraEnv []string, first fyrun.ManagedProcess) {
+func (d *Driver) supervise(supCtx context.Context, h *supervisorHandle, dir string, p Profile, headless bool, extraEnv []string, first fyrun.ManagedProcess) {
+	defer d.finishSupervisor(dir, h)
 	mgr := d.manager()
 	media := p.media(dir)
 	sup := fyrun.Supervisor{
@@ -165,11 +247,31 @@ func (d *Driver) supervise(dir string, p Profile, headless bool, extraEnv []stri
 				first = nil
 				return proc, nil
 			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if h.stopRequested.Load() {
+				return nil, context.Canceled
+			}
+			unlock, err := d.lockVM(ctx, dir)
+			if err != nil {
+				return nil, err
+			}
+			defer unlock()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if h.stopRequested.Load() {
+				return nil, context.Canceled
+			}
+			if driver.ReadOwnerDriver(dir) != DriverID {
+				return nil, errors.New("ARM64 VM is no longer owned; aborting supervisor reboot")
+			}
 			opts := d.buildLaunchOptions(dir, p, headless, "", extraEnv)
 			return mgr.LaunchArm64VM(ctx, opts, media, attempt)
 		},
 	}
-	_, _ = sup.Run(context.Background())
+	_, _ = sup.Run(supCtx)
 }
 
 func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.StartResult, error) {
@@ -181,7 +283,10 @@ func (d *Driver) Stop(ctx context.Context, name string, force bool, _, _ io.Writ
 	if err != nil {
 		return err
 	}
-	return d.manager().StopVM(ctx, dir, force, 90*time.Second)
+	done := d.markSupervisorStopping(dir)
+	err = d.manager().StopVM(ctx, dir, force, 90*time.Second)
+	done(err == nil)
+	return err
 }
 
 func (d *Driver) RequestGracefulShutdown(ctx context.Context, name string, waitTimeout time.Duration) error {
@@ -190,7 +295,10 @@ func (d *Driver) RequestGracefulShutdown(ctx context.Context, name string, waitT
 		return err
 	}
 	mgr := d.manager()
-	return requestGracefulShutdown(ctx, dir, waitTimeout, mgr.IsRunning, mgr.StopVM)
+	done := d.markSupervisorStopping(dir)
+	err = requestGracefulShutdown(ctx, dir, waitTimeout, mgr.IsRunning, mgr.StopVM)
+	done(err == nil)
+	return err
 }
 
 func requestGracefulShutdown(
@@ -220,7 +328,10 @@ func (d *Driver) ForceStop(ctx context.Context, name string, _ uint64) error {
 	if err != nil {
 		return err
 	}
-	return d.manager().StopVM(ctx, dir, true, 5*time.Second)
+	done := d.markSupervisorStopping(dir)
+	err = d.manager().StopVM(ctx, dir, true, 5*time.Second)
+	done(err == nil)
+	return err
 }
 
 func (d *Driver) Suspend(ctx context.Context, req driver.SuspendRequest) (driver.SuspendResult, error) {

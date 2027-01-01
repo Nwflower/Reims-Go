@@ -24,6 +24,7 @@ const (
 	DefaultMaxRapidRestarts   = 5
 	DefaultRapidRestartWindow = 60 * time.Second
 	DefaultRebootDelay        = 250 * time.Millisecond
+	DefaultKillWaitTimeout    = 5 * time.Second
 )
 
 // ManagedProcess represents a single launched FyRun child process managed by Supervisor.
@@ -44,6 +45,7 @@ type Supervisor struct {
 	MaxRapidRestarts   int
 	RapidRestartWindow time.Duration
 	RebootDelay        time.Duration
+	KillWaitTimeout    time.Duration
 	Launch             LaunchFunc
 	OnStateChange      func(state RuntimeState, attempt int)
 	Now                func() time.Time
@@ -66,9 +68,12 @@ type ExecLauncher struct {
 	Env          []string
 	Endpoint     string
 	Headless     bool
-	LogPath      string
-	SerialLog    string
-	ReadyTimeout time.Duration // when > 0 and Endpoint != "", waits for RPC ping before returning
+	LogPath         string
+	SerialLog       string
+	ReadyTimeout    time.Duration // when > 0 and Endpoint != "", waits for RPC ping before returning
+	KillWaitTimeout time.Duration
+
+	processCreateTime func(uint32) (int64, bool)
 }
 
 type execManagedProcess struct {
@@ -146,7 +151,23 @@ func (l ExecLauncher) Launch(ctx context.Context, attempt int) (ManagedProcess, 
 		return nil, fmt.Errorf("start FyRun process (attempt %d): %w", attempt, err)
 	}
 	pid := cmd.Process.Pid
-	createdAt, _ := host.ProcessCreateTime(uint32(pid))
+	createTime := l.processCreateTime
+	if createTime == nil {
+		createTime = host.ProcessCreateTime
+	}
+	killWait := l.KillWaitTimeout
+	if killWait <= 0 {
+		killWait = DefaultKillWaitTimeout
+	}
+	createdAt, ok := createTime(uint32(pid))
+	if !ok || createdAt <= 0 {
+		killErr := cmd.Process.Kill()
+		if errors.Is(killErr, os.ErrProcessDone) {
+			killErr = nil
+		}
+		waitErr := waitExecProcessBounded(cmd, logFile, killWait)
+		return nil, errors.Join(fmt.Errorf("cannot verify FyRun process creation time (attempt %d)", attempt), killErr, waitErr)
+	}
 	proc := &execManagedProcess{
 		cmd:     cmd,
 		logFile: logFile,
@@ -161,9 +182,9 @@ func (l ExecLauncher) Launch(ctx context.Context, attempt int) (ManagedProcess, 
 	}
 	if l.ReadyTimeout > 0 && l.Endpoint != "" {
 		if err := waitControlReady(ctx, l.Endpoint, pid, createdAt, l.ReadyTimeout); err != nil {
-			_ = proc.Kill()
-			_, _ = proc.Wait()
-			return nil, fmt.Errorf("FyRun control handshake failed (attempt %d): %w", attempt, err)
+			killErr := proc.Kill()
+			waitErr := waitManagedBounded(proc, killWait)
+			return nil, errors.Join(fmt.Errorf("FyRun control handshake failed (attempt %d): %w", attempt, err), killErr, waitErr)
 		}
 	}
 	return proc, nil
@@ -189,6 +210,10 @@ func (s *Supervisor) Run(ctx context.Context) (SupervisorResult, error) {
 	rebootDelay := s.RebootDelay
 	if rebootDelay < 0 {
 		rebootDelay = 0
+	}
+	killWait := s.KillWaitTimeout
+	if killWait <= 0 {
+		killWait = DefaultKillWaitTimeout
 	}
 	now := s.Now
 	if now == nil {
@@ -231,8 +256,10 @@ func (s *Supervisor) Run(ctx context.Context) (SupervisorResult, error) {
 		st := proc.State()
 		if err := persistStateOrKill(statePath, st, writeState, func(int, int64) error {
 			killErr := proc.Kill()
-			_, _ = proc.Wait()
-			return killErr
+			if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+				return killErr
+			}
+			return waitManagedBounded(proc, killWait)
 		}); err != nil {
 			clearOwnedState()
 			return res, err
@@ -243,11 +270,13 @@ func (s *Supervisor) Run(ctx context.Context) (SupervisorResult, error) {
 			s.OnStateChange(st, attempt)
 		}
 
-		code, waitErr, cancelled := waitProcessOrContext(ctx, proc)
+		code, waitErr, cancelled := waitProcessOrContext(ctx, proc, killWait)
 		res.LastExitCode = code
 		if cancelled {
-			clearOwnedState()
-			return res, ctx.Err()
+			if waitErr == nil || !isProcessAlive(lastState.PID, lastState.CreatedAt) {
+				clearOwnedState()
+			}
+			return res, errors.Join(ctx.Err(), waitErr)
 		}
 		if waitErr != nil {
 			clearOwnedState()
@@ -295,7 +324,42 @@ type waitOutcome struct {
 	err  error
 }
 
-func waitProcessOrContext(ctx context.Context, proc ManagedProcess) (code int, err error, cancelled bool) {
+func waitExecProcessBounded(cmd *exec.Cmd, logFile *os.File, timeout time.Duration) error {
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		if logFile != nil {
+			_ = logFile.Close()
+		}
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("timed out waiting %s for FyRun process to exit", timeout)
+	}
+}
+
+func waitManagedBounded(proc ManagedProcess, timeout time.Duration) error {
+	done := make(chan struct{})
+	go func() {
+		_, _ = proc.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("timed out waiting %s for FyRun process to exit", timeout)
+	}
+}
+
+func waitProcessOrContext(ctx context.Context, proc ManagedProcess, killWait time.Duration) (code int, err error, cancelled bool) {
 	ch := make(chan waitOutcome, 1)
 	go func() {
 		c, e := proc.Wait()
@@ -305,9 +369,26 @@ func waitProcessOrContext(ctx context.Context, proc ManagedProcess) (code int, e
 	case out := <-ch:
 		return out.code, out.err, false
 	case <-ctx.Done():
-		_ = proc.Kill()
-		out := <-ch
-		return out.code, out.err, true
+		killErr := proc.Kill()
+		if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+			select {
+			case out := <-ch:
+				return out.code, out.err, true
+			default:
+				return -1, killErr, true
+			}
+		}
+		if killWait <= 0 {
+			killWait = DefaultKillWaitTimeout
+		}
+		timer := time.NewTimer(killWait)
+		defer timer.Stop()
+		select {
+		case out := <-ch:
+			return out.code, out.err, true
+		case <-timer.C:
+			return -1, fmt.Errorf("timed out waiting %s for FyRun process to exit after kill", killWait), true
+		}
 	}
 }
 

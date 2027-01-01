@@ -40,12 +40,14 @@ func TestSupervisorHelperProcess(t *testing.T) {
 }
 
 type fakeManagedProcess struct {
-	state    RuntimeState
-	exitCode int
-	waitErr  error
-	blockCh  chan struct{}
-	killed   atomic.Bool
-	once     sync.Once
+	state           RuntimeState
+	exitCode        int
+	waitErr         error
+	killErr         error
+	keepBlockedKill bool
+	blockCh         chan struct{}
+	killed          atomic.Bool
+	once            sync.Once
 }
 
 func (f *fakeManagedProcess) State() RuntimeState { return f.state }
@@ -59,7 +61,10 @@ func (f *fakeManagedProcess) Wait() (int, error) {
 
 func (f *fakeManagedProcess) Kill() error {
 	f.killed.Store(true)
-	if f.blockCh != nil {
+	if f.killErr != nil {
+		return f.killErr
+	}
+	if f.blockCh != nil && !f.keepBlockedKill {
 		f.once.Do(func() { close(f.blockCh) })
 	}
 	return nil
@@ -258,4 +263,142 @@ func TestSuperviseCleansUpOnFatalExitCancelAndStateWriteFailure(t *testing.T) {
 			t.Fatal("expected child killed when state file write fails")
 		}
 	})
+}
+
+func TestSuperviseDoesNotHangWhenKillFailsOrWaitStalls(t *testing.T) {
+	t.Run("kill_error_returns_promptly_without_hanging", func(t *testing.T) {
+		vmDir := t.TempDir()
+		ctx, cancel := context.WithCancel(context.Background())
+		verifyErr := errors.New("cannot verify FyRun process identity")
+		block := make(chan struct{})
+		defer close(block)
+		proc := &fakeManagedProcess{
+			state:   RuntimeState{PID: 0x7ffffff0, CreatedAt: 100},
+			killErr: verifyErr,
+			blockCh: block,
+		}
+		sup := &Supervisor{
+			VMDir:           vmDir,
+			KillWaitTimeout: 100 * time.Millisecond,
+			Launch: func(_ context.Context, _ int) (ManagedProcess, error) {
+				return proc, nil
+			},
+			OnStateChange: func(_ RuntimeState, _ int) {
+				cancel()
+			},
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := sup.Run(ctx)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) || !errors.Is(err, verifyErr) {
+				t.Fatalf("err = %v, want context.Canceled joined with verifyErr", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Supervisor.Run hung after Kill returned verification error")
+		}
+	})
+
+	t.Run("wait_timeout_bounds_cancel_after_kill", func(t *testing.T) {
+		vmDir := t.TempDir()
+		ctx, cancel := context.WithCancel(context.Background())
+		block := make(chan struct{})
+		defer close(block)
+		proc := &fakeManagedProcess{
+			state:           RuntimeState{PID: 0x7ffffff4, CreatedAt: 101},
+			keepBlockedKill: true,
+			blockCh:         block,
+		}
+		sup := &Supervisor{
+			VMDir:           vmDir,
+			KillWaitTimeout: 40 * time.Millisecond,
+			Launch: func(_ context.Context, _ int) (ManagedProcess, error) {
+				return proc, nil
+			},
+			OnStateChange: func(_ RuntimeState, _ int) {
+				cancel()
+			},
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := sup.Run(ctx)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "timed out waiting") {
+				t.Fatalf("err = %v, want context.Canceled with kill wait timeout", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Supervisor.Run hung when Wait stalled after Kill")
+		}
+	})
+
+	t.Run("state_write_failure_with_kill_error_does_not_hang", func(t *testing.T) {
+		vmDir := t.TempDir()
+		writeErr := errors.New("disk full")
+		killErr := errors.New("missing process creation time")
+		block := make(chan struct{})
+		defer close(block)
+		proc := &fakeManagedProcess{
+			state:   RuntimeState{PID: 0x7ffffff8, CreatedAt: 0},
+			killErr: killErr,
+			blockCh: block,
+		}
+		sup := &Supervisor{
+			VMDir:           vmDir,
+			KillWaitTimeout: 40 * time.Millisecond,
+			WriteState:      func(string, any, os.FileMode) error { return writeErr },
+			Launch: func(_ context.Context, _ int) (ManagedProcess, error) {
+				return proc, nil
+			},
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := sup.Run(context.Background())
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, writeErr) || !errors.Is(err, killErr) {
+				t.Fatalf("err = %v, want writeErr joined with killErr", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Supervisor.Run hung in persistStateOrKill after Kill error")
+		}
+	})
+}
+
+func TestExecLauncherFailsAndKillsChildWhenCreateTimeUnavailable(t *testing.T) {
+	vmDir := t.TempDir()
+	counterFile := filepath.Join(vmDir, "attempt.txt")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := ExecLauncher{
+		Executable:      exe,
+		Args:            []string{"-test.run=^TestSupervisorHelperProcess$"},
+		Dir:             vmDir,
+		Env:             append(os.Environ(), "GO_WANT_FYRUN_SUPERVISOR_HELPER=1", "FYRUN_TEST_COUNTER="+counterFile, "FYRUN_TEST_CODES=sleep"),
+		LogPath:         filepath.Join(vmDir, "logs", "fyrun.log"),
+		KillWaitTimeout: 2 * time.Second,
+		processCreateTime: func(uint32) (int64, bool) {
+			return 0, false
+		},
+	}
+	start := time.Now()
+	proc, err := launcher.Launch(context.Background(), 1)
+	if err == nil || !strings.Contains(err.Error(), "process creation time") {
+		if proc != nil {
+			_ = proc.Kill()
+		}
+		t.Fatalf("Launch = (%v, %v), want creation time error", proc, err)
+	}
+	if elapsed := time.Since(start); elapsed >= 5*time.Second {
+		t.Fatalf("Launch took %s; child handle was not killed immediately", elapsed)
+	}
 }

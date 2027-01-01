@@ -127,6 +127,8 @@ func scaleNearest(src image.Image, maxEdge int) image.Image {
 	return dst
 }
 
+const maxScrollNotches = 120
+
 // pointerState is the tablet state the guest last saw. VM use sends the move and
 // the click as separate requests, and only the move carries coordinates.
 type pointerState struct {
@@ -193,7 +195,25 @@ func pointerViaClient(ctx context.Context, client fyrun.ConsoleClient, state *po
 		if req.Horizontal {
 			return errors.New("horizontal scroll is not supported by the FyRun tablet")
 		}
-		return client.SendPointer(ctx, state.x, state.y, state.buttons, int32(req.Delta))
+		// Delta is positive downwards and the tablet's wheel positive upwards.
+		// macOS only follows a wheel that reports one notch at a time.
+		notch, steps := int32(-1), req.Delta
+		if steps < 0 {
+			notch, steps = 1, -steps
+		}
+		for i := range min(steps, maxScrollNotches) {
+			if i > 0 {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(15 * time.Millisecond):
+				}
+			}
+			if err := client.SendPointer(ctx, state.x, state.y, state.buttons, notch); err != nil {
+				return err
+			}
+		}
+		return nil
 	default:
 		return fmt.Errorf("unsupported pointer action %q", req.Action)
 	}

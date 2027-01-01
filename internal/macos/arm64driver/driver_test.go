@@ -263,7 +263,8 @@ func TestPointerKeepsPositionAndHeldButtons(t *testing.T) {
 		{Action: "button", Button: "left"},
 		{Action: "move", X: 0, Y: 100, Width: 101, Height: 101},
 		{Action: "button", Button: "left", Down: &up},
-		{Action: "scroll", Delta: -3},
+		{Action: "scroll", Delta: 2},
+		{Action: "scroll", Delta: -1},
 	} {
 		if err := pointerViaClient(context.Background(), client, state, req); err != nil {
 			t.Fatalf("%+v: %v", req, err)
@@ -276,7 +277,8 @@ func TestPointerKeepsPositionAndHeldButtons(t *testing.T) {
 		{last, mid, 1, 0},
 		{0, last, 1, 0},
 		{0, last, 0, 0},
-		{0, last, 0, -3},
+		{0, last, 0, -1}, {0, last, 0, -1},
+		{0, last, 0, 1},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("pointer events = %v, want %v", got, want)

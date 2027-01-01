@@ -26,6 +26,10 @@ const (
 	maxLogBytes   = 4 << 20
 )
 
+// ErrShutdownTimeout is returned by Manager.StopVM when a non-forced graceful
+// shutdown times out without the FyRun process exiting.
+var ErrShutdownTimeout = errors.New("FyRun VM did not shut down within")
+
 // RuntimeState records a live managed FyRun macOS process under its VM directory.
 type RuntimeState struct {
 	PID       int    `json:"pid"`
@@ -548,7 +552,7 @@ func (m Manager) StopVM(ctx context.Context, vmDir string, force bool, timeout t
 		removeStateIfOwned(filepath.Join(vmDir, stateFileName), st.PID, st.CreatedAt)
 		return nil
 	}
-	return fmt.Errorf("FyRun VM did not shut down within %s", wait)
+	return fmt.Errorf("%w %s", ErrShutdownTimeout, wait)
 }
 
 func removeStateIfOwned(statePath string, pid int, createdAt int64) {

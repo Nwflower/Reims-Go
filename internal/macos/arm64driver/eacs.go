@@ -239,11 +239,39 @@ func (d *Driver) runHeadlessEACSAttempt(ctx context.Context, dir string, poll, t
 	if err != nil {
 		return err
 	}
+	return waitHeadlessEACSProcess(ctx, proc, dir, poll, timeout, func() error {
+		return mgr.StopVM(context.Background(), dir, true, 5*time.Second)
+	})
+}
+
+func waitHeadlessEACSProcess(
+	ctx context.Context,
+	proc fyrun.ManagedProcess,
+	dir string,
+	poll, timeout time.Duration,
+	stop func() error,
+) error {
 	doneCh := make(chan struct{})
 	go func() {
 		_, _ = proc.Wait()
 		close(doneCh)
 	}()
+
+	stopAndWait := func() {
+		if stop == nil || stop() != nil {
+			_ = proc.Kill()
+		}
+		select {
+		case <-doneCh:
+			return
+		case <-time.After(5 * time.Second):
+			_ = proc.Kill()
+			select {
+			case <-doneCh:
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
 
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
@@ -254,17 +282,16 @@ func (d *Driver) runHeadlessEACSAttempt(ctx context.Context, dir string, poll, t
 	for {
 		select {
 		case <-ctx.Done():
-			_ = mgr.StopVM(context.Background(), dir, true, 5*time.Second)
+			stopAndWait()
 			return ctx.Err()
 		case <-doneCh:
 			return nil
 		case <-deadline.C:
-			_ = mgr.StopVM(context.Background(), dir, true, 5*time.Second)
+			stopAndWait()
 			return nil
 		case <-ticker.C:
 			if raw, err := os.ReadFile(serialPath); err == nil && detectEraserCrash(string(raw)) {
-				_ = mgr.StopVM(context.Background(), dir, true, 5*time.Second)
-				<-doneCh
+				stopAndWait()
 				return nil
 			}
 		}

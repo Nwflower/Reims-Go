@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -61,10 +63,20 @@ func (d *Driver) startManaged(ctx context.Context, name string, headless bool, e
 	if err != nil {
 		return driver.StartResult{}, err
 	}
-	if resumePath != "" {
-		_ = mgr.DiscardSuspendState(dir)
-	}
 	st := proc.State()
+	if resumePath != "" {
+		if err := finishArm64Resume(ctx, proc,
+			func(c context.Context) (fyrun.ConsoleStatus, error) {
+				return fyrun.ConsoleClient{Endpoint: st.Endpoint}.Status(c)
+			},
+			func() bool { return mgr.IsRunning(dir) },
+			func() error { return mgr.DiscardSuspendState(dir) },
+			stdout,
+		); err != nil {
+			_ = mgr.StopVM(context.Background(), dir, true, 5*time.Second)
+			return driver.StartResult{}, err
+		}
+	}
 	if stdout != nil {
 		_, _ = fmt.Fprintf(stdout, "Started %s under FyRun ARM64 (PID %d)\n", name, st.PID)
 	}
@@ -75,11 +87,78 @@ func (d *Driver) startManaged(ctx context.Context, name string, headless bool, e
 	return driver.StartResult{}, nil
 }
 
+// finishArm64Resume confirms the resumed guest has reached running state before
+// discarding its suspend snapshot. If the process exits early or times out,
+// the process is terminated and the suspend snapshot is preserved for retry.
+func finishArm64Resume(
+	ctx context.Context,
+	proc fyrun.ManagedProcess,
+	statusFn func(context.Context) (fyrun.ConsoleStatus, error),
+	isAlive func() bool,
+	discard func() error,
+	stdout io.Writer,
+) error {
+	const resumeConfirmTimeout = 20 * time.Second
+	if err := confirmArm64Running(ctx, resumeConfirmTimeout, 100*time.Millisecond, statusFn, isAlive); err != nil {
+		_ = proc.Kill()
+		_, _ = proc.Wait()
+		return err
+	}
+	if err := discard(); err != nil && stdout != nil {
+		_, _ = fmt.Fprintf(stdout, "Warning: could not remove consumed FyRun suspend state: %v\n", err)
+	}
+	return nil
+}
+
+func confirmArm64Running(
+	ctx context.Context,
+	timeout, poll time.Duration,
+	statusFn func(context.Context) (fyrun.ConsoleStatus, error),
+	isAlive func() bool,
+) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("resume interrupted before guest confirmed running: %w", err)
+		}
+		if !isAlive() {
+			return errors.New("FyRun ARM64 exited before guest resumed running; suspend snapshot preserved")
+		}
+		status, err := statusFn(ctx)
+		if err == nil && strings.EqualFold(strings.TrimSpace(status.State), "running") {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			if err != nil {
+				return fmt.Errorf("FyRun ARM64 did not confirm running state after resume (%w); suspend snapshot preserved", err)
+			}
+			return fmt.Errorf("FyRun ARM64 stayed in state %q after resume; suspend snapshot preserved", status.State)
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("resume interrupted before guest confirmed running: %w", ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
 func (d *Driver) supervise(dir string, p Profile, headless bool, extraEnv []string, first fyrun.ManagedProcess) {
 	mgr := d.manager()
 	media := p.media(dir)
 	sup := fyrun.Supervisor{
 		VMDir: dir,
+		// LaunchArm64VM already published fyrun.state.json before the control
+		// handshake. Validate ownership instead of rewriting and risking a
+		// kill after a successful resume.
+		WriteState: func(_ string, value any, _ os.FileMode) error {
+			st, live := mgr.InspectRunning(dir)
+			if !live || st != value {
+				return errors.New("FyRun process changed before supervision")
+			}
+			return nil
+		},
 		Launch: func(ctx context.Context, attempt int) (fyrun.ManagedProcess, error) {
 			if attempt == 1 && first != nil {
 				proc := first
@@ -110,14 +189,28 @@ func (d *Driver) RequestGracefulShutdown(ctx context.Context, name string, waitT
 	if err != nil {
 		return err
 	}
-	if !d.manager().IsRunning(dir) {
+	mgr := d.manager()
+	return requestGracefulShutdown(ctx, dir, waitTimeout, mgr.IsRunning, mgr.StopVM)
+}
+
+func requestGracefulShutdown(
+	ctx context.Context,
+	dir string,
+	waitTimeout time.Duration,
+	isRunning func(string) bool,
+	stopVM func(context.Context, string, bool, time.Duration) error,
+) error {
+	if !isRunning(dir) {
 		return driver.ErrVMNotRunning
 	}
 	if waitTimeout <= 0 {
 		waitTimeout = 90 * time.Second
 	}
-	if err := d.manager().StopVM(ctx, dir, false, waitTimeout); err != nil {
-		return fmt.Errorf("%w: %v", driver.ErrGracefulShutdownTimeout, err)
+	if err := stopVM(ctx, dir, false, waitTimeout); err != nil {
+		if errors.Is(err, fyrun.ErrShutdownTimeout) {
+			return fmt.Errorf("%w: %w", driver.ErrGracefulShutdownTimeout, err)
+		}
+		return err
 	}
 	return nil
 }

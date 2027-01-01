@@ -1,6 +1,7 @@
 package guestlink
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -50,5 +51,29 @@ func TestCopyFileAtomicPreservesExistingFilesAndReadableMode(t *testing.T) {
 		if st.Mode().Perm()&0o044 != 0o044 {
 			t.Fatalf("delivered file mode = %o, want world/group readable (0644)", st.Mode().Perm())
 		}
+	}
+}
+
+func TestPublishNoReplaceWithoutHardLinks(t *testing.T) {
+	dir := t.TempDir()
+	noLink := func(string, string) error { return errors.New("hard links unsupported") }
+	tmp, dst := filepath.Join(dir, "tmp"), filepath.Join(dir, "dst")
+	if err := os.WriteFile(tmp, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishNoReplace(noLink, tmp, dst); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishNoReplace(noLink, tmp, dst); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing target: %v", err)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "new" {
+		t.Fatalf("target = %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(tmp); err != nil || string(got) != "second" {
+		t.Fatalf("temporary file = %q, %v", got, err)
 	}
 }

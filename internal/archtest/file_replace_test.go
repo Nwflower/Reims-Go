@@ -30,6 +30,7 @@ var renameOwners = map[string]bool{
 	"internal/plugin/package_rename_windows.go":       true, // plugin directory
 	"internal/runtime/runtime.go":                     true, // runtime directory
 	"internal/selfupdate/download.go":                 true, // extracted update executable moved from staging dir
+	"internal/service/guestlink/delivery.go":          true, // shared file up to 2 GiB
 	"internal/selfupdate/selfupdate.go":               true, // running executable
 	"pkg/atomicfile/retry_other.go":                   true, // atomicfile replacement implementation (D5)
 	"pkg/atomicfile/retry_windows.go":                 true, // atomicfile replacement implementation (D5)

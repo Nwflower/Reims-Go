@@ -16,6 +16,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
+	rtsvc "github.com/Nwflower/reims-go/internal/service/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
@@ -268,12 +269,12 @@ func (a *App) GetPluginUIContributions() PluginUIContributions {
 		Panels:        mgr.LocalizePanels(reg.Panels("")),
 		Views:         mgr.LocalizeViews(reg.Views("")),
 		ImageSources:  mgr.LocalizeImageSources(reg.ImageSources()),
-		Themes:        reg.Themes(),
+		Themes:        mgr.LocalizeThemes(reg.Themes()),
 		Locales:       uiLocales,
 		AssetToken:    mgr.Assets().Token(),
 	}
 	if kr != nil {
-		out.RuntimeKinds = kr.List()
+		out.RuntimeKinds = rtsvc.LocalizeKindSpecs(mgr, kr.List())
 	}
 	out.Drivers = a.desktopDriverSummaries(dr)
 	return out

@@ -125,7 +125,7 @@ func (a *App) watchWin10ColdRebootWithMode(name, qmpAddr string, headless bool) 
 				a.clearTelemetryColdRebootPreserve(vmKey(name))
 			}
 		}()
-		oldPID := a.cachedRunningVMPID(driver.BuiltinReimsMacOSDriverID, name)
+		oldPID := a.cachedVMPID(name)
 		svc, err := a.requireLifecycleService()
 		if err != nil {
 			a.emitVMLog(name, "Win10 WHPX cold-reboot aborted: "+err.Error())
@@ -216,7 +216,7 @@ func (a *App) restartMacOSVMWithGrace(ctx context.Context, name string, graceful
 }
 
 func (a *App) restartMacOSVMLocked(ctx context.Context, name string, gracefulTimeout time.Duration) (stopped bool, err error) {
-	oldPID := a.cachedRunningVMPID(driver.BuiltinReimsMacOSDriverID, name)
+	oldPID := a.cachedVMPID(name)
 	if gracefulTimeout > 0 {
 		graceCtx, graceCancel := context.WithTimeout(ctx, gracefulTimeout)
 		stopErr := a.stopVM(graceCtx, driver.BuiltinReimsMacOSDriverID, name, false)
@@ -226,7 +226,7 @@ func (a *App) restartMacOSVMLocked(ctx context.Context, name string, gracefulTim
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
-			if !graceTimedOut {
+			if !graceTimedOut || errors.Is(stopErr, driver.ErrStopSuperseded) {
 				return false, fmt.Errorf("graceful stop before restart: %w", stopErr)
 			}
 			a.emitVMLog(name, fmt.Sprintf("Graceful ACPI shutdown did not exit within %s; forcing restart...", gracefulTimeout))

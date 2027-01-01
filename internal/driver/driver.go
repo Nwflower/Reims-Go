@@ -3,6 +3,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -233,6 +234,7 @@ var (
 	ErrGracefulShutdownTimeout   = contract.ErrGracefulShutdownTimeout
 	ErrSessionGenerationMismatch = contract.ErrSessionGenerationMismatch
 	ErrVMNotRunning              = contract.ErrVMNotRunning
+	ErrStopSuperseded            = errors.New("shutdown superseded by a forced stop")
 )
 
 type NativeDisplayState = contract.NativeDisplayState

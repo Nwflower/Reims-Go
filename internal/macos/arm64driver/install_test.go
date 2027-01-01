@@ -26,7 +26,7 @@ func pendingVM(t *testing.T) (*Driver, string) {
 	if err := driver.WriteOwnerDriver(dir, DriverID); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeProfile(dir, Profile{Name: "fresh", ECID: "0x1234", InstallState: &InstallState{NeedsEACS: true, Stage: driver.InstallStageFirstBoot, FullConfig: "full.cpio", Version: "27.2.1"}}); err != nil {
+	if err := writeProfile(dir, Profile{Name: "fresh", MemoryMiB: 8192, ECID: "0x1234", InstallState: &InstallState{NeedsEACS: true, Stage: driver.InstallStageFirstBoot, FullConfig: "full.cpio", Version: "27.2.1"}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, marker := range []string{"isc.pre-eacs", "aux.pre-eacs"} {
@@ -97,8 +97,18 @@ func TestInstallRebootReloadsAndPromotes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".fake-eacs-calls"), []byte("xx"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	checked := false
+	d.waitRebootMemory = func(ctx context.Context, mib int) {
+		checked = true
+		if mib <= 0 {
+			t.Fatal("missing memory size")
+		}
+	}
 	ctx, h := d.registerSupervisor(dir)
 	d.supervise(ctx, h, dir, original, false, nil, proc)
+	if !checked {
+		t.Error("reboot did not recheck commit memory")
+	}
 	p, err := readProfile(dir)
 	if err != nil || p.ConfigBlob != "full.cpio"+ambrosiaConfigLoad || p.InstallState.NeedsEACS {
 		t.Fatalf("reboot reused stale profile: %+v %v", p, err)

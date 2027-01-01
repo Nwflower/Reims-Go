@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/registry"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
@@ -523,28 +525,61 @@ func (m Manager) StopVM(ctx context.Context, vmDir string, force bool, timeout t
 	if !ok {
 		return nil
 	}
-	if st.CreatedAt <= 0 || st.Endpoint != ControlEndpoint(vmDir) {
+	return m.StopProcess(ctx, vmDir, st, force, timeout)
+}
+
+// A CLI force stop has no access to the desktop's cancellation functions.
+// Qualify the intent by process creation time so a later boot cannot inherit it.
+type forceIntent struct {
+	PID       int
+	CreatedAt int64
+}
+
+const forceFile = "fyrun.force.json"
+
+func forcedStop(dir string, st RuntimeState) bool {
+	var intent forceIntent
+	raw, err := os.ReadFile(filepath.Join(dir, forceFile))
+	return err == nil && json.Unmarshal(raw, &intent) == nil && intent == (forceIntent{st.PID, st.CreatedAt})
+}
+
+// StopProcess waits only for the verified instance selected under the VM lock.
+func (m Manager) StopProcess(ctx context.Context, vmDir string, st RuntimeState, force bool, timeout time.Duration) error {
+	if st.PID <= 0 || st.CreatedAt <= 0 || st.Endpoint != ControlEndpoint(vmDir) {
 		return errors.New("refusing to stop an unverified FyRun process")
 	}
 	if timeout <= 0 {
 		timeout = 90 * time.Second
 	}
-	mode := "acpi"
+	mode, limit, wait := "acpi", 5*time.Second, timeout
 	if force {
-		mode = "force"
+		mode, limit, wait = "force", time.Second, min(timeout, time.Second)
 	}
-	if st.Endpoint != "" {
-		rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_, _ = callRPC(rpcCtx, st.Endpoint, "shutdown", map[string]string{"mode": mode})
-		cancel()
+	client := ConsoleClient{Endpoint: st.Endpoint}
+	rpcCtx, cancel := context.WithTimeout(ctx, limit)
+	rpcCtx = client.WithDialCheck(rpcCtx, func() error {
+		if current, ok := m.InspectRunning(vmDir); !ok || current != st {
+			return errors.New("FyRun process changed during stop")
+		}
+		return nil
+	})
+	if force {
+		if current, ok := m.InspectRunning(vmDir); !ok || current != st {
+			cancel()
+			return nil
+		}
+		if err := atomicfile.WriteJSON(filepath.Join(vmDir, forceFile), forceIntent{st.PID, st.CreatedAt}, 0600); err != nil {
+			log.Printf("FyRun: cannot record force stop for PID %d: %v", st.PID, err)
+		}
 	}
-	wait := timeout
-	if force && wait > 5*time.Second {
-		wait = 5 * time.Second
-	}
+	_ = client.Shutdown(rpcCtx, mode)
+	cancel()
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		if !isProcessAlive(st.PID, st.CreatedAt) {
+			if !force && forcedStop(vmDir, st) {
+				return driver.ErrStopSuperseded
+			}
 			removeStateIfOwned(filepath.Join(vmDir, stateFileName), st.PID, st.CreatedAt)
 			return nil
 		}

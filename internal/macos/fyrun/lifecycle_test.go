@@ -15,6 +15,20 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 )
 
+func TestManagedEnvDoesNotInheritDesktopCloseTarget(t *testing.T) {
+	t.Setenv("REIMS_GO_VM_CLOSE_NAME", "other")
+	t.Setenv("REIMS_GO_VM_CLOSE_EXE", "old.exe")
+	t.Setenv("REIMS_GO_VM_CLOSE_PID", "42")
+	for _, v := range managedEnv(nil) {
+		if strings.HasPrefix(v, "REIMS_GO_VM_CLOSE_") {
+			t.Fatal(v)
+		}
+	}
+	if !slices.Contains(managedEnv([]string{"REIMS_GO_VM_CLOSE_NAME=vm"}), "REIMS_GO_VM_CLOSE_NAME=vm") {
+		t.Fatal("desktop callback dropped")
+	}
+}
+
 func TestManagedArgsAndCapabilityCheck(t *testing.T) {
 	media := GuestMedia{
 		CPUs: 8, MemoryMiB: 8192,

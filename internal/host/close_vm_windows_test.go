@@ -54,6 +54,7 @@ func TestVMCloseConfirmation(t *testing.T) {
 		{"suspend", true, vcIDRight, VMCloseSuspend},
 		{"escape", true, vcIDCancel, VMCloseCancel},
 		{"unsupported", false, vcIDCancel, VMCloseCancel},
+		{"force", false, vcIDForce, VMCloseForce},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		result := make(chan error, 1)

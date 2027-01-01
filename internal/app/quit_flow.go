@@ -205,6 +205,9 @@ func (a *App) quitApp(mode string, prepare func(context.Context) error) error {
 		return nil
 	}
 	a.shell.quitMode = mode
+	if mode == "force" {
+		a.vm.shutdowns.InterruptAll()
+	}
 	drained, ctx := a.vm.drained, a.baseCtxLocked()
 	if mode == nativeHandoff {
 		var cancel context.CancelFunc

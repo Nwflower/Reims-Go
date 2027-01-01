@@ -18,6 +18,19 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 )
 
+func TestDesktopCloseEnv(t *testing.T) {
+	d := &Driver{}
+	for _, tt := range []struct{ desktop, headless bool }{{false, false}, {true, true}, {true, false}} {
+		d.desktop = tt.desktop
+		opts := d.buildLaunchOptions("dir", Profile{Name: "mac"}, tt.headless, "", nil)
+		env := strings.Join(opts.Env, "\n")
+		want := tt.desktop && !tt.headless
+		if strings.Contains(env, "REIMS_GO_VM_CLOSE_NAME="+driver.NewVMRef(d.ID(), "mac").Key()) != want || strings.Contains(env, "REIMS_GO_VM_CLOSE_EXE=") != want {
+			t.Fatalf("%+v got %v", tt, opts.Env)
+		}
+	}
+}
+
 type fakeManagedProc struct {
 	state  fyrun.RuntimeState
 	done   chan struct{}

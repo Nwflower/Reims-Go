@@ -19,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -471,7 +472,7 @@ func stopVM(ctx context.Context, cfg *config.Config, driverID, name string, forc
 		return err
 	}
 	defer closeService()
-	return svc.Stop(ctx, driver.VMRef{DriverID: driverID, Name: name}, force, os.Stdout, os.Stderr)
+	return vmsvc.StopResult(svc.Stop(ctx, driver.VMRef{DriverID: driverID, Name: name}, force, os.Stdout, os.Stderr))
 }
 
 func startInWindow(ctx context.Context, cfg *config.Config, driverID, name string, headless bool) error {

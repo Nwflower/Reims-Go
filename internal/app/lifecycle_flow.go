@@ -275,10 +275,13 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 }
 
 func (a *App) StopVM(driverID, name string, force bool) error {
-	return a.stopVM(context.Background(), driverID, name, force)
+	return vmsvc.StopResult(a.stopVM(context.Background(), driverID, name, force))
 }
 
 func (a *App) stopVM(ctx context.Context, driverID, name string, force bool) error {
+	if force && driverID != "" {
+		a.vm.shutdowns.Interrupt(driver.NewVMRef(driverID, name))
+	}
 	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
@@ -292,49 +295,55 @@ func (a *App) stopVMWithService(ctx context.Context, svc *vmlifecycle.Service, d
 	if err != nil {
 		return err
 	}
-	return a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
-		ref := vm.Ref()
-		key := ref.Key()
-		a.cancelInstallSupervisor(key)
-		a.mu.Lock()
-		if a.vm.stoppingVMs == nil {
-			a.vm.stoppingVMs = make(map[string]int)
-		}
-		a.vm.stoppingVMs[key]++
-		a.vm.setTransition(key, "stopping")
-		a.mu.Unlock()
-		defer func() {
+	ref := vm.Ref()
+	return a.vm.shutdowns.Run(ctx, ref, force, func(ctx context.Context) error {
+		return a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
+			key := ref.Key()
+			a.cancelInstallSupervisor(key)
 			a.mu.Lock()
-			a.vm.stoppingVMs[key]--
-			if a.vm.stoppingVMs[key] == 0 {
-				delete(a.vm.stoppingVMs, key)
+			if !force && a.shell.quitMode == "force" {
+				a.mu.Unlock()
+				return driver.ErrStopSuperseded
 			}
+			if a.vm.stoppingVMs == nil {
+				a.vm.stoppingVMs = make(map[string]int)
+			}
+			a.vm.stoppingVMs[key]++
+			a.vm.setTransition(key, "stopping")
 			a.mu.Unlock()
-		}()
-		a.emitStateChangedScope("vm")
-		w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
-		retire := guestExit(a, key)
-		err := svc.Stop(operationCtx, ref, force, w, w)
-		retire(err == nil)
-		if err != nil {
-			a.mu.Lock()
-			delete(a.vm.transitions, key)
-			a.mu.Unlock()
+			defer func() {
+				a.mu.Lock()
+				a.vm.stoppingVMs[key]--
+				if a.vm.stoppingVMs[key] == 0 {
+					delete(a.vm.stoppingVMs, key)
+				}
+				a.mu.Unlock()
+			}()
 			a.emitStateChangedScope("vm")
-			return err
-		}
-		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
-			a.cancelRebootWatcher(ref.Name)
-			a.stopVMMonitor(ref.Name)
-			a.stopPacketBridge(ref.Name)
-			a.syncAspectLockTargets()
-		}
-		a.mu.Lock()
-		delete(a.vm.pendingChanges, key)
-		a.mu.Unlock()
-		a.wakePoll()
-		a.emitStateChangedScope("vm")
-		return nil
+			w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
+			retire := guestExit(a, key)
+			err := svc.Stop(operationCtx, ref, force, w, w)
+			retire(err == nil)
+			if err != nil {
+				a.mu.Lock()
+				delete(a.vm.transitions, key)
+				a.mu.Unlock()
+				a.emitStateChangedScope("vm")
+				return err
+			}
+			if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+				a.cancelRebootWatcher(ref.Name)
+				a.stopVMMonitor(ref.Name)
+				a.stopPacketBridge(ref.Name)
+				a.syncAspectLockTargets()
+			}
+			a.mu.Lock()
+			delete(a.vm.pendingChanges, key)
+			a.mu.Unlock()
+			a.wakePoll()
+			a.emitStateChangedScope("vm")
+			return nil
+		})
 	})
 }
 func (a *App) EjectInstaller(driverID, name string) error {

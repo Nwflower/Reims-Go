@@ -344,16 +344,21 @@ func (d *ReimsMacOSDriver) stopFyRun(ctx context.Context, name string, force boo
 	if err != nil {
 		return err
 	}
-	defer release()
 	guard := d.guard()
 	st, err := guard.Inspect(cur.Directory)
+	// Pin the process, not the VM lock, across the ACPI wait. Another
+	// client must be able to inspect and stop the very same instance.
+	release()
 	if err != nil {
 		return err
 	}
 	if st.LegacyQEMURunning {
 		return fmt.Errorf("stop %s with the previous runtime: %w", name, startprep.ErrLegacyQEMURunning)
 	}
-	return guard.FyRun.StopVM(ctx, cur.Directory, force, time.Duration(cur.StopTimeout)*time.Second)
+	if !st.FyRunRunning {
+		return nil
+	}
+	return guard.FyRun.StopProcess(ctx, cur.Directory, st.FyRunState, force, time.Duration(cur.StopTimeout)*time.Second)
 }
 
 // Keep the start context through both handshakes. Once ready, the VM and
@@ -460,6 +465,9 @@ func (d *ReimsMacOSDriver) startFyRun(ctx context.Context, req driver.StartReque
 		}
 		cleanup = intent.Cleanup
 		opts.Env = append(opts.Env, env...)
+		if d.opts.ManagedByDesktop && !headless {
+			opts.Env = append(opts.Env, vmstart.CloseRequestEnv(req.Ref.Key())...)
+		}
 		opts.LoadStatePath, err = mgr.ResumeStatePath(dir)
 		if err != nil {
 			return nil, err

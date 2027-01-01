@@ -39,27 +39,6 @@ func forwardCore(ctx context.Context, call func(*corectl.Client) error, legacy f
 	return true, call(client)
 }
 
-func ForwardVMClose(name string, root ...string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	sent, err := forwardCore(ctx, func(c *corectl.Client) error {
-		var dir string
-		if len(root) > 0 {
-			dir = root[0]
-		}
-		if err := dataroot.CheckDesktopRoot(c.Info.DataRoot, dir); err != nil {
-			return err
-		}
-		return c.CloseVM(ctx, name)
-	}, func() (bool, error) {
-		return legacyHandoff(WindowArgs{CloseVM: name}.Args())
-	})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-	}
-	return sent && err == nil
-}
-
 // TakeoverOrForward leaves a live legacy desktop in charge after either
 // refusal or failure. If it vanished, the final Core startup arbitration
 // still has to claim the legacy mutex before opening the data folder.

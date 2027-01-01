@@ -291,7 +291,7 @@ func (s *Supervisor) Run(ctx context.Context) (SupervisorResult, error) {
 			clearOwnedState()
 			return res, fmt.Errorf("FyRun process wait failed (attempt %d): %w", attempt, waitErr)
 		}
-		if code == ExitCodeClean {
+		if code == ExitCodeClean || code == ExitCodeReboot && forcedStop(s.VMDir, st) {
 			clearOwnedState()
 			return res, nil
 		}

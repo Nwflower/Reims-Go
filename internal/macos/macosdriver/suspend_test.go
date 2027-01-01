@@ -3,6 +3,7 @@
 package macosdriver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,6 +78,11 @@ func runDriverFixture(args []string) error {
 		fmt.Println("--apple-profile --firmware-code --firmware-vars --nvme --nvme-opencore --backing-root --xhci --gpu-dylib --gpu-rom --display --pool-mib --cpus --memory-mib --control --serial-log --quiet-serial --window --window-title --net-mode --net-mac --port-forward --virtio-sound --load-state")
 		return nil
 	}
+	if os.Getenv("REIMS_TEST_CLOSE_ENV") == "1" {
+		if os.Getenv("REIMS_GO_VM_CLOSE_EXE") == "" || os.Getenv("REIMS_GO_VM_CLOSE_NAME") != driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, "mac").Key() {
+			return errors.New("missing desktop close callback")
+		}
+	}
 	i := slices.Index(args, "--control")
 	if i < 0 {
 		return errors.New("no control endpoint")
@@ -101,7 +107,7 @@ func runDriverFixture(args []string) error {
 		}
 		var req struct {
 			Method string
-			Params struct{ Path string }
+			Params struct{ Path, Mode string }
 		}
 		err = json.NewDecoder(conn).Decode(&req)
 		if err != nil {
@@ -129,7 +135,12 @@ func runDriverFixture(args []string) error {
 		case "reboot":
 			conn.Close()
 			os.Exit(fyrun.ExitCodeReboot)
-		case "vm_pause", "shutdown":
+		case "shutdown":
+			if _, e := os.Stat("ignore-acpi"); e == nil && req.Params.Mode == "acpi" {
+				_ = os.WriteFile("waiting", nil, 0600)
+				req.Method = "ignored"
+			}
+		case "vm_pause":
 		case "vm.snapshot.save":
 			if err := os.WriteFile(req.Params.Path, []byte("snap"), 0600); err != nil {
 				conn.Close()
@@ -228,8 +239,14 @@ func TestFyRunDiskCommands(t *testing.T) {
 }
 
 func TestFyRunDriverProcessSuspendResume(t *testing.T) {
+	t.Setenv("REIMS_TEST_CLOSE_ENV", "1")
+	testFyRunProcess(t, false)
+}
+func TestExternalForceDuringShutdown(t *testing.T) { testFyRunProcess(t, true) }
+func testFyRunProcess(t *testing.T, external bool) {
 	d, dir := newFyDriver(t)
 	installDriverFixture(t, d)
+	d.opts.ManagedByDesktop = !external
 	assets := prepareMigrateTestAssets(t)
 	writeTestOpenCoreQCOW2(t, filepath.Join(dir, "opencore.qcow2"), opencore.BuildOptions{OpenCoreDir: assets.ocDir, LiluKextPath: assets.liluDir, VirtualSMCKextPath: assets.vsmcDir})
 	for _, file := range []string{"disk.qcow2", "OVMF_CODE.fd", "OVMF_VARS.fd"} {
@@ -250,6 +267,34 @@ func TestFyRunDriverProcessSuspendResume(t *testing.T) {
 	old, ok := (fyrun.Manager{}).InspectRunning(dir)
 	if !ok {
 		t.Fatal("missing running state")
+	}
+	if external {
+		if err := os.WriteFile(filepath.Join(dir, "ignore-acpi"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		wait, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- d.Stop(wait, "mac", false, nil, nil) }()
+		for {
+			if _, e := os.Stat(filepath.Join(dir, "waiting")); e == nil {
+				break
+			}
+			if wait.Err() != nil {
+				t.Fatal(wait.Err())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		other := NewReimsMacOSDriver(d.getConfig)
+		force, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		if err := other.Stop(force, "mac", true, nil, nil); err != nil {
+			t.Errorf("external force blocked: %v", err)
+		}
+		if err := <-done; !errors.Is(err, driver.ErrStopSuperseded) {
+			t.Errorf("missing supersession for restart: %v", err)
+		}
+		return
 	}
 	conn, err := winio.DialPipeContext(ctx, old.Endpoint)
 	if err != nil {

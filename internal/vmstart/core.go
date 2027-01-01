@@ -99,5 +99,6 @@ func CloseRequestEnv(name string) []string {
 	return []string{
 		"REIMS_GO_VM_CLOSE_EXE=" + executable,
 		"REIMS_GO_VM_CLOSE_NAME=" + name,
+		"REIMS_GO_VM_CLOSE_PID=" + strconv.Itoa(os.Getpid()),
 	}
 }

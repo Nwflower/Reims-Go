@@ -43,6 +43,7 @@ type updateCacheController struct {
 type vmInventoryController struct {
 	transitions                map[string]string
 	stoppingVMs                map[string]int
+	shutdowns                  vmsvc.ShutdownWaits
 	pendingChanges             map[string][]PendingChange
 	rebootWatchers             map[string]rebootWatcherEntry
 	installClock               func() time.Time

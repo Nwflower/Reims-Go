@@ -163,6 +163,16 @@ func prepareManagedLogs(vmDir string, attempt int) (logPath, serialPath string, 
 	return logPath, serialPath, nil
 }
 
+// A callback belongs to one desktop launch. A CLI or headless launch must
+// never inherit another VM's close target from the parent environment.
+func managedEnv(extra []string) []string {
+	base := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return strings.HasPrefix(strings.ToUpper(key), "REIMS_GO_VM_CLOSE_")
+	})
+	return append(base, extra...)
+}
+
 func launchManagedProcess(
 	ctx context.Context,
 	pubOpts LaunchOptions,
@@ -183,7 +193,7 @@ func launchManagedProcess(
 		Headless:   pubOpts.Headless,
 		LogPath:    logPath,
 		SerialLog:  serialPath,
-		Env:        append(os.Environ(), env...),
+		Env:        managedEnv(env),
 	}
 	// ExecLauncher must not wait for a ping. RVS1 checks our state before
 	// permitting the network connection that can unblock the first ping.

@@ -19,15 +19,18 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 // Driver manages native ARM64 vmapple macOS VMs directly on FyRun's JIT engine.
 type Driver struct {
-	getConfig   func() config.Config
-	images      driver.ConsoleFrameImages
-	pointers    sync.Map // control endpoint -> *pointerState
-	supMu       sync.Mutex
-	supervisors map[string]*supervisorHandle
+	getConfig        func() config.Config
+	images           driver.ConsoleFrameImages
+	desktop          bool
+	waitRebootMemory func(context.Context, int)
+	pointers         sync.Map // control endpoint -> *pointerState
+	supMu            sync.Mutex
+	supervisors      map[string]*supervisorHandle
 }
 
 var (
@@ -42,8 +45,13 @@ var (
 
 // New constructs the built-in FyRun ARM64 macOS driver.
 func New(getConfig func() config.Config, images driver.ConsoleFrameImages) *Driver {
-	return &Driver{getConfig: getConfig, images: images}
+	return &Driver{getConfig: getConfig, images: images, waitRebootMemory: func(ctx context.Context, mib int) {
+		vmstart.WaitForCommitMemory(ctx, fmt.Sprintf("%dM", mib), 3*time.Second, nil)
+	}}
 }
+
+// ManagedByDesktop enables window callbacks on desktop-owned launches only.
+func (d *Driver) ManagedByDesktop(enabled bool) *Driver { d.desktop = enabled; return d }
 
 func (*Driver) ID() string { return DriverID }
 

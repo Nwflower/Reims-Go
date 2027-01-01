@@ -44,6 +44,23 @@ func CanSuspendMacOS(vms []driver.VMListItem) bool {
 	return false
 }
 
+// CloseTarget requires the exact driver as well as the VM name. Older
+// callbacks carried bare names and were only issued by the x86 driver.
+func CloseTarget(rows []driver.VMListItem, name string) (driver.VMRef, int) {
+	ref, ok := driver.ParseVMRef(name)
+	if !ok {
+		ref = driver.NewVMRef("", name)
+	}
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID || ref.DriverID == driver.BuiltinFyRunArm64DriverID {
+		for _, row := range rows {
+			if driver.NewVMRef(row.DriverID, row.Name) == ref && !row.Headless {
+				return ref, row.RunningPID()
+			}
+		}
+	}
+	return ref, 0
+}
+
 // ListItems keeps partial inventory and its enumeration error together.
 func ListItems(ctx context.Context, svc *lifecycle.Service) ([]driver.VMListItem, error) {
 	vms, err := svc.List(ctx)

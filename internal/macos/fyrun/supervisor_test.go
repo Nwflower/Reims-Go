@@ -132,6 +132,36 @@ func TestSuperviseRelaunchesSubprocessOnExitCode10AndCleansUp(t *testing.T) {
 	}
 }
 
+func TestForceIntentOnlyPreventsRebootOfMatchingProcess(t *testing.T) {
+	for _, match := range []bool{true, false} {
+		dir := t.TempDir()
+		raw, err := json.Marshal(forceIntent{PID: 42, CreatedAt: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, forceFile), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		want := 1
+		if !match {
+			want = 2
+		}
+		sup := Supervisor{VMDir: dir, Launch: func(_ context.Context, attempt int) (ManagedProcess, error) {
+			if attempt > want {
+				t.Fatal("unexpected relaunch")
+			}
+			p := &fakeManagedProcess{state: RuntimeState{PID: 42, CreatedAt: int64(want)}}
+			if attempt == 1 {
+				p.exitCode = ExitCodeReboot
+			}
+			return p, nil
+		}}
+		if result, err := sup.Run(t.Context()); err != nil || result.Launches != want {
+			t.Fatalf("match=%t: %+v %v", match, result, err)
+		}
+	}
+}
+
 func TestSuperviseEnforcesMaxRapidRestartsAndResetsAfterWindow(t *testing.T) {
 	t.Run("stops_at_max_rapid_restarts", func(t *testing.T) {
 		vmDir := t.TempDir()

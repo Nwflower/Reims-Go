@@ -29,6 +29,37 @@ import (
 	"github.com/Nwflower/reims-go/pkg/pluginsdk"
 )
 
+func TestIsolatedCloseRequiresLaunchingDesktop(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("REIMS_GO_FIRST_RUN", "1")
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(root, "location.json"))
+	t.Setenv("REIMS_GO_VM_CLOSE_PID", "")
+	lock, err := corectl.AcquireInstanceLock(corectl.IsolatedCloseID(os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	var calls atomic.Int32
+	err = lock.Start(corectl.Options{AppVersion: "v1", DataRoot: func() string { return root },
+		CloseVM: func(_ context.Context, name, dir string) error {
+			if name != "vm" || dir != root {
+				return errors.New("wrong target")
+			}
+			calls.Add(1)
+			return nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ForwardVMClose("vm", root) {
+		t.Fatal("missing desktop PID accepted")
+	}
+	t.Setenv("REIMS_GO_VM_CLOSE_PID", fmt.Sprint(os.Getpid()))
+	if ForwardVMClose("vm", t.TempDir()) || !ForwardVMClose("vm", root) || calls.Load() != 1 {
+		t.Fatal("isolated close was not scoped to the launching desktop")
+	}
+}
+
 func TestCoreBeforeLegacyHandoff(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("REIMS_GO_DATA_ROOT", root)

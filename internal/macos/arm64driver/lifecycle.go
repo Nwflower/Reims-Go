@@ -92,6 +92,9 @@ func (d *Driver) markSupervisorStopping(dir string) func(stopped bool) {
 }
 
 func (d *Driver) buildLaunchOptions(dir string, p Profile, headless bool, loadState string, extraEnv []string) fyrun.Arm64LaunchOptions {
+	if d.desktop && !headless {
+		extraEnv = append(extraEnv, vmstart.CloseRequestEnv(driver.NewVMRef(d.ID(), p.Name).Key())...)
+	}
 	return fyrun.Arm64LaunchOptions{
 		Name:          p.Name,
 		VMDir:         dir,
@@ -282,6 +285,12 @@ func (d *Driver) supervise(supCtx context.Context, h *supervisorHandle, dir stri
 				saveInstallErrorLocked(dir, err)
 				return nil, err
 			}
+			if d.waitRebootMemory != nil {
+				d.waitRebootMemory(ctx, p.MemoryMiB)
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			opts := d.buildLaunchOptions(dir, p, headless, "", extraEnv)
 			proc, err := mgr.LaunchArm64VM(ctx, opts, p.media(dir), attempt)
 			saveInstallErrorLocked(dir, err)
@@ -326,6 +335,9 @@ func (d *Driver) stopWith(ctx context.Context, dir string, isRunning func(string
 		return err
 	}
 	err = stop()
+	if errors.Is(context.Cause(ctx), driver.ErrStopSuperseded) {
+		return driver.ErrStopSuperseded
+	}
 	// Another request may have stopped the VM while this one gave up waiting.
 	stopped := err == nil || errors.Is(err, driver.ErrVMNotRunning) || !isRunning(dir)
 	done(stopped)

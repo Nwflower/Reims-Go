@@ -20,6 +20,12 @@ type ConsoleClient struct {
 	dial     func(context.Context, string) (net.Conn, error)
 }
 
+// WithDial returns a copy of c that dials through fn instead of the default IPC transport.
+func (c ConsoleClient) WithDial(fn func(context.Context, string) (net.Conn, error)) ConsoleClient {
+	c.dial = fn
+	return c
+}
+
 type consoleDialCheck struct{}
 
 // WithDialCheck binds an instance check to each new connection. In particular,

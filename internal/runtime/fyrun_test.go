@@ -100,8 +100,12 @@ func TestFyRunGuestCapabilitiesAndLaunch(t *testing.T) {
 	if err := inst.CheckFyRunMacOS(); (err == nil) != (HostRuntimePlatform() == "windows-x86_64") {
 		t.Fatalf("complete Q35 payload on %s: %v", HostRuntimePlatform(), err)
 	}
+	inst.Manifest.Capabilities = []string{FyRunArm64MacOSCapability}
+	if err := inst.CheckFyRunArm64MacOS(); (err == nil) != (HostRuntimePlatform() == "windows-x86_64") {
+		t.Fatalf("ARM64 vmapple capability on %s: %v", HostRuntimePlatform(), err)
+	}
 	inst.Manifest.Capabilities = nil
-	if inst.CheckFyRunMacOS() == nil || inst.CheckFyRun() != nil {
+	if inst.CheckFyRunMacOS() == nil || inst.CheckFyRunArm64MacOS() == nil || inst.CheckFyRun() != nil {
 		t.Fatal("undeclared macOS support should leave the base engine usable")
 	}
 	selectFyRun("first")

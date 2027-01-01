@@ -433,7 +433,7 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 		if strings.TrimSpace(*macFlags.diskMode) != "" || strings.TrimSpace(*macFlags.diskCache) != "" {
 			return fmt.Errorf("--disk-mode and --disk-cache are only supported by the %s driver", driver.BuiltinReimsMacOSDriverID)
 		}
-		if drv.ID() != driver.BuiltinStambhaDriverID && strings.TrimSpace(*disk) != "" {
+		if drv.ID() != driver.BuiltinStambhaDriverID && drv.ID() != driver.BuiltinFyRunArm64DriverID && strings.TrimSpace(*disk) != "" {
 			return fmt.Errorf("--disk is not supported by the %s driver", drv.ID())
 		}
 		req := driver.CreateRequest{
@@ -445,6 +445,12 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 				"memory":    *mem,
 				"disk_size": *diskSize,
 			},
+		}
+		if drv.ID() == driver.BuiltinFyRunArm64DriverID {
+			delete(req.Options, "disk_size")
+			if strings.TrimSpace(*disk) != "" {
+				req.Options["disk"] = *disk
+			}
 		}
 		if drv.ID() == driver.BuiltinStambhaDriverID {
 			delete(req.Options, "disk_size")
@@ -466,7 +472,11 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 			case "gpu":
 				explicitTop["gpu"] = true
 			case "disk", "raw-disk":
-				explicitTop["raw_disk"] = true
+				if drv.ID() == driver.BuiltinFyRunArm64DriverID {
+					explicitTop["disk"] = true
+				} else {
+					explicitTop["raw_disk"] = true
+				}
 			default:
 				if sf, ok := stambhaFlags[f.Name]; ok {
 					explicitTop[sf.option] = true
@@ -585,7 +595,7 @@ func vmSet(ctx context.Context, cfg *config.Config, args []string) error {
 
 func driverSupportsHeadless(driverID string) bool {
 	canon := driver.CanonicalDriverID(strings.TrimSpace(driverID))
-	return canon == "" || canon == driver.BuiltinReimsMacOSDriverID || canon == driver.BuiltinStambhaDriverID
+	return canon == "" || canon == driver.BuiltinReimsMacOSDriverID || canon == driver.BuiltinStambhaDriverID || canon == driver.BuiltinFyRunArm64DriverID
 }
 
 func driverSupportsOptFlag(driverID string) bool {

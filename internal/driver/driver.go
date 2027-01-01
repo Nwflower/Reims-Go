@@ -21,6 +21,8 @@ const (
 	BuiltinReimsMacOSDriverID = contract.BuiltinReimsMacOSDriverID
 	// BuiltinStambhaDriverID is the ARM64 macOS driver's persisted ID.
 	BuiltinStambhaDriverID = "builtin.driver.stambha"
+	// BuiltinFyRunArm64DriverID is the native FyRun ARM64 vmapple macOS driver ID.
+	BuiltinFyRunArm64DriverID = "builtin.driver.macos-arm64-fyrun"
 	// OwnerMarkerFile persists the owning driver ID inside a VM directory.
 	OwnerMarkerFile = ".reims-go-driver"
 )

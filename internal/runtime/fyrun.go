@@ -53,6 +53,20 @@ func (r Installed) CheckFyRunMacOS() error {
 	return nil
 }
 
+// CheckFyRunArm64MacOS verifies that the installed FyRun runtime advertises
+// native ARM64 vmapple support on Windows x64. Unlike Q35 x86_64, vmapple does
+// not require a PCI option ROM; reims_vgpu_c.dll may be bundled or supplied via
+// REIMS_FYRUN_GPU_DLL.
+func (r Installed) CheckFyRunArm64MacOS() error {
+	if err := r.CheckFyRun(); err != nil {
+		return err
+	}
+	if HostRuntimePlatform() != "windows-x86_64" || !r.Manifest.HasCapability(FyRunArm64MacOSCapability) {
+		return fmt.Errorf("FyRun %s does not support %s on this host", r.Commit, FyRunArm64MacOSCapability)
+	}
+	return nil
+}
+
 func isTransientWindowsRenameErr(err error) bool {
 	if err == nil || goruntime.GOOS != "windows" {
 		return false

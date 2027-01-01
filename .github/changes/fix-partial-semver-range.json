@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["muhammadrauf786"],
+  "zh": "修复插件版本范围中省略次版本号或修订号时匹配过严的问题：~1、~0、^0 与 ^0.0 现在会按 SemVer 范围惯例放行其省略部分内的版本，不再把省略部分当作 0 精确匹配。",
+  "en": "Fix plugin version ranges with an omitted minor or patch matching too strictly: ~1, ~0, ^0 and ^0.0 now accept versions inside the omitted part, as SemVer range notation expects, instead of treating the omitted part as an exact 0."
+}

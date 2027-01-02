@@ -149,7 +149,7 @@ sync_files() {
 }
 
 sync_request() {
-    curl -H "Authorization: Bearer $REIMS_TOKEN" "$@"
+    reims_curl "$@"
 }
 
 sync_header() {

@@ -103,6 +103,8 @@ load_conf
 
 __REIMS_URLENCODE__
 
+__REIMS_CURL_HELPERS__
+
 hash_file() {
     shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
 }

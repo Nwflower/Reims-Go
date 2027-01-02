@@ -144,7 +144,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 			tmp := t.TempDir()
 			script := filepath.Join(tmp, "clipboard-test.sh")
 			code := "set -eu\nPATH=\"/usr/bin:/bin:$PATH\"\nnow=$(date +%s)\nrun_case() (\ncd \"$1\"\n" +
-				agent[start:end] + textInput + dropProbe + clipboardShellFixture
+				normalizeLF(rawGuestCurlHelpers) + agent[start:end] + textInput + dropProbe + clipboardShellFixture
 			if group.name == "worker" {
 				code += "\nif [ \"$1\" = clipboard_worker ]; then\ntext_input_loop &" + mainLoop + "\nfi\n"
 			}

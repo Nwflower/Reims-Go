@@ -106,7 +106,7 @@ prune_drop_cache() {
 }
 
 post_drop_ack() {
-    curl -fsS -m 10 -H "Authorization: Bearer $REIMS_TOKEN" -H 'Content-Type: application/json' \
+    reims_curl -fsS -m 10 -H 'Content-Type: application/json' \
         --data-binary "$1" "$REIMS_HOST_URL/v1/drop-events/ack" >/dev/null
 }
 
@@ -183,7 +183,7 @@ EOF
                     query=$(urlencode "$src_item") || { error='Invalid source'; break; }
                     url="$REIMS_HOST_URL/v1/file?path=$query"
                     if [ "$webdav_drop" = true ]; then url="$REIMS_HOST_URL/v1/drop-file?drop_id=$drop_id&path=$query"; fi
-                    if ! curl -fsS --max-time 120 -H "Authorization: Bearer $REIMS_TOKEN" -o "$path" "$url"; then
+                    if ! reims_curl -fsS --max-time 120 -o "$path" "$url"; then
                         error='Download failed'; break
                     fi
                 fi
@@ -259,7 +259,7 @@ drop_events_loop() {
     while :; do
         load_conf
         if [ -z "$REIMS_HOST_URL" ] || [ -z "$REIMS_TOKEN" ]; then sleep 2; continue; fi
-        code=$(curl -sS -m 30 -o "$ev_file" -w '%{http_code}' -H "Authorization: Bearer $REIMS_TOKEN" \
+        code=$(reims_curl -sS -m 30 -o "$ev_file" -w '%{http_code}' \
             "$REIMS_HOST_URL/v1/drop-events?wait=25") || code=000
         case "$code" in
             200)

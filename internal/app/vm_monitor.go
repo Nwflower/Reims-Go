@@ -324,8 +324,9 @@ func (a *App) startVMMonitorWithReset(name string, detail driver.VMInfo, startAt
 			a.obs.vmMonitors.mu.Unlock()
 		}()
 
-		serialPath := filepath.Join(detail.Directory, "logs", "serial.log")
-		qemuPath := filepath.Join(detail.Directory, "logs", "qemu.log")
+		logs := vmLogFiles(detail)
+		serialPath := filepath.Join(detail.Directory, "logs", logs.Serial)
+		qemuPath := filepath.Join(detail.Directory, "logs", logs.Driver)
 		diskPath := filepath.Join(detail.Directory, "disk.qcow2")
 		tKey := detail.Ref().Key()
 		if resetTelemetry {
@@ -386,13 +387,13 @@ func (a *App) startVMMonitorWithReset(name string, detail driver.VMInfo, startAt
 							a.emitVMLog(name, msg)
 							if key == "serial:provision_ready" {
 								a.writeProvisionReadyMarker(detail.Directory)
-								a.emitStateChanged()
+								a.emitStateChangedScope("vm")
 							}
 						}
 					}
 				}
 				for _, line := range qemu.read(qemuPath) {
-					a.emitPluginLogLine(name, "qemu", line)
+					a.emitPluginLogLine(name, strings.TrimSuffix(logs.Driver, ".log"), line)
 					if key, msg := parseQemuMilestone(loc, line); msg != "" {
 						if key != "" {
 							a.recordTelemetryMilestone(tKey, key)
@@ -406,6 +407,9 @@ func (a *App) startVMMonitorWithReset(name string, detail driver.VMInfo, startAt
 							seenEvents[key] = true
 						}
 						a.recordVMMonitorQemuActivity(tKey, name, key, msg, line)
+						if logs.FyRun {
+							msg = strings.Replace(msg, "[QEMU]", "[FyRun]", 1)
+						}
 						a.emitVMLog(name, msg)
 					}
 				}
@@ -478,13 +482,8 @@ func (a *App) currentVMPID(ctx context.Context, name string) (int, bool) {
 	if err != nil {
 		return 0, true // keep watching on transient error
 	}
-	for _, vm := range vms {
-		if vm.Name == name {
-			pid := vm.RunningPID()
-			return pid, pid > 0
-		}
-	}
-	return 0, false
+	pid := runningPIDByName(vms, name)
+	return pid, pid > 0
 }
 
 func initialLogOffset(path string, startAt time.Time) int64 {

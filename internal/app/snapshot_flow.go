@@ -32,10 +32,11 @@ func (a *App) runSnapshotOp(driverID, name, operation, snapName, verb string) er
 	if err != nil {
 		return err
 	}
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
 	ref := driver.VMRef{DriverID: driverID, Name: name}
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(driverID, name, line) })
 	if err := svc.RunSnapshot(a.baseCtx(), ref, operation, cleanSnap, w, w); err != nil {
@@ -43,6 +44,6 @@ func (a *App) runSnapshotOp(driverID, name, operation, snapName, verb string) er
 	}
 	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("%s %q", verb, cleanSnap))
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }

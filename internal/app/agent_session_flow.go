@@ -9,14 +9,17 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
+	"github.com/Nwflower/reims-go/internal/service/vmuse"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 type completedOverlayEntry struct {
-	pluginID string
-	driverID string
-	vmName   string
-	pid      uint32
+	pluginID    string
+	driverID    string
+	vmName      string
+	pid         uint32
+	completedAt time.Time
 }
 
 type agentSession struct {
@@ -49,6 +52,7 @@ type agentSession struct {
 	sawSetupAssistant      bool
 	suppressedInstallGuide bool
 	lastOverlayPID         uint32
+	lastPIDOrder           uint64
 	lastPIDProbeAt         time.Time
 
 	ctx         context.Context
@@ -59,37 +63,17 @@ type agentSession struct {
 
 // AgentSessionView is the read-only session snapshot exposed to the frontend,
 // CLI, tray menu, and Win32 VM overlay.
-type AgentSessionView struct {
-	VMKey              string `json:"vm_key"`
-	DriverID           string `json:"driver_id"`
-	VMName             string `json:"vm_name"`
-	PluginID           string `json:"plugin_id"`
-	PluginName         string `json:"plugin_name"`
-	Label              string `json:"label,omitempty"`
-	Stage              string `json:"stage,omitempty"`
-	StageLabel         string `json:"stage_label,omitempty"`
-	Status             string `json:"status,omitempty"`
-	Message            string `json:"message,omitempty"`
-	Phase              string `json:"phase,omitempty"`
-	AuthUntilPhaseExit bool   `json:"auth_until_phase_exit,omitempty"`
-	AuthRemainingSec   int    `json:"auth_remaining_sec,omitempty"`
-	TakeoverPolicy     string `json:"takeover_policy,omitempty"`
-	InputLocked        bool   `json:"input_locked,omitempty"`
-	PausedForUser      bool   `json:"paused_for_user,omitempty"`
-	TakeoverPaused     bool   `json:"takeover_paused,omitempty"`
-	TakeoverManualWait bool   `json:"takeover_manual_wait,omitempty"`
-	TakeoverRemainSec  int    `json:"takeover_remaining_sec,omitempty"`
-	StartedAt          string `json:"started_at"`
-}
+type AgentSessionView vmsvc.SessionView
 
-func (a *App) sessionHostHandlers(mgr *plugin.Manager, pluginID string) map[string]plugin.RPCRequestHandler {
+func (h vmHost) sessionHostHandlers() map[string]plugin.RPCRequestHandler {
+	a, mgr := h.app, h.mgr
 	if mgr == nil || mgr.Broker() == nil {
 		return nil
 	}
 	return map[string]plugin.RPCRequestHandler{
-		"host/session.begin":  a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/session.begin", a.handleSessionBegin),
-		"host/session.update": a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/session.update", a.handleSessionUpdate),
-		"host/session.end":    a.sessionEndHandler(mgr, pluginID),
+		"host/session.begin":  h.hostVMMethod("host/session.begin", a.handleSessionBegin),
+		"host/session.update": h.hostVMMethod("host/session.update", a.handleSessionUpdate),
+		"host/session.end":    h.hostVMMethod("host/session.end", a.handleSessionEnd),
 	}
 }
 
@@ -106,28 +90,18 @@ func parseVMRefFromRaw(raw json.RawMessage) string {
 	return strings.TrimSpace(req.VM)
 }
 
-func (a *App) sessionEndHandler(mgr *plugin.Manager, pluginID string) plugin.RPCRequestHandler {
-	authorized := a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/session.end", a.handleSessionEnd)
-	return func(ctx context.Context, raw json.RawMessage) (any, error) {
-		if refStr := parseVMRefFromRaw(raw); refStr != "" {
-			if vm, err := a.resolveComputerUseVMInfo(refStr); err == nil && a.hasActiveAgentSessionOwnedBy(vm.Ref().Key(), pluginID) {
-				res, err := a.handleSessionEnd(ctx, raw, mgr, pluginID)
-				if mgr.Broker() != nil {
-					if err != nil {
-						mgr.Broker().Audit(pluginID, "HOST_API_ERROR", "host/session.end")
-					} else {
-						mgr.Broker().Audit(pluginID, "HOST_API", "host/session.end")
-					}
-				}
-				return res, err
-			}
-		}
-		return authorized(ctx, raw)
+// An owner can always end its active session, including after permission loss.
+func (h vmHost) canEndSession(ctx context.Context, raw json.RawMessage) bool {
+	ref := parseVMRefFromRaw(raw)
+	if ref == "" {
+		return false
 	}
+	vm, err := h.app.resolveComputerUseVMInfoContext(vmuse.Background(ctx), ref)
+	return err == nil && h.app.hasActiveAgentSessionOwnedBy(vm.Ref().Key(), h.pluginID)
 }
 
 func (a *App) handleSessionBegin(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
-	guard := a.capturePluginGenGuard(mgr)
+	guard := requestGuard(ctx, a, mgr)
 	if err := a.verifyControlResumeGuard(guard); err != nil {
 		return nil, err
 	}
@@ -135,10 +109,10 @@ func (a *App) handleSessionBegin(ctx context.Context, raw json.RawMessage, mgr *
 	if err != nil {
 		return nil, err
 	}
-	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(ctx, mgr, pluginID, req.VM)
 	if err != nil {
 		if strings.Contains(err.Error(), "not_authorized") && a.verifyControlResumeGuard(guard) == nil {
-			a.abortAgentSessionForVMRef(mgr, pluginID, req.VM, "permission_denied", true)
+			a.abortAgentSessionForVMRef(mgr, pluginID, req.VM, "permission_denied", true, guard)
 		}
 		return nil, err
 	}
@@ -162,14 +136,26 @@ func (a *App) handleSessionBegin(ctx context.Context, raw json.RawMessage, mgr *
 	if policy != "manual" && policy != "lock" {
 		policy = "auto"
 	}
-	if _, _, _, err := a.beginAgentSessionGuarded(mgr, pluginID, vm, sessionOptions{label: strings.TrimSpace(req.Label), stage: strings.TrimSpace(req.Stage), policy: policy}, guard); err != nil {
+	if _, _, _, err := a.beginAgentSessionGuarded(mgr, pluginID, vm, sessionOptions{request: ctx, label: strings.TrimSpace(req.Label), stage: strings.TrimSpace(req.Stage), policy: policy}, guard); err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true, "vm": vm.Ref().Key()}, nil
 }
 
-func (a *App) handleSessionUpdate(_ context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
-	guard := a.capturePluginGenGuard(mgr)
+// On success the caller holds both locks through the session mutation.
+func lockSessionMutation(a *App, guard *controlResumeGuard) error {
+	a.sessions.mu.Lock()
+	a.mu.Lock()
+	if err := a.verifyControlResumeGuardLocked(guard); err != nil {
+		a.mu.Unlock()
+		a.sessions.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+func (a *App) handleSessionUpdate(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
+	guard := requestGuard(ctx, a, mgr)
 	if err := a.verifyControlResumeGuard(guard); err != nil {
 		return nil, err
 	}
@@ -177,19 +163,13 @@ func (a *App) handleSessionUpdate(_ context.Context, raw json.RawMessage, mgr *p
 	if err != nil {
 		return nil, err
 	}
-	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(ctx, mgr, pluginID, req.VM)
 	if err != nil {
 		return nil, err
 	}
 	key := vm.Ref().Key()
-	a.sessions.mu.Lock()
-	a.mu.Lock()
-	if guard != nil {
-		if gerr := a.verifyControlResumeGuardLocked(guard); gerr != nil {
-			a.mu.Unlock()
-			a.sessions.mu.Unlock()
-			return nil, gerr
-		}
+	if err := lockSessionMutation(a, guard); err != nil {
+		return nil, err
 	}
 	sess := a.sessions.active[key]
 	if sess == nil || sess.pluginID != pluginID {
@@ -223,25 +203,27 @@ func (a *App) handleSessionUpdate(_ context.Context, raw json.RawMessage, mgr *p
 	if req.Message != "" {
 		sess.message = strings.TrimSpace(req.Message)
 	}
-	if req.PausedForUser != nil {
-		if *req.PausedForUser {
-			sess.pausedForUser = true
-		} else if !hostHeld {
-			// Plugins may only clear plugin-initiated pauses; host physical
-			// takeover or explicit user Pause must be resumed via ResumeAgentSession.
-			sess.pausedForUser = false
+	if strings.TrimSpace(req.Status) == "paused_for_user" || req.PausedForUser != nil && *req.PausedForUser {
+		sess.status = "paused_for_user"
+		a.vm.typing.calls.Cancel(key)
+		sess.pausedForUser = true
+	} else if !hostHeld && (req.PausedForUser != nil || strings.TrimSpace(req.Status) == "running") {
+		// Only ResumeAgentSession can clear a host pause.
+		sess.pausedForUser = false
+		if sess.status == "paused_for_user" {
+			sess.status = "running"
 		}
 	}
 	a.mu.Unlock()
 	a.sessions.mu.Unlock()
-	a.syncTakeoverTargets()
-	a.refreshAgentSessionVisuals(key)
-	a.emitStateChanged()
+	a.syncTakeoverTargets(ctx)
+	a.refreshAgentSessionVisuals(key, ctx)
+	a.emitStateChangedScope("session")
 	return map[string]any{"ok": true}, nil
 }
 
-func (a *App) handleSessionEnd(_ context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
-	guard := a.capturePluginGenGuard(mgr)
+func (a *App) handleSessionEnd(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
+	guard := requestGuard(ctx, a, mgr)
 	if err := a.verifyControlResumeGuard(guard); err != nil {
 		return nil, err
 	}
@@ -249,19 +231,13 @@ func (a *App) handleSessionEnd(_ context.Context, raw json.RawMessage, mgr *plug
 	if err != nil {
 		return nil, err
 	}
-	vm, err := a.resolveComputerUseVMInfo(req.VM)
+	vm, err := a.resolveComputerUseVMInfoContext(vmuse.Background(ctx), req.VM)
 	if err != nil {
 		return nil, err
 	}
 	key := vm.Ref().Key()
-	a.sessions.mu.Lock()
-	a.mu.Lock()
-	if guard != nil {
-		if gerr := a.verifyControlResumeGuardLocked(guard); gerr != nil {
-			a.mu.Unlock()
-			a.sessions.mu.Unlock()
-			return nil, gerr
-		}
+	if err := lockSessionMutation(a, guard); err != nil {
+		return nil, err
 	}
 	sess := a.sessions.active[key]
 	if sess == nil || (pluginID != "" && sess.pluginID != pluginID) {
@@ -368,16 +344,28 @@ func (a *App) markAgentSessionFinishInstallDone(vmKey string) {
 	a.sessions.mu.Unlock()
 }
 
-func (a *App) ensureAgentSessionForWrite(mgr *plugin.Manager, pluginID string, vm driver.VMInfo) {
-	guard := a.capturePluginGenGuard(mgr)
-	key := vm.Ref().Key()
-	a.sessions.mu.Lock()
-	sess := a.sessions.active[key]
-	a.sessions.mu.Unlock()
-	if sess != nil && sess.pluginID == pluginID {
-		return
+func (r *consoleRoute) pinSession(ctx context.Context, a *App, mgr *plugin.Manager, guard *controlResumeGuard) error {
+	key := r.vm.Ref().Key()
+	if err := lockSessionMutation(a, guard); err != nil {
+		return err
 	}
-	_, _, _, _ = a.beginAgentSessionGuarded(mgr, pluginID, vm, sessionOptions{policy: "auto"}, guard)
+	if s := a.sessions.active[key]; r.writer != "" && (s == nil || s.pluginID != r.writer) {
+		a.mu.Unlock()
+		a.sessions.mu.Unlock()
+		if _, _, _, err := a.beginAgentSessionGuarded(mgr, r.writer, r.vm, sessionOptions{request: ctx, policy: "auto"}, guard); err != nil {
+			return err
+		}
+		if err := lockSessionMutation(a, guard); err != nil {
+			return err
+		}
+	}
+	defer a.sessions.mu.Unlock()
+	defer a.mu.Unlock()
+	r.session, r.generation = a.sessions.active[key], a.controlGen
+	if !r.validLocked(a, key) {
+		return context.Canceled
+	}
+	return nil
 }
 
 func (a *App) hasActiveAgentSessions() bool {

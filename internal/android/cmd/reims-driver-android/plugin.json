@@ -3,12 +3,12 @@
   "id": "reims.driver.android",
   "version": "0.1.0",
   "name": {
-    "zh-CN": "Android 虚拟机驱动 (reims-vmm)",
-    "en-US": "Android VM Driver (reims-vmm)"
+    "zh-CN": "Android 虚拟机驱动 (FyRun)",
+    "en-US": "Android VM Driver (FyRun)"
   },
   "description": {
-    "zh-CN": "基于自主 Rust WHP 虚拟化引擎 reims-vmm 运行官方 Android x86_64 发行版（如 Bliss OS），支持独立图形窗口、键鼠触控与 ADB 调试，无需 QEMU。",
-    "en-US": "Run official x86_64 Android distributions (such as Bliss OS) on the standalone Rust WHP runtime reims-vmm with native display window, touch/keyboard input, and ADB without QEMU."
+    "zh-CN": "基于自主 Rust WHP 虚拟化引擎 FyRun 运行官方 Android x86_64 发行版（如 Bliss OS），支持独立图形窗口、键鼠触控与 ADB 调试，无需 QEMU。",
+    "en-US": "Run official x86_64 Android distributions (such as Bliss OS) on the standalone Rust WHP runtime FyRun with native display window, touch/keyboard input, and ADB without QEMU."
   },
   "publisher": "reims-go",
   "license": "MIT",
@@ -23,32 +23,32 @@
   "contributes": {
     "runtimeKinds": [
       {
-        "kind": "reims-vmm",
+        "kind": "fyrun",
         "name": {
-          "zh-CN": "Reims VMM (WHP)",
-          "en-US": "Reims VMM (WHP)"
+          "zh-CN": "FyRun (WHP)",
+          "en-US": "FyRun (WHP)"
         },
-        "requiredFiles": ["bin/reims-vmm.exe"],
+        "requiredFiles": ["bin/fyrun.exe"],
         "defaultApiVersion": "1.0.0",
-        "controlExecutable": "reims-vmm"
+        "controlExecutable": "fyrun"
       }
     ],
     "guestDrivers": [
       {
         "id": "reims.driver.android",
         "name": {
-          "zh-CN": "Android (reims-vmm)",
-          "en-US": "Android (reims-vmm)"
+          "zh-CN": "Android (FyRun)",
+          "en-US": "Android (FyRun)"
         },
-        "runtimeKind": "reims-vmm",
+        "runtimeKind": "fyrun",
         "runtimeApiRange": "^1.0.0",
         "consoleEndpoint": "driver",
         "capabilities": ["hosted", "console", "adb", "uefi_iso", "create_plan"],
         "vmRoots": ["vms/android"],
         "createSchema": {
           "title": {
-            "zh-CN": "创建 Android 虚拟机 (reims-vmm)",
-            "en-US": "Create Android VM (reims-vmm)"
+            "zh-CN": "创建 Android 虚拟机 (FyRun)",
+            "en-US": "Create Android VM (FyRun)"
           },
           "x-scope": "vm",
           "x-order": [

@@ -18,6 +18,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
+	"github.com/Nwflower/reims-go/internal/plugin"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -31,6 +33,15 @@ func openCLILifecycle(cfg *config.Config) (*lifecycle.Service, func(), error) {
 		return nil, nil, err
 	}
 	return lifecycle.New(mgr.Registry(), router, nil), mgr.Close, nil
+}
+
+func listReadOnlyVMs(ctx context.Context, cfg *config.Config) ([]driver.VMInfo, error) {
+	mgr, router, err := bootstrapCLI(cfg, false, true)
+	if err != nil {
+		return nil, err
+	}
+	defer mgr.Close()
+	return router.ListAllVMs(plugin.WithReadOnlyQuery(ctx))
 }
 
 var (
@@ -461,7 +472,7 @@ func stopVM(ctx context.Context, cfg *config.Config, driverID, name string, forc
 		return err
 	}
 	defer closeService()
-	return svc.Stop(ctx, driver.VMRef{DriverID: driverID, Name: name}, force, os.Stdout, os.Stderr)
+	return vmsvc.StopResult(svc.Stop(ctx, driver.VMRef{DriverID: driverID, Name: name}, force, os.Stdout, os.Stderr))
 }
 
 func startInWindow(ctx context.Context, cfg *config.Config, driverID, name string, headless bool) error {
@@ -469,6 +480,9 @@ func startInWindow(ctx context.Context, cfg *config.Config, driverID, name strin
 }
 
 func runInWindow(ctx context.Context, cfg *config.Config, driverID, name string, resume, headless bool) error {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return errors.New("isolated CLI cannot use desktop handoff")
+	}
 	prefix := "cli.start."
 	if resume {
 		prefix = "cli.resume."
@@ -483,21 +497,15 @@ func runInWindow(ctx context.Context, cfg *config.Config, driverID, name string,
 		return err
 	}
 	result := filepath.Join(cfg.TempDir(), fmt.Sprintf("cli-start-%d.json", time.Now().UnixNano()))
-	w := WindowArgs{StartVM: name, StartDriver: driverID, StartResult: result, Headless: headless}
+	w := WindowArgs{DataRoot: cfg.DataRoot, StartVM: name, StartDriver: driverID, StartResult: result, Headless: headless}
 	if resume {
 		w.StartVM, w.ResumeVM = "", name
 	}
-	if hwnd := findWindow(); hwnd != 0 {
-		fmt.Fprintln(os.Stderr, i18n.M(cfg.Locale, prefix+"handing_to_window", i18n.Vars{"name": name}))
-		if err := sendToWindow(hwnd, w.Args(), 0); err != nil {
-			return err
-		}
-	} else {
-		w.Background = true
-		fmt.Fprintln(os.Stderr, i18n.M(cfg.Locale, prefix+"spawning_tray", i18n.Vars{"name": name}))
-		if err := spawnWindow(w.Args()); err != nil {
-			return err
-		}
+	w.Background = true
+	fmt.Fprintln(os.Stderr, i18n.M(cfg.Locale, prefix+"spawning_tray", i18n.Vars{"name": name}))
+	if err := spawnWindow(w.Args()); err != nil {
+		_ = os.Remove(result) // A running Core can also return the rejection synchronously.
+		return err
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
@@ -545,7 +553,9 @@ func waitStartResult(ctx context.Context, path string, timeout time.Duration) (S
 }
 
 func canHandoffDataRoot(root string) bool {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return false
+	}
 	cfg, err := config.Load("")
 	return err == nil && dataroot.SamePath(root, cfg.DataRoot)
 }
-

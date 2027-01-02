@@ -25,10 +25,10 @@ const (
 	sFalse              = 1
 	rpcEChangedMode     = 0x80010106
 
-	bitmapPixelFormatBgra8    = 87
-	bitmapAlphaModePremul     = 0
-	asyncStatusStarted        = 0
-	asyncStatusCompleted      = 1
+	bitmapPixelFormatBgra8       = 87
+	bitmapAlphaModePremul        = 0
+	asyncStatusStarted           = 0
+	asyncStatusCompleted         = 1
 	asyncStatusCanceled          = 2
 	asyncStatusError             = 3
 	defaultWinOCRMaxDimension    = 2600

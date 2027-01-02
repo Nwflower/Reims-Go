@@ -3,6 +3,9 @@ package guesttools
 import "testing"
 
 func TestGuestAgentFallbackSync(t *testing.T) {
+	if CurrentAgentVersion <= 23 {
+		t.Fatal("v23 guests need an upgrade prompt for conditional file sync")
+	}
 	out := runShareShell(t, folderShellFixture+fileSyncFixture+guestFileSync+`
 printf old >"$SHARE_SYNC/older"
 printf old >"$SHARE_SYNC/same-second"
@@ -30,6 +33,7 @@ printf '%s\n' \
     '100 3 "old" verify' \
     '100 3 "new" new-file' | tr ' ' '\t' >listing
 sync_files
+expect "$(cat stat-batches)" 11
 for path in older same-second new-file; do
     expect "$(cat "$SHARE_SYNC/$path")" new
 done
@@ -61,6 +65,7 @@ printf 'old\t"old"\tdigest\tgrowing\n' >"$APP_DIR/file-sync-abcd-root.tsv"
 printf '100\t3\t"old"\tgrowing\n' >listing
 sync_files
 expect "$(cat "$SHARE_SYNC/growing")" complete
+version=second
 printf '100\t4\t"new"\tgrowing\n' >listing
 sync_files
 expect "$(cat "$SHARE_SYNC/growing")" complete
@@ -71,6 +76,80 @@ expect "$(cat calls)" "$(printf 'PUT growing\nPUT growing')"
 	}
 }
 
+func TestGuestAgentFallbackSyncConditionalListing(t *testing.T) {
+	runShareShell(t, folderShellFixture+fileSyncFixture+guestFileSync+`
+printf old >"$SHARE_SYNC/guest-change"
+printf 'old\t"old"\tdigest\tguest-change\n' >"$APP_DIR/file-sync-abcd-root.tsv"
+printf '100\t3\t"old"\tguest-change\n' >listing
+sync_files
+expect "$(cat calls)" ""
+rm listing
+printf new >"$SHARE_SYNC/guest-change"
+sync_files
+expect "$(cat calls)" "PUT guest-change"
+`, map[string]string{"stat": fileSyncStat})
+}
+
+// Use the platform's real stat and touch. A host update with an older mtime
+// must still win when the only local change is the timezone.
+func TestGuestAgentFallbackSyncTimezone(t *testing.T) {
+	runShareShell(t, folderShellFixture+fileSyncFixture+guestFileSync+syncTimezoneExercise, nil)
+}
+
+const syncTimezoneExercise = `
+if ! stat -c '%Y' "$SHARE_SYNC" >/dev/null 2>&1; then exit 0; fi
+export TZ=UTC
+version=first
+host_time=1700000000
+printf '%s\t5\t"first"\tzone\n' "$host_time" >listing
+sync_files
+expect "$(cat "$SHARE_SYNC/zone")" first
+expect "$(stat -c %Y "$SHARE_SYNC/zone")" "$host_time"
+before=$(sync_guest_revision "$SHARE_SYNC/zone")
+export TZ=Asia/Shanghai
+expect "$(sync_guest_revision "$SHARE_SYNC/zone")" "$before"
+sync_files
+expect "$(cat calls)" "GET zone"
+version=second
+host_time=1600000000
+printf '%s\t6\t"second"\tzone\n' "$host_time" >listing
+sync_files
+expect "$(cat "$SHARE_SYNC/zone")" second
+expect "$(stat -c %Y "$SHARE_SYNC/zone")" "$host_time"
+export TZ=UTC
+version=deleted
+: >listing
+sync_files
+[ ! -e "$SHARE_SYNC/zone" ]
+expect "$(cat calls)" "$(printf 'GET zone\nGET zone\nHEAD zone')"
+`
+
+func TestGuestAgentFallbackSyncBatch(t *testing.T) {
+	runShareShell(t, folderShellFixture+fileSyncFixture+guestFileSync+`
+: > listing
+mkdir "$SHARE_SYNC/with spaces"
+i=0
+while [ "$i" -lt 2000 ]; do
+    : > "$SHARE_SYNC/with spaces/file $i"
+    i=$((i+1))
+done
+: > "$SHARE_SYNC/bad${TAB}name"
+: > "$SHARE_SYNC/bad
+name"
+sync_apply_file() { :; }
+sync_files
+expect "$(awk 'END {print NR}' "$sync_plan")" 2000
+expect "$(awk -F '\t' '$6 == "with spaces/file 42" {print $1}' "$sync_plan")" upload
+[ "$(wc -l <stat-batches)" -lt 100 ]
+`, map[string]string{"stat": `#!/bin/sh
+set -eu
+if [ "$2" != '%d-%i-%B' ] && [ "$2" != '%d-%i-%W' ]; then
+    printf '%s\n' "$#" >>stat-batches
+fi
+exec /usr/bin/stat "$@"
+`})
+}
+
 const fileSyncStat = `#!/bin/sh
 set -eu
 [ "$1" = -f ]
@@ -78,12 +157,19 @@ case "$2" in
     '%d-%i-%B') printf 'root\n' ;;
     '%Fm:%Fc:%i:%z') cat "$3"; printf '\n' ;;
     *)
-        case "${3##*/}" in
-            unreadable) exit 1 ;;
-            guest-older) printf '50\t3\t%s\n' "$(cat "$3")" ;;
-            guest-oversize) printf '90\t268435457\t%s\n' "$(cat "$3")" ;;
-            *) printf '100\t3\t%s\n' "$(cat "$3")" ;;
-        esac
+        shift 2
+        printf '%s\n' "$#" >> stat-batches
+        result=0
+        for file do
+            case "${file##*/}" in
+                unreadable) result=1; continue ;;
+                guest-older) printf '50\t3\t' ;;
+                guest-oversize) printf '90\t268435457\t' ;;
+                *) printf '100\t3\t' ;;
+            esac
+            printf '%s\t%s\n' "$(cat "$file")" "$file"
+        done
+        exit "$result"
         ;;
 esac
 `
@@ -101,9 +187,11 @@ curl() {
     headers=
     scope=
     condition=
+    validator=
     auth=
     while [ "$#" -gt 1 ]; do
         case "$1" in
+            -w) shift ;;
             -X) method=$2; shift ;;
             -I) method=HEAD ;;
             -D) headers=$2; shift ;;
@@ -113,21 +201,27 @@ curl() {
                 case "$2" in
                     'Authorization: Bearer '*) auth=${2#Authorization: Bearer } ;;
                     'X-Reims-Sync-Scope: '*) scope=${2#X-Reims-Sync-Scope: } ;;
+                    'If-None-Match: '*) validator=${2#If-None-Match: } ;;
                     'If-Match: '*) condition=${2#If-Match: } ;;
                     *) exit 1 ;;
                 esac
                 shift
                 ;;
             --data-binary) data=${2#@}; shift ;;
-            -fsS) ;;
+            -fsS|-sS) ;;
             *) exit 1 ;;
         esac
         shift
     done
     [ "$auth" = "$REIMS_TOKEN" ] || exit 1
     if [ "$1" = "$REIMS_HOST_URL/v1/files?sync=1" ]; then
-        printf 'X-Reims-Sync-Scope: abcd\n' >"$headers"
+        printf 'X-Reims-Sync-Scope: abcd\nETag: "%s"\n' "${version:-listing}" >"$headers"
+        if [ "$validator" = "\"${version:-listing}\"" ]; then
+            printf 304
+            return
+        fi
         cp listing "$output"
+        printf 200
         return
     fi
     path=${1#"$REIMS_HOST_URL/v1/file?path="}
@@ -135,10 +229,25 @@ curl() {
     [ "$scope" = abcd ] || exit 1
     case "$method" in
         GET|PUT) [ "$limits" = ' --connect-timeout 10 --speed-time 30 --speed-limit 1024' ] || exit 1 ;;
-        HEAD) [ "$limits" = ' -m 15' ] || exit 1 ;;
+        HEAD) [ "$limits" = ' -m 15' ] || [ "$limits" = ' -m 10' ] || exit 1 ;;
         *) exit 1 ;;
     esac
     case "$method:$path:$condition" in
+        PUT:zone:*)
+            printf 'PUT zone\n' >>calls
+            return 1
+            ;;
+        GET:zone:\"first\"|GET:zone:\"second\")
+            printf '%s' "$version" >"$output"
+            printf 'ETag: "%s"\nX-File-Mtime: %s\n' "$version" "$host_time" >"$headers"
+            printf 'GET zone\n' >>calls
+            return
+            ;;
+        HEAD:zone:)
+            printf 'HEAD zone\n' >>calls
+            printf 404
+            return
+            ;;
         GET:older:\"new\"|GET:same-second:\"new\"|GET:new-file:\"new\")
             printf new >"$output"
             ;;

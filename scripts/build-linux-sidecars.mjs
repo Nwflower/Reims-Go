@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
  * Builds standalone Windows x64 L3 Sidecar plugin packages for WSL
- * (reims.driver.wsl), Linux VMM (reims.driver.linux-vmm), and Android
+ * (reims.driver.wsl), Linux FyRun (reims.driver.linux-fyrun), and Android
  * (reims.driver.android) without launching any VM.
  *
  * Usage:
- *   node scripts/build-linux-sidecars.mjs [--out <dir>] [--vmm-exe <path> [--gpu-dll-dir <dir>]]
+ *   node scripts/build-linux-sidecars.mjs [--out <dir>] [--fyrun-exe <path> [--gpu-dll-dir <dir>]]
  */
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -18,19 +18,19 @@ const repoRoot = path.resolve(scriptDir, '..')
 
 const args = process.argv.slice(2)
 let outDir = runsPath(resolveStorageRoot(), 'linux-sidecars')
-let vmmExe = ''
+let fyrunExe = ''
 let gpuDllDir = ''
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--out' && args[i + 1]) {
     outDir = path.resolve(args[++i])
-  } else if (args[i] === '--vmm-exe' && args[i + 1]) {
-    vmmExe = path.resolve(args[++i])
+  } else if (args[i] === '--fyrun-exe' && args[i + 1]) {
+    fyrunExe = path.resolve(args[++i])
   } else if (args[i] === '--gpu-dll-dir' && args[i + 1] && !args[i + 1].startsWith('--')) {
     gpuDllDir = path.resolve(args[++i])
   } else if (args[i] === '--help' || args[i] === '-h') {
-    console.log('Usage: node scripts/build-linux-sidecars.mjs [--out <dir>] [--vmm-exe <path> [--gpu-dll-dir <dir>]]')
-    console.log('Optional VirGL DLLs are taken from --gpu-dll-dir first, then from beside --vmm-exe.')
+    console.log('Usage: node scripts/build-linux-sidecars.mjs [--out <dir>] [--fyrun-exe <path> [--gpu-dll-dir <dir>]]')
+    console.log('Optional VirGL DLLs are taken from --gpu-dll-dir first, then from beside --fyrun-exe.')
     process.exit(0)
   } else {
     console.error(`Unknown argument: ${args[i]}`)
@@ -38,8 +38,8 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 
-if (gpuDllDir && !vmmExe) {
-  console.error('--gpu-dll-dir requires --vmm-exe')
+if (gpuDllDir && !fyrunExe) {
+  console.error('--gpu-dll-dir requires --fyrun-exe')
   process.exit(2)
 }
 
@@ -53,10 +53,10 @@ const targets = [
     exeName: `reims-driver-wsl${ext}`,
   },
   {
-    pluginId: 'reims.driver.linux-vmm',
-    pkg: './internal/linux/cmd/reims-driver-linux-vmm',
-    manifest: path.join(repoRoot, 'internal', 'linux', 'cmd', 'reims-driver-linux-vmm', 'plugin.json'),
-    exeName: `reims-driver-linux-vmm${ext}`,
+    pluginId: 'reims.driver.linux-fyrun',
+    pkg: './internal/linux/cmd/reims-driver-linux-fyrun',
+    manifest: path.join(repoRoot, 'internal', 'linux', 'cmd', 'reims-driver-linux-fyrun', 'plugin.json'),
+    exeName: `reims-driver-linux-fyrun${ext}`,
   },
   {
     pluginId: 'reims.driver.android',
@@ -73,7 +73,7 @@ for (const t of targets) {
 
   const exePath = path.join(binDir, t.exeName)
   console.log(`[build-linux-sidecars] building ${t.pluginId} -> ${exePath}`)
-  execFileSync('go', ['build', '-trimpath', '-o', exePath, t.pkg], {
+  execFileSync('go', ['build', '-trimpath', '-ldflags', '-s -w', '-o', exePath, t.pkg], {
     cwd: repoRoot,
     env: targetEnv,
     stdio: 'inherit',
@@ -85,17 +85,17 @@ for (const t of targets) {
   console.log(`[build-linux-sidecars] packaged ${t.pluginId} (${sizeKiB} KiB + plugin.json)`)
 }
 
-if (vmmExe) {
-  if (!fs.existsSync(vmmExe)) {
-    console.error(`[build-linux-sidecars] reims-vmm executable not found: ${vmmExe}`)
+if (fyrunExe) {
+  if (!fs.existsSync(fyrunExe)) {
+    console.error(`[build-linux-sidecars] fyrun executable not found: ${fyrunExe}`)
     process.exit(1)
   }
-  const rtBin = path.join(outDir, 'reims-vmm-runtime', 'bin')
+  const rtBin = path.join(outDir, 'fyrun-runtime', 'bin')
   fs.mkdirSync(rtBin, { recursive: true })
-  const dst = path.join(rtBin, path.basename(vmmExe))
-  fs.copyFileSync(vmmExe, dst)
-  console.log(`[build-linux-sidecars] copied ${path.basename(vmmExe)} -> ${rtBin}`)
-  const dllDirs = [gpuDllDir, path.dirname(vmmExe)].filter(Boolean)
+  const dst = path.join(rtBin, path.basename(fyrunExe))
+  fs.copyFileSync(fyrunExe, dst)
+  console.log(`[build-linux-sidecars] copied ${path.basename(fyrunExe)} -> ${rtBin}`)
+  const dllDirs = [gpuDllDir, path.dirname(fyrunExe)].filter(Boolean)
   for (const name of ['libvirglrenderer-1.dll', 'libepoxy-0.dll', 'libwinpthread-1.dll']) {
     const src = dllDirs.map(dir => path.join(dir, name)).find(file => fs.statSync(file, { throwIfNoEntry: false })?.isFile())
     const target = path.join(rtBin, name)

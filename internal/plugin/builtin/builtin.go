@@ -7,7 +7,10 @@ package builtin
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -20,9 +23,10 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	"github.com/Nwflower/reims-go/internal/privsock"
 	"github.com/Nwflower/reims-go/internal/qmp"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 // Builtin plugin IDs. IDCore lives in core.go.
@@ -33,6 +37,7 @@ const (
 	// IDDriverReimsMacOS is the guest driver ID of the reims macOS driver,
 	// recorded in VM ownership markers; internal/macos/guest registers it.
 	IDDriverReimsMacOS = driver.BuiltinReimsMacOSDriverID
+	IntegrationSetting = "integration_enabled"
 	IDGuestTools       = "builtin.bridge.guest-tools"
 	IDClipboard        = "builtin.bridge.clipboard"
 	IDInput            = "builtin.input"
@@ -78,6 +83,16 @@ type HostCallbacks struct {
 	// CallHostAPI invokes a host-owned reverse RPC handler through the plugin
 	// manager's permission and audit pipeline.
 	CallHostAPI func(ctx context.Context, pluginID, method string, params any, out any) error
+	// NewComputerUseService optionally constructs the host console service (for
+	// example, a *console.Manager configured with WithFyRun) using the builtin
+	// endpoint resolver. When nil, a default *console.Manager is used.
+	NewComputerUseService func(resolve func(ctx context.Context, vmDir string) string) ComputerUseService
+	// ResolveConsoleEndpoint optionally overrides console endpoint resolution
+	// for a VM directory (such as a fyrun:// or named-pipe control endpoint).
+	ResolveConsoleEndpoint func(ctx context.Context, vmDir string) (string, bool)
+	// OnVMReboot receives normalized VM reboot notifications (such as FyRun
+	// supervisor relaunches) after stale console sessions have been forgotten.
+	OnVMReboot func(VMRebootNotification)
 }
 
 // AppVersion returns the normalized host version string for built-in plugin manifests.
@@ -114,6 +129,218 @@ func RegisterAll(reg *plugin.Registry, cb HostCallbacks, desiredFn func(id strin
 	return nil
 }
 
+// A disable can commit in the plugin store while the VM volume is offline.
+// Keep that revocation outside the VM until its old credential is gone.
+func rotationFile(root, name string) string {
+	id := sha256.Sum256([]byte(strings.ToLower(name)))
+	return filepath.Join(plugin.NewPluginsLayout(root).Root, "guest-tools-revocations", fmt.Sprintf("%x.json", id))
+}
+
+func GuestRotationPending(root, name string) bool {
+	if root == "" {
+		return false
+	}
+	_, err := os.Stat(rotationFile(root, name))
+	return !os.IsNotExist(err)
+}
+
+func SetGuestRotation(root, name string, pending bool) error {
+	if root == "" {
+		return errors.New("missing Guest Tools data root")
+	}
+	path := rotationFile(root, name)
+	if !pending {
+		err := os.Remove(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return atomicfile.WriteJSON(path, true, 0600)
+}
+
+// ForgetGuestChoice is called only after destructive removal. The manager
+// owns live state. In a manager-less session only the disk record exists.
+func ForgetGuestChoice(mgr *plugin.Manager, root, name string) error {
+	keys := []string{driver.NewVMRef(IDDriverReimsMacOS, name).Key(), name}
+	if mgr != nil {
+		for _, key := range keys {
+			if mgr.SettingConfigured(IDGuestTools, key, IntegrationSetting) {
+				if err := mgr.SetSettings(IDGuestTools, key, map[string]any{IntegrationSetting: "inherit"}); err != nil {
+					return err
+				}
+			}
+		}
+	} else if root != "" {
+		store := plugin.NewStateStore(plugin.NewPluginsLayout(root).Root)
+		state, err := store.Load()
+		if err != nil {
+			return err
+		}
+		if rec := state.Plugins[IDGuestTools]; rec != nil {
+			changed := false
+			for _, key := range keys {
+				if _, ok := rec.VMSettings[key][IntegrationSetting]; ok {
+					delete(rec.VMSettings[key], IntegrationSetting)
+					changed = true
+				}
+			}
+			if changed {
+				if err := store.Save(state); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if GuestRotationPending(root, name) {
+		return SetGuestRotation(root, name, false)
+	}
+	return nil
+}
+
+// ErrGuestRevocationPending requires the caller to retire any live instance.
+var ErrGuestRevocationPending = errors.New("Guest Tools integration remains blocked pending credential rotation")
+
+// SaveGuestChoice runs under the per-VM choice lock, including the manager's
+// synchronous callback. A crash at either write must leave a durable denial.
+func SaveGuestChoice(mgr *plugin.Manager, name string, values map[string]any) error {
+	key := driver.NewVMRef(IDDriverReimsMacOS, name).Key()
+	info, _ := mgr.Registry().ManifestOf(IDGuestTools)
+	if info.Settings == nil {
+		return errors.New("Guest Tools settings unavailable")
+	}
+	for field := range values {
+		if _, ok := info.Settings.Properties[field]; !ok {
+			return fmt.Errorf("unknown setting %q", field)
+		}
+	}
+	switch values[IntegrationSetting] {
+	case true, "true", "inherit":
+		return mgr.SetDeclaredSettings(IDGuestTools, key, values)
+	case false, "false":
+	default:
+		return errors.New("invalid Guest Tools integration choice")
+	}
+
+	root := filepath.Dir(mgr.Layout().Root)
+	pending := GuestRotationPending(root, name)
+	if !pending {
+		if err := SetGuestRotation(root, name, true); err != nil {
+			return err
+		}
+	}
+	err := mgr.SetDeclaredSettings(IDGuestTools, key, values)
+	if err == nil {
+		return nil
+	}
+	if pending {
+		return errors.Join(err, ErrGuestRevocationPending)
+	}
+
+	// The manager can have rolled its in-memory state back after a failed
+	// write. Only remove our marker when the disk independently confirms
+	// that the disable did not commit. Never clear an older revocation.
+	state, readErr := plugin.NewStateStore(mgr.Layout().Root).Load()
+	if readErr == nil {
+		switch storedGuestValue(state.Plugins[IDGuestTools], name) {
+		case nil, "inherit", true, "true":
+			if rollbackErr := SetGuestRotation(root, name, false); rollbackErr == nil {
+				return err
+			} else {
+				readErr = rollbackErr
+			}
+		}
+	}
+	return errors.Join(err, readErr, ErrGuestRevocationPending)
+}
+
+// GuestSettingsKey gives an explicit canonical choice precedence over a
+// legacy bare-name entry. Never fall back across different drivers.
+func GuestSettingsKey(mgr *plugin.Manager, vm string) string {
+	ref, ok := driver.ParseVMRef(driver.NormalizeVMKey(vm))
+	if !ok || ref.DriverID != IDDriverReimsMacOS {
+		return vm
+	}
+	if mgr.SettingConfigured(IDGuestTools, ref.Key(), IntegrationSetting) {
+		return ref.Key()
+	}
+	return ref.Name
+}
+
+func SavedGuestChoice(mgr *plugin.Manager, root, name string) *bool {
+	if mgr == nil {
+		return StoredGuestChoice(root, name)
+	}
+	return integrationChoice(mgr.GetSettings(IDGuestTools, GuestSettingsKey(mgr, name), false)[IntegrationSetting])
+}
+
+func storedGuestValue(rec *plugin.PluginRecord, name string) any {
+	if rec == nil {
+		return nil
+	}
+	key := driver.NewVMRef(IDDriverReimsMacOS, name).Key()
+	if value, ok := rec.VMSettings[key][IntegrationSetting]; ok {
+		return value
+	}
+	return rec.VMSettings[name][IntegrationSetting]
+}
+
+// StoredGuestChoice also protects native starts and offline provisioning
+// when a VM-local write failed after plugin state committed.
+func StoredGuestChoice(root, name string) *bool {
+	if root == "" {
+		return nil
+	}
+	if GuestRotationPending(root, name) {
+		return new(false)
+	}
+	state, err := plugin.NewStateStore(plugin.NewPluginsLayout(root).Root).Load()
+	if err != nil {
+		return new(false)
+	}
+	rec := state.Plugins[IDGuestTools]
+	if rec == nil {
+		return nil
+	}
+	if !rec.Enabled {
+		return new(false)
+	}
+	return integrationChoice(storedGuestValue(rec, name))
+}
+
+func integrationChoice(value any) *bool {
+	switch value {
+	case "true", true:
+		return new(true)
+	case "false", false:
+		return new(false)
+	}
+	return nil
+}
+
+func CheckSuspendedMedia(path, dir string, allowed, tools bool, legacyConfig []byte) error {
+	if len(legacyConfig) > 0 {
+		if allowed && guesttools.MatchLegacyTools(dir, legacyConfig) {
+			return nil
+		}
+		return errors.New("suspended Guest Tools media does not match current integration policy or credentials")
+	}
+	return guesttools.ValidateMedia(path, dir, allowed, tools)
+}
+
+func CheckProvision(path string, allowed bool) error {
+	return guesttools.ValidateProvision(path, allowed)
+}
+
+// GuestToolsAllowed is also checked by direct starts without desktop hooks.
+func GuestToolsAllowed(dir, args string) bool {
+	cfg, found, err := guesttools.ReadVMConfigStrict(dir)
+	return err == nil && (found && cfg.IntegrationAllowed() || !found && reims.HasGuestToolsArgs(args))
+}
+
 func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bool) plugin.PluginDef {
 	return plugin.PluginDef{
 		Manifest: plugin.Manifest{
@@ -125,10 +352,23 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 				ZhCN: "宿主与虚拟机之间的通信通道，支撑共享文件夹和防休眠",
 				EnUS: "Host–guest channel behind shared folders and keep-awake",
 			},
-			Publisher:      "Reims-Go",
-			License:        "Apache-2.0",
-			Icon:           iconGuestTools,
-			Provides:       []plugin.ServiceProvision{{Service: ServiceGuestToolsTransport, Version: "1.0.0"}},
+			Publisher: "Reims-Go",
+			License:   "Apache-2.0",
+			Icon:      iconGuestTools,
+			Provides:  []plugin.ServiceProvision{{Service: ServiceGuestToolsTransport, Version: "1.0.0"}},
+			Settings: &plugin.SettingsSchema{Scope: "vm", Group: "collaboration", Properties: map[string]plugin.SettingProperty{
+				IntegrationSetting: {
+					Type: "string", Scope: "vm", Effect: "immediate", Default: "inherit",
+					Title: plugin.LocalizedText{ZhCN: "Guest Tools 互联", EnUS: "Guest Tools integration"},
+					Enum:  []string{"inherit", "true", "false"},
+					EnumLabels: []plugin.LocalizedText{
+						{ZhCN: "沿用虚拟机配置", EnUS: "Use VM configuration"},
+						{ZhCN: "开启", EnUS: "On"},
+						{ZhCN: "关闭", EnUS: "Off"},
+					},
+					Description: plugin.LocalizedText{ZhCN: "沿用配置会保留当前选择。关闭会吊销令牌并停止共享，重新开启后请重新安装工具。", EnUS: "Use VM configuration keeps the current choice. Turning integration off revokes the token and stops sharing. Reinstall Guest Tools after enabling it again."},
+				},
+			}},
 			Permissions:    []string{"vm:intent", "fs:shared", "ui:slot"},
 			DefaultEnabled: true,
 		},
@@ -150,6 +390,8 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 			sc.OnDispose(func() {
 				if cb.StopGuestTools != nil {
 					cb.StopGuestTools()
+				} else {
+					_ = srv.Close(context.Background())
 				}
 			})
 
@@ -161,48 +403,50 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 					if !ok || p.VMDir == "" || p.DriverID != IDDriverReimsMacOS {
 						return nil, nil
 					}
-					if cb.EnsureGuestTools == nil || cb.LoadAndRegisterGuestTools == nil {
+					if srv == nil || cb.LoadAndRegisterGuestTools == nil {
 						return nil, nil
 					}
-					s, port, err := cb.EnsureGuestTools()
-					if err != nil || port <= 0 {
-						return nil, nil
+					s := srv
+					intent := plugin.StartIntent{PluginID: IDGuestTools, Env: map[string]string{}}
+					gtCfg, err := cb.LoadAndRegisterGuestTools(s, s.Port(), p.VMDir, p.VMName)
+					if err != nil || !gtCfg.IntegrationAllowed() || gtCfg.Token == "" || !s.HasVM(p.VMName) {
+						if errors.Is(err, guesttools.ErrEndpointChanged) {
+							intent.Warnings = append(intent.Warnings, err.Error())
+						}
+						if p.RuntimeKind != rt.FyRunKind {
+							intent.ClearKeys = []string{"guest-tools-network", "reimstools"}
+						}
+						return intent, nil
 					}
-					intent := plugin.StartIntent{
-						PluginID: IDGuestTools,
-						Env:      map[string]string{},
-					}
-					gtCfg, err := cb.LoadAndRegisterGuestTools(s, port, p.VMDir, p.VMName)
-					if err == nil && gtCfg.Token != "" {
-						rec, _ := reims.ReadNetworkRecord(p.VMDir)
-						netEnabled, _ := reims.ReadVMNetworkEnabled(p.VMDir)
-						mode := reims.EffectiveNetworkMode(netEnabled, p.ExtraArgs, rec)
-						if mode == "bridge" && sc.Registry().IsActive(IDNpcapBridge) {
-							loc := i18n.Auto
-							if cb.GetConfig != nil {
-								loc = cb.GetConfig().Locale
-							}
-							tokens, argsErr := reims.GuestToolsNetworkUnixArgs(p.VMDir, gtCfg.ManagementOutSock, gtCfg.ManagementInSock)
-							if argsErr != nil {
-								return nil, networkmsg.Localize(argsErr, loc)
-							}
-							intent.Args = append(intent.Args, plugin.ArgFragment{PluginID: IDGuestTools, Key: "guest-tools-network", Tokens: tokens, Builtin: true, Priority: 79})
-						} else {
+					port := s.Port()
+					if port > 0 {
+						if p.RuntimeKind == rt.FyRunKind {
 							s.StopManagementNetwork(p.VMName)
-							intent.ClearKeys = append(intent.ClearKeys, "guest-tools-network")
-						}
-						if plugin.HasCap(p.RuntimeCaps, "window-file-drop") {
-							if token := s.HostDropToken(gtCfg.DriverID, p.VMName); token != "" {
-								intent.Env["REIMS_GO_DROP_URL"] = fmt.Sprintf("http://127.0.0.1:%d/v1/host-drop", port)
-								intent.Env["REIMS_GO_DROP_TOKEN"] = token
+						} else {
+							rec, _ := reims.ReadNetworkRecord(p.VMDir)
+							netEnabled, _ := reims.ReadVMNetworkEnabled(p.VMDir)
+							mode := reims.EffectiveNetworkMode(netEnabled, p.ExtraArgs, rec)
+							if mode == "bridge" && sc.Registry().IsActive(IDNpcapBridge) {
+								loc := i18n.Auto
+								if cb.GetConfig != nil {
+									loc = cb.GetConfig().Locale
+								}
+								tokens, argsErr := reims.GuestToolsNetworkUnixArgs(p.VMDir, gtCfg.ManagementOutSock, gtCfg.ManagementInSock)
+								if argsErr != nil {
+									return nil, networkmsg.Localize(argsErr, loc)
+								}
+								intent.Args = append(intent.Args, plugin.ArgFragment{PluginID: IDGuestTools, Key: "guest-tools-network", Tokens: tokens, Builtin: true, Priority: 79})
+							} else {
+								s.StopManagementNetwork(p.VMName)
+								intent.ClearKeys = append(intent.ClearKeys, "guest-tools-network")
 							}
 						}
-						if sc.Registry().IsActive(IDInput) && plugin.HasCap(p.RuntimeCaps, "win32-unicode-input") {
-							intent.Env["REIMS_GO_INPUT_URL"] = fmt.Sprintf("http://127.0.0.1:%d/v1/host-text", port)
-							intent.Env["REIMS_GO_INPUT_TOKEN"] = gtCfg.Token
-						}
+						populateGuestToolsEnv(intent.Env, s, gtCfg, p.VMName, port, p.RuntimeCaps, sc.Registry().IsActive(IDInput))
 					}
-					if reims.HasGuestToolsArgs(p.ExtraArgs) && cb.GuestToolsImg != nil && err == nil {
+					if p.RuntimeKind == rt.FyRunKind {
+						return intent, nil
+					}
+					if reims.HasGuestToolsArgs(p.ExtraArgs) && cb.GuestToolsImg != nil && port > 0 {
 						imgPath := cb.GuestToolsImg(p.VMName)
 						tokens := qmp.SplitArgs(reims.MergeGuestToolsArgs("", imgPath))
 						intent.Args = append(intent.Args, plugin.ArgFragment{
@@ -428,6 +672,9 @@ func defNpcapBridge(ver string, cb HostCallbacks, desiredFn func(string, bool) b
 						return nil, nil
 					}
 					intent := plugin.StartIntent{PluginID: IDNpcapBridge}
+					if p.RuntimeKind == rt.FyRunKind {
+						return intent, nil
+					}
 					rec, err := reims.ReadNetworkRecord(p.VMDir)
 					if err != nil || rec.Corrupt || rec.Pending {
 						return intent, nil
@@ -442,15 +689,7 @@ func defNpcapBridge(ver string, cb HostCallbacks, desiredFn func(string, bool) b
 					if err != nil {
 						return nil, err
 					}
-					tmpDir := ""
-					if cb.GetConfig != nil {
-						cfg := cb.GetConfig()
-						tmpDir = cfg.TempDir()
-					}
-					sockPath := rec.SocketPath
-					if sockPath == "" || !privsock.Suitable(filepath.Dir(sockPath)) {
-						sockPath = privsock.VMSocketPath(p.VMDir, tmpDir, p.VMName, "bridge.sock")
-					}
+					sockPath := resolveBridgeSocketPath(p.VMDir, p.VMName, rec, cb.GetConfig)
 					tokens, err := reims.PacketBridgeUnixTokens(mac, sockPath)
 					if err != nil {
 						return nil, err

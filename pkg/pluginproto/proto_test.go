@@ -30,6 +30,17 @@ func TestEveryMethodIsFullyDescribed(t *testing.T) {
 	}
 }
 
+func TestVMUseDiagnosticsContract(t *testing.T) {
+	const method = "host/vmuse.diagnostics"
+	spec, ok := Lookup(method)
+	if !ok || spec.Status != StatusStable || !spec.StrictParams || len(spec.Permissions) != 1 || spec.Permissions[0] != "vm:read" || Feature(method) != "host.vmuse.diagnostics" {
+		t.Fatal(spec)
+	}
+	if _, err := DecodeParams[struct{}](method, json.RawMessage(`{"enable":true}`), true); err == nil {
+		t.Fatal("diagnostics accepted a write parameter")
+	}
+}
+
 func TestFeaturesAreSortedUniqueAndStableOnly(t *testing.T) {
 	features := Features()
 	if !sort.StringsAreSorted(features) {

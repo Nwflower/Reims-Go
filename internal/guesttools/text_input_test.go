@@ -80,7 +80,7 @@ func TestLongPollRejectsStaleSession(t *testing.T) {
 				}
 				s.RegisterVM(cfg)
 				cur := s.vms[key]
-				seen, textPoll, dropPoll := cur.lastSeen, cur.texts.lastPoll, cur.drops.lastPoll
+				seen, textPoll, dropPoll := cur.lastSeen(), cur.texts.lastPoll, cur.drops.lastPoll
 				time.Sleep(time.Second)
 				if change != "rotate-timeout" {
 					s.mu.Lock()
@@ -99,7 +99,7 @@ func TestLongPollRejectsStaleSession(t *testing.T) {
 				if old.texts.waiters != 0 || old.drops.waiters != 0 || cur.texts.waiters != 0 || cur.drops.waiters != 0 {
 					t.Fatal("poll leaked a waiter or changed the new session's counters")
 				}
-				if cur.lastSeen != seen || cur.texts.lastPoll != textPoll || cur.drops.lastPoll != dropPoll {
+				if cur.lastSeen() != seen || cur.texts.lastPoll != textPoll || cur.drops.lastPoll != dropPoll {
 					t.Fatal("stale poll refreshed new session timestamps")
 				}
 			})

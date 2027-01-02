@@ -454,7 +454,7 @@ func (r clipUploadReader) Read(p []byte) (int, error) {
 	return r.body.Read(p)
 }
 
-func (s *Server) postClipboardFiles(w http.ResponseWriter, r *http.Request, vm *registeredVM, policy ClipboardPolicy) {
+func (s *Server) postClipboardFiles(w http.ResponseWriter, r *http.Request, vm *vmSnapshot, policy ClipboardPolicy) {
 	if !policy.allowsGuestToHostFiles() {
 		w.WriteHeader(http.StatusNoContent)
 		return

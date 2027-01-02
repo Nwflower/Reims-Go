@@ -2,24 +2,33 @@ package plugin
 
 import "github.com/Nwflower/reims-go/pkg/pluginproto"
 
+const SandboxAppContainer = pluginproto.SandboxAppContainer
+
+type TuningProfile = pluginproto.TuningProfile
+type DeviceBackend = pluginproto.DeviceBackend
+
 // Contributes enumerates all extension-point declarations in plugin.json (§4.2).
 type Contributes struct {
-	Themes         []ThemeContribution         `json:"themes,omitempty"`
-	Channels       []ChannelContribution       `json:"channels,omitempty"`
-	Locales        []LocaleContribution        `json:"locales,omitempty"`
-	InputFilters   []InputFilterContribution   `json:"inputFilters,omitempty"`
-	RuntimeKinds   []RuntimeKindContribution   `json:"runtimeKinds,omitempty"`
-	GuestDrivers   []GuestDriverContribution   `json:"guestDrivers,omitempty"`
-	Downloaders    []DownloaderContribution    `json:"downloaders,omitempty"`
-	Hooks          []HookContribution          `json:"hooks,omitempty"`
-	RuleHooks      []RuleHook                  `json:"ruleHooks,omitempty"`
-	Commands       []CommandContribution       `json:"commands,omitempty"`
-	Menus          []MenuContribution          `json:"menus,omitempty"`
-	Panels         []PanelContribution         `json:"panels,omitempty"`
-	ImageSources   []ImageSourceContribution   `json:"imageSources,omitempty"`
-	AutoInstallers []AutoInstallerContribution `json:"autoInstallers,omitempty"`
-	Views          []ViewContribution          `json:"views,omitempty"`
-	Diagnostics    []DiagnosticsContribution   `json:"diagnostics,omitempty"`
+	RawLaunchArgs    [][]string                  `json:"rawLaunchArgs,omitempty"`
+	PortForwards     []PortForward               `json:"portForwards,omitempty"`
+	HardwareProfiles []TuningProfile             `json:"hardwareProfiles,omitempty"`
+	DeviceBackends   []DeviceBackend             `json:"deviceBackends,omitempty"`
+	Themes           []ThemeContribution         `json:"themes,omitempty"`
+	Channels         []ChannelContribution       `json:"channels,omitempty"`
+	Locales          []LocaleContribution        `json:"locales,omitempty"`
+	InputFilters     []InputFilterContribution   `json:"inputFilters,omitempty"`
+	RuntimeKinds     []RuntimeKindContribution   `json:"runtimeKinds,omitempty"`
+	GuestDrivers     []GuestDriverContribution   `json:"guestDrivers,omitempty"`
+	Downloaders      []DownloaderContribution    `json:"downloaders,omitempty"`
+	Hooks            []HookContribution          `json:"hooks,omitempty"`
+	RuleHooks        []RuleHook                  `json:"ruleHooks,omitempty"`
+	Commands         []CommandContribution       `json:"commands,omitempty"`
+	Menus            []MenuContribution          `json:"menus,omitempty"`
+	Panels           []PanelContribution         `json:"panels,omitempty"`
+	ImageSources     []ImageSourceContribution   `json:"imageSources,omitempty"`
+	AutoInstallers   []AutoInstallerContribution `json:"autoInstallers,omitempty"`
+	Views            []ViewContribution          `json:"views,omitempty"`
+	Diagnostics      []DiagnosticsContribution   `json:"diagnostics,omitempty"`
 }
 
 // ChannelContribution declares a framed message channel exposed through
@@ -236,10 +245,11 @@ type ReportedVMState = pluginproto.ReportedVMState
 
 // HookContribution subscribes a Sidecar to a lifecycle event.
 type HookContribution struct {
-	Event    string `json:"event"`
-	Priority int    `json:"priority,omitempty"`
-	Blocking bool   `json:"blocking,omitempty"`
-	PluginID string `json:"pluginId,omitempty"`
+	Event     string `json:"event"`
+	Priority  int    `json:"priority,omitempty"`
+	Blocking  bool   `json:"blocking,omitempty"`
+	OnFailure string `json:"onFailure,omitempty"`
+	PluginID  string `json:"pluginId,omitempty"`
 }
 
 // CommandContribution exposes a command callable via CLI (`plugin run`) or GUI menu.

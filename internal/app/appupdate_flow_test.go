@@ -18,7 +18,10 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/corectl"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/nativemode/journal"
+	"github.com/Nwflower/reims-go/internal/selfupdate"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
@@ -42,7 +45,7 @@ func TestDownloadAppUpdateVerifiesAgainstAssetDigest(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	path, sum, err := downloadAppUpdate(context.Background(), info, dir, nil)
+	path, sum, err := selfupdate.Download(context.Background(), info, dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,12 +54,12 @@ func TestDownloadAppUpdateVerifiesAgainstAssetDigest(t *testing.T) {
 	}
 
 	info.AssetSHA256 = strings.Repeat("0", 64)
-	if _, _, err := downloadAppUpdate(context.Background(), info, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "SHA256 mismatch") {
+	if _, _, err := selfupdate.Download(context.Background(), info, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "SHA256 mismatch") {
 		t.Fatalf("a hash mismatch must fail, got %v", err)
 	}
 
 	info.AssetSHA256 = ""
-	if _, _, err := downloadAppUpdate(context.Background(), info, t.TempDir(), nil); err == nil {
+	if _, _, err := selfupdate.Download(context.Background(), info, t.TempDir(), nil); err == nil {
 		t.Fatal("missing asset digest must fail")
 	}
 }
@@ -100,9 +103,9 @@ func TestDownloadAppUpdateExtractsZipAndVerifiesDigest(t *testing.T) {
 		DownloadURL: srv.URL + "/app.zip",
 		AssetSHA256: wantZipSum,
 	}
-	gotPath, gotSum, err := downloadAppUpdate(context.Background(), info, dir, nil)
+	gotPath, gotSum, err := selfupdate.Download(context.Background(), info, dir, nil)
 	if err != nil {
-		t.Fatalf("downloadAppUpdate(zip): %v", err)
+		t.Fatalf("selfupdate.Download(zip): %v", err)
 	}
 	if filepath.Base(gotPath) != "reims-go-v9.9.9-windows-amd64.exe" {
 		t.Fatalf("extracted path = %s, want reims-go-v9.9.9-windows-amd64.exe", gotPath)
@@ -116,8 +119,100 @@ func TestDownloadAppUpdateExtractsZipAndVerifiesDigest(t *testing.T) {
 	}
 }
 
+func TestInAppUpdateDrainsAndRollsBack(t *testing.T) {
+	for _, mode := range []string{"install failure", "timeout", "session busy", "recovery busy"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(root, "location.json"))
+			a := &App{cfg: &config.Config{DataRoot: root}}
+			a.shell.core.AcquireVMMutation = config.AcquireVMMutation
+			body := []byte("candidate")
+			sum := sha256.Sum256(body)
+			r := &a.updates.ready
+			r.path = filepath.Join(root, "update.exe")
+			r.sha256 = hex.EncodeToString(sum[:])
+			if err := os.WriteFile(r.path, body, 0600); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				store := journal.NewStore(root)
+				called := false
+				denied := errors.New("install denied")
+				install := func(_, _, _ string, _ bool, _ []string) (bool, error) {
+					called = true
+					if err := store.CheckPreflightClean(); !errors.Is(err, journal.ErrRecoveryInProgress) {
+						t.Error("no recovery lock", err)
+					}
+					if h, err := store.TryAcquireSessionLock(); !errors.Is(err, journal.ErrSessionActive) {
+						if h != nil {
+							h.Release()
+						}
+						t.Error("no session lock", err)
+					}
+					return false, denied
+				}
+				switch mode {
+				case "session busy", "recovery busy":
+					acquire := store.TryAcquireSessionLock
+					if mode == "recovery busy" {
+						acquire = store.TryAcquireRecoveryLock
+					}
+					h, err := acquire()
+					if err != nil {
+						t.Fatal(err)
+					}
+					err = a.installAppUpdate(install)
+					h.Release()
+					if !errors.Is(err, corectl.ErrUpdateBlockedByNativeSession) || called {
+						t.Fatal(err)
+					}
+				default:
+					finish, err := a.beginVMStart()
+					if err != nil {
+						t.Fatal(err)
+					}
+					result := make(chan error, 1)
+					go func() { result <- a.installAppUpdate(install) }()
+					synctest.Wait()
+					a.mu.Lock()
+					reserved := a.shell.quitMode == "update"
+					a.mu.Unlock()
+					if called || len(result) > 0 || !reserved {
+						t.Fatal("did not wait for mutation")
+					}
+					if !r.TryLock() {
+						t.Fatal("held ready lock during drain")
+					}
+					r.Unlock()
+					if mode == "timeout" {
+						time.Sleep(31 * time.Second)
+						if err := <-result; !errors.Is(err, context.DeadlineExceeded) || called {
+							t.Fatal(err)
+						}
+						finish()
+					} else {
+						finish()
+						if err := <-result; !errors.Is(err, denied) || !called {
+							t.Fatal(err)
+						}
+					}
+				}
+				if err := store.CheckPreflightClean(); err != nil {
+					t.Fatal(err)
+				}
+				end, err := a.beginVMStart()
+				if err != nil {
+					t.Fatalf("admission not resumed: %v", err)
+				}
+				end()
+			})
+		})
+	}
+}
+
 func TestInstallAppUpdateGuards(t *testing.T) {
 	cfg := config.Default()
+	cfg.DataRoot = t.TempDir()
 	cfg.Locale = i18n.EnUS
 	a := &App{cfg: cfg}
 	refuseSwap := func(_, _, _ string, _ bool, _ []string) (bool, error) {
@@ -166,8 +261,14 @@ func TestInstallAppUpdateReadyStateFollowsProcessStart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const ver = "v9.9.9"
 			cfg := config.Default()
+			cfg.DataRoot = t.TempDir()
 			cfg.Locale = i18n.EnUS
 			a := &App{cfg: cfg}
+			t.Cleanup(func() {
+				if a.shell.releaseUpdate != nil {
+					a.shell.releaseUpdate()
+				}
+			})
 			candidate := filepath.Join(t.TempDir(), "reims-go-v9.9.9-windows-amd64.exe")
 			body := []byte("verified update")
 			if err := os.WriteFile(candidate, body, 0o644); err != nil {
@@ -223,8 +324,14 @@ func TestInstallAppUpdateReadyStateFollowsProcessStart(t *testing.T) {
 
 func TestInstallAppUpdateRefusesDuringDataMigrationAndReservesQuit(t *testing.T) {
 	cfg := config.Default()
+	cfg.DataRoot = t.TempDir()
 	cfg.Locale = i18n.EnUS
 	a := &App{cfg: cfg}
+	t.Cleanup(func() {
+		if a.shell.releaseUpdate != nil {
+			a.shell.releaseUpdate()
+		}
+	})
 	candidate := filepath.Join(t.TempDir(), "reims-go-v9.9.9-windows-amd64.exe")
 	body := []byte("verified update")
 	if err := os.WriteFile(candidate, body, 0o644); err != nil {

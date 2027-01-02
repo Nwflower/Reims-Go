@@ -94,15 +94,7 @@ type VMEndpoint struct {
 }
 
 func (e VMEndpoint) dial(ctx context.Context, wait time.Duration) (*Conn, error) {
-	c, err := dialMigrateConnWithRetry(ctx, "unix", e.Socket, wait)
-	if err != nil {
-		return nil, err
-	}
-	if err := e.Verify(c.nc); err != nil {
-		c.Close()
-		return nil, err
-	}
-	return c, nil
+	return dialMigrateConnWithRetry(ctx, "unix", e.Socket, wait, e.Verify)
 }
 
 func (e *unknownResumeOutcome) Unwrap() error { return e.error }
@@ -580,13 +572,17 @@ func waitMigrateDone(ctx context.Context, c *Conn, onProgress func(MigrateProgre
 	}
 }
 
-func dialMigrateConnWithRetry(ctx context.Context, network, addr string, timeout time.Duration) (*Conn, error) {
+func dialMigrateConnWithRetry(ctx context.Context, network, addr string, timeout time.Duration, verify func(net.Conn) error) (*Conn, error) {
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for {
-		c, err := Dial(ctx, network, addr)
+		c, err := DialVerified(ctx, network, addr, verify)
 		if err == nil {
 			return c, nil
+		}
+		var pv *peerVerifyError
+		if errors.As(err, &pv) {
+			return nil, err
 		}
 		lastErr = err
 		if ctx.Err() != nil || time.Now().After(deadline) {

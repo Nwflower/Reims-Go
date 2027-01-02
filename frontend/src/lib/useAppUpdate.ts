@@ -12,7 +12,7 @@ interface Options {
   /** Checks start once the app is up. */
   mode: UpdateMode
   channel?: string
-  tasks: Record<string, Task>
+  updates: ReadonlyMap<string, Task>
   runningVMCount: number
   onError: (e: unknown) => void
 }
@@ -21,7 +21,7 @@ interface Options {
  * The in-app update: one task per release, whose state drives the sidebar
  * capsule and the About page alike.
  */
-export function useAppUpdate({ mode, channel, tasks, runningVMCount, onError }: Options) {
+export function useAppUpdate({ mode, channel, updates, runningVMCount, onError }: Options) {
   // A dev-channel query may legitimately return a stable release. Track
   // which channel requested the result independently from its release tag.
   const [result, setResult] = useState<{ requested: string; info: AppUpdateInfo } | null>(null)
@@ -57,9 +57,7 @@ export function useAppUpdate({ mode, channel, tasks, runningVMCount, onError }: 
   }, [mode])
 
   const task = mode === 'automatic' && info?.has_update
-    ? Object.values(tasks)
-      .filter((x) => x.kind === 'app-update' && x.subject === info.latest)
-      .sort((a, b) => b.updated_at - a.updated_at)[0] ?? null
+    ? updates.get(info.latest) ?? null
     : null
   const phase = updatePhase(mode, info, task)
 

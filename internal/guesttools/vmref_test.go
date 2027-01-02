@@ -23,11 +23,11 @@ func TestSameNamedVMsRemainIsolated(t *testing.T) {
 	if got := srv.EffectiveClipboardPolicy(refB).Direction; got == ClipboardHostToGuest {
 		t.Fatal("clipboard policy crossed VMRef boundary")
 	}
-	handlerA, err := srv.getOrCreateDAVHandler(srv.vms[refA], "")
+	handlerA, err := srv.getOrCreateDAVHandler(srv.vms[refA].vmSnapshot, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	handlerB, err := srv.getOrCreateDAVHandler(srv.vms[refB], "")
+	handlerB, err := srv.getOrCreateDAVHandler(srv.vms[refB].vmSnapshot, "")
 	if err != nil {
 		t.Fatal(err)
 	}

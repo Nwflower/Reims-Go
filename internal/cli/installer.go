@@ -12,18 +12,13 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
-	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
 func cmdInstaller(cfg *config.Config, loc i18n.Locale, args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: reims-go installer <list|download|cached|delete>")
 	}
-	active, err := rt.ResolveActive(cfg)
-	if err != nil {
-		return fmt.Errorf("%s", i18n.T(loc, "err.runtime_not_installed"))
-	}
-	c := installer.NewClient(cfg, *active)
+	c := installer.NewClient(cfg)
 
 	// Ctrl+C stops a download where it is; the next run continues it.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

@@ -12,7 +12,7 @@ import (
 )
 
 // CreatePlan returns deterministic, read-only creation defaults for Android on
-// reims-vmm without mutating disk or spawning subprocesses.
+// FyRun without mutating disk or spawning subprocesses.
 func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (driver.CreatePlanSpec, error) {
 	sourceMode := strings.ToLower(strings.TrimSpace(in.SourceMode))
 	if sourceMode == "" {
@@ -69,7 +69,7 @@ func (d *Driver) CreateSchema() *plugin.SettingsSchema {
 	minDisk := 0.0
 	maxDisk := float64(maxDataDiskGB)
 	return &plugin.SettingsSchema{
-		Title: plugin.LocalizedText{ZhCN: "创建 Android 虚拟机 (reims-vmm)", EnUS: "Create Android VM (reims-vmm)"},
+		Title: plugin.LocalizedText{ZhCN: "创建 Android 虚拟机 (FyRun)", EnUS: "Create Android VM (FyRun)"},
 		Scope: "vm",
 		Order: []string{"distro", "media_path", "cpus", "memory_mib", "data_disk_gb", "window_enabled", "firmware_code", "firmware_vars"},
 		Properties: map[string]plugin.SettingProperty{

@@ -1,0 +1,9 @@
+{
+  "group": "fixes",
+  "order": 64,
+  "authors": [
+    "Nwflower"
+  ],
+  "zh": "`reims-go runtime fetch` 和 `runtime available` 现在安装并列出 FyRun 运行时，与窗口一致。FyRun 还没有稳定版时，稳定频道也会提供最新的测试版，首次安装不再提示没有可用的运行时。",
+  "en": "`reims-go runtime fetch` and `runtime available` now install and list FyRun runtimes, as the window does. Until a stable FyRun runtime is published, the stable channel offers the newest prerelease, so a first install no longer reports that none is available."
+}

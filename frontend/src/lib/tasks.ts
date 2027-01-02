@@ -15,28 +15,63 @@ export function pruneFinishedTasks(tasks: Record<string, Task>, cutoff: number):
   return next
 }
 
-/** Insert or replace a task by id; events can arrive out of order, keep the newest. */
-export function upsertTask(prev: Record<string, Task>, task: Task): Record<string, Task> {
-  const cur = prev[task.id]
-  if (cur && cur.updated_at > task.updated_at && cur.status !== 'running') return prev
-  return { ...prev, [task.id]: task }
+function accepts(cur: Task | undefined, task: Task): boolean {
+  if (!cur) return true
+  if (task.updated_at !== cur.updated_at) return task.updated_at > cur.updated_at
+  // At equal timestamps a terminal update wins over progress in either order.
+  return cur.status === 'running' || task.status !== 'running'
 }
 
-/** The task to show in the status bar: active work ahead of queued downloads, newest first. */
+/** Events and snapshots use the same ordering, including duplicate ids within a batch. */
+export function mergeTasks(prev: Record<string, Task>, batch: readonly Task[]): Record<string, Task> {
+  let next = prev
+  for (const task of batch) {
+    if (!accepts(next[task.id], task)) continue
+    if (next === prev) next = { ...prev }
+    next[task.id] = task
+  }
+  return next
+}
+
+export function upsertTask(prev: Record<string, Task>, task: Task): Record<string, Task> {
+  return accepts(prev[task.id], task) ? { ...prev, [task.id]: task } : prev
+}
+
+/** Gather status bar and update candidates while materializing the shared list. */
+export function summarizeTasks(all: Record<string, Task>) {
+  const tasks = Object.values(all)
+  let task: Task | null = null
+  let runtimeTask: Task | null = null
+  const updates = new Map<string, Task>()
+  const creates: Task[] = []
+  let downloading = false
+  let running = 0
+  for (const item of tasks) {
+    if (item.kind === 'runtime-install' && (!runtimeTask || item.updated_at > runtimeTask.updated_at)) runtimeTask = item
+    if (item.kind === 'app-update') {
+      const prev = updates.get(item.subject)
+      if (!prev || item.updated_at > prev.updated_at) updates.set(item.subject, item)
+    }
+    if (item.status !== 'running') continue
+    running++
+    if (item.kind === 'vm-create' && item.subject) creates.push(item)
+    downloading ||= isActiveInstallerTask(item)
+    const queued = item.installer_phase === 'queued'
+    const wasQueued = task?.installer_phase === 'queued'
+    if (!task || (wasQueued && !queued) || (wasQueued === queued && item.updated_at > task.updated_at)) task = item
+  }
+  return { tasks, task, runtimeTask, updates, running, creates, downloading }
+}
+
 export function currentTask(all: Record<string, Task>): { task: Task | null; running: number } {
-  const running = Object.values(all).filter((x) => x.status === 'running')
-  running.sort((a, b) => {
-    const aq = a.installer_phase === 'queued' ? 1 : 0
-    const bq = b.installer_phase === 'queued' ? 1 : 0
-    if (aq !== bq) return aq - bq
-    return b.updated_at - a.updated_at
-  })
-  return { task: running[0] ?? null, running: running.length }
+  const { task, running } = summarizeTasks(all)
+  return { task, running }
 }
 
 /** Running vm-create tasks whose VM has not appeared in the VM list yet, oldest first. */
-export function creatingVMTasks(all: Record<string, Task>, existingNames: ReadonlySet<string>): Task[] {
-  return Object.values(all)
+export function creatingVMTasks(all: Record<string, Task> | Task[], existingNames: ReadonlySet<string>): Task[] {
+  const candidates = Array.isArray(all) ? all : Object.values(all)
+  return candidates
     .filter((x) => x.status === 'running' && x.kind === 'vm-create' && !!x.subject && !existingNames.has(x.subject))
     .sort((a, b) => a.started_at - b.started_at || a.subject.localeCompare(b.subject))
 }

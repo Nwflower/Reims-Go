@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -29,7 +30,11 @@ func TestMacOSPluginDisableAndVMInventory(t *testing.T) {
 	if err := runCLI("plugin", "disable", "builtin.guest.macos"); err != nil {
 		t.Fatalf("disable without a runtime or VMs: %v", err)
 	}
-	for _, cmd := range [][]string{{"vm", "create", "--driver", driver.BuiltinReimsMacOSDriverID, "--start", "mac"}, {"vm", "type", "mac", "test"}} {
+	for _, cmd := range [][]string{
+		{"vm", "create", "--driver", driver.BuiltinReimsMacOSDriverID, "--start", "mac"},
+		{"vm", "type", "mac", "test"},
+		{"vm", "migrate", "--check", "mac"},
+	} {
 		if err := runCLI(cmd...); err == nil || err.Error() != i18n.T(i18n.EnUS, "err.macos.disabled") {
 			t.Fatalf("%v while disabled: %v", cmd, err)
 		}
@@ -62,6 +67,21 @@ func TestMacOSPluginDisableAndVMInventory(t *testing.T) {
 
 	if err := runCLI("plugin", "enable", "builtin.guest.macos"); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" {
+		// On Windows x64, FyRun inventory reads the Go-owned VM registry natively
+		// without spawning reims-ctl, reporting missing VM directories as unavailable.
+		if err := runCLI("vm", "list"); err != nil {
+			t.Fatalf("native FyRun inventory list without runtime = %v", err)
+		}
+		listed, err := listReadOnlyVMs(t.Context(), cfg)
+		if err != nil || len(listed) != 1 || listed[0].Name != "Mac Work" || listed[0].State != "unavailable" {
+			t.Fatalf("native FyRun list = %+v, %v", listed, err)
+		}
+		if err := runCLI("plugin", "disable", "builtin.guest.macos"); err == nil || !strings.Contains(err.Error(), "unavailable") {
+			t.Fatalf("disabling with unavailable VM = %v", err)
+		}
+		return
 	}
 	if err := runCLI("vm", "list"); !errors.Is(err, rt.ErrNoActiveRuntime) {
 		t.Fatalf("list with registered VMs and no runtime = %v", err)

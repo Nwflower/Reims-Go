@@ -350,6 +350,8 @@ export function StartAutoInstall(arg1:app.AutoInstallStartRequest):Promise<Recor
 
 export function StartVM(arg1:string,arg2:string):Promise<void>;
 
+export function StartVMNativeMode(arg1:string,arg2:string):Promise<void>;
+
 export function StopAgentSession(arg1:string,arg2:string):Promise<void>;
 
 export function StopAutoInstall(arg1:string,arg2:string,arg3:string):Promise<void>;

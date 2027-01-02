@@ -60,7 +60,7 @@ func (s *Server) authenticateHostDrop(r *http.Request) (string, string) {
 	return "", ""
 }
 
-func (s *Server) SetHostDropHandler(fn func(string, string, HostDropRequest) (HostDropResult, error)) {
+func (s *Server) SetHostDropHandler(fn func(context.Context, string, string, HostDropRequest) (HostDropResult, error)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onHostDrop = fn
@@ -105,7 +105,7 @@ func (s *Server) handleHostDrop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "host drop unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	result, err := fn(key, name, req)
+	result, err := fn(r.Context(), key, name, req)
 	if errors.Is(err, ErrInvalidHostDrop) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -172,6 +172,9 @@ func (vm *registeredVM) pruneDropEvents(now time.Time) {
 }
 
 func (s *Server) EnqueueDropEvent(vmKey string, ev DropEvent) bool {
+	return s.EnqueueRequestDrop(nil, vmKey, ev)
+}
+func (s *Server) EnqueueRequestDrop(ctx context.Context, vmKey string, ev DropEvent) bool {
 	s.mu.Lock()
 	var evicted *DropEvent
 	var evictedName string
@@ -189,7 +192,7 @@ func (s *Server) EnqueueDropEvent(vmKey string, ev DropEvent) bool {
 	if ev.Kind == "" {
 		ev.Kind = "files"
 	}
-	if vm == nil || ev.DropID == "" || !((ev.Kind == "files" && len(ev.Items) > 0) || (ev.Kind == "text" && ev.Text != "")) {
+	if vm == nil || ctx != nil && !vm.matchesRequest(ctx) || ev.DropID == "" || !((ev.Kind == "files" && len(ev.Items) > 0) || (ev.Kind == "text" && ev.Text != "")) {
 		return false
 	}
 	now := time.Now()
@@ -264,10 +267,13 @@ func (s *Server) handleDropEventsAck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) RegisterDropShare(vmKey, dropID string, entries []DropShareEntry) bool {
+	return s.RegisterRequestShare(nil, vmKey, dropID, entries)
+}
+func (s *Server) RegisterRequestShare(ctx context.Context, vmKey, dropID string, entries []DropShareEntry) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	vm := s.vms[normalizeVMRegistryKey(vmKey)]
-	return vm != nil && vm.dropShares.register(dropID, entries)
+	return vm != nil && (ctx == nil || vm.matchesRequest(ctx)) && vm.dropShares.register(dropID, entries)
 }
 
 func (s *Server) ensureClipboardShare(vmKey, dropID string, entries []DropShareEntry) bool {

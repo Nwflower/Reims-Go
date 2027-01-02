@@ -15,7 +15,7 @@ import (
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
-// Options configures a reims-vmm Linux Driver instance.
+// Options configures a FyRun Linux Driver instance.
 type Options struct {
 	DriverID             string
 	DriverIDFunc         func() string
@@ -29,17 +29,18 @@ type Options struct {
 	OnExit               func(vmName string, status ExitStatus)
 }
 
-// NewDriver constructs a reims-vmm Linux guest driver from opts.
+// NewDriver constructs a FyRun Linux guest driver from opts.
 func (o Options) NewDriver() *Driver {
 	return &Driver{opts: o}
 }
 
 // Driver implements driver.Driver, driver.CreatePlanProvider, and
-// driver.LogDriver for Linux VMs backed by the reims-vmm WHP runtime (D7).
+// driver.LogDriver for Linux VMs backed by the FyRun WHP/KVM runtime (D7).
 type Driver struct {
 	opts Options
 	Sessions
-	vmLocks driverutil.VMLocks
+	vmLocks        driverutil.VMLocks
+	readConfigFile func(string) ([]byte, error)
 }
 
 var (
@@ -55,15 +56,17 @@ func (d *Driver) ID() string {
 }
 
 func (d *Driver) DisplayName() plugin.LocalizedText {
-	return plugin.LocalizedText{ZhCN: "Linux (reims-vmm)", EnUS: "Linux (reims-vmm)"}
+	return plugin.LocalizedText{ZhCN: "Linux (FyRun)", EnUS: "Linux (FyRun)"}
 }
 
-func (d *Driver) RuntimeKind() string     { return rt.ReimsVMMKind }
+func (d *Driver) RuntimeKind() string     { return rt.FyRunKind }
 func (d *Driver) RuntimeAPIRange() string { return "^1.0.0" }
 
 func (d *Driver) Capabilities() []string {
 	return []string{
 		driver.CapHosted,
+		driver.CapNativeDisplay,
+		driver.CapGracefulShutdown,
 		driver.CapConsole,
 		driver.CapSSH,
 		driver.CapCloudInit,
@@ -78,21 +81,26 @@ func (d *Driver) dataRoot() string { return driverutil.DataRoot(d.opts.DataRoot)
 
 func (d *Driver) vmsRoot() string { return driverutil.VMRoot(d.dataRoot(), VMRoot) }
 
-// Inventory scans <dataRoot>/vms/linux-vmm directly from disk without spawning
+// Inventory scans <dataRoot>/vms/linux-fyrun directly from disk without spawning
 // any external process.
 func (d *Driver) Inventory(dataRoot string) ([]driver.VMInfo, error) {
 	return driverutil.Inventory(driverutil.VMRoot(dataRoot, VMRoot), d.isOwnedDir, d.readConfig, d.buildVMInfo)
 }
 
-// List enumerates all reims-vmm VMs owned by this driver under DataRoot.
+// List enumerates all FyRun Linux VMs owned by this driver under DataRoot.
 func (d *Driver) List(ctx context.Context) ([]driver.VMInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return d.Inventory(d.dataRoot())
+	// Inventory and Show both use buildVMInfo, including its live Sessions lookup.
+	vms, err := d.Inventory(d.dataRoot())
+	for i := range vms {
+		vms[i].ListIncludesSession = true
+	}
+	return vms, err
 }
 
-// Show returns detailed VMInfo for a single reims-vmm VM by name.
+// Show returns detailed VMInfo for a single FyRun VM by name.
 func (d *Driver) Show(ctx context.Context, name string) (driver.VMInfo, error) {
 	return driverutil.Show(ctx, name, d.findOwnedVM, d.buildVMInfo)
 }
@@ -111,13 +119,13 @@ func (d *Driver) Endpoints(ctx context.Context, name string) ([]driver.VMEndpoin
 func (d *Driver) SerialWrite(ctx context.Context, name, data string) error {
 	sess := d.getSession(name)
 	if sess == nil || sess.client == nil {
-		return fmt.Errorf("reims-vmm VM %q is not running", name)
+		return fmt.Errorf("fyrun VM %q is not running", name)
 	}
 	return sess.client.SerialWrite(ctx, data)
 }
 
 // ReadLogs reads either the guest serial console log (serial=true) or the
-// reims-vmm stderr runtime log (serial=false) from the VM directory.
+// fyrun stderr runtime log (serial=false) from the VM directory.
 func (d *Driver) ReadLogs(ctx context.Context, name string, serial bool) (string, error) {
 	file := vmmLogFilename
 	if serial {
@@ -126,7 +134,7 @@ func (d *Driver) ReadLogs(ctx context.Context, name string, serial bool) (string
 	return driverutil.ReadLogs(ctx, name, file, d.findOwnedVM)
 }
 
-// Start spawns reims-vmm.exe under Control Plane v1 stdio supervision and waits
+// Start spawns fyrun.exe under Control Plane v1 stdio supervision and waits
 // for the ready event containing dynamically assigned port forwards.
 func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.StartResult, error) {
 	return StartVM(req.Ref.Name, &d.vmLocks, d.findOwnedVM, func(cfg VMConfig, vmDir string) error {
@@ -145,8 +153,8 @@ func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.Sta
 	})
 }
 
-// Stop requests graceful ACPI shutdown (with timeout fallback to force) or an
-// immediate forced shutdown when force=true.
+// Stop requests graceful ACPI shutdown (returning driver.ErrGracefulShutdownTimeout
+// without silent forced kill) or an immediate forced shutdown when force=true.
 func (d *Driver) Stop(ctx context.Context, name string, force bool, stdout, stderr io.Writer) error {
 	unlock := d.vmLocks.Lock(name)
 	defer unlock()
@@ -165,11 +173,12 @@ func (d *Driver) stopLocked(ctx context.Context, name string, force bool, _, _ i
 	if force {
 		return sess.client.ShutdownForce(ctx, d.opts.ForceShutdownTimeout)
 	}
-	return sess.client.ShutdownGraceful(ctx, d.opts.ACPIShutdownTimeout, d.opts.ForceShutdownTimeout)
+	_, err = sess.client.RequestGracefulShutdown(ctx, d.opts.ACPIShutdownTimeout)
+	return err
 }
 
-// Delete stops a running reims-vmm VM and removes its isolated directory under
-// <dataRoot>/vms/linux-vmm/<name>.
+// Delete stops a running fyrun VM and removes its isolated directory under
+// <dataRoot>/vms/linux-fyrun/<name>.
 func (d *Driver) Delete(ctx context.Context, name string, keepFiles bool, stdout, stderr io.Writer) error {
 	unlock := d.vmLocks.Lock(name)
 	defer unlock()
@@ -224,6 +233,9 @@ func (d *Driver) buildVMInfo(cfg VMConfig, vmDir string) driver.VMInfo {
 	if running {
 		state = "running"
 		ready = true
+		if sess.SessionGen > 0 {
+			data["session_gen"] = sess.SessionGen
+		}
 		if pid := sess.client.PID(); pid > 0 {
 			data["vmm_pid"] = pid
 		}
@@ -272,7 +284,7 @@ func (d *Driver) buildVMInfo(cfg VMConfig, vmDir string) driver.VMInfo {
 		Directory:    vmDir,
 		Network:      cfg.Net.Enabled,
 		SSHPort:      sshPort,
-		Capabilities: d.Capabilities(),
+		Capabilities: d.instanceCapabilities(cfg),
 		DriverData:   data,
 		GuestOS: &driver.GuestOSInfo{
 			Family:  driver.GuestFamilyLinux,
@@ -289,13 +301,17 @@ func (d *Driver) buildVMInfo(cfg VMConfig, vmDir string) driver.VMInfo {
 func (d *Driver) findOwnedVM(name string) (VMConfig, string, error) {
 	root := d.vmsRoot()
 
-	return driverutil.FindVM(root, d.isOwnedDir, name, "reims-vmm", d.readConfig, func(c VMConfig) string { return c.Name })
+	return driverutil.FindVM(root, d.isOwnedDir, name, "fyrun", d.readConfig, func(c VMConfig) string { return c.Name })
 }
 
 func (d *Driver) isOwnedDir(vmDir string) bool { return driverutil.Owned(vmDir, d.ID) }
 
 func (d *Driver) readConfig(vmDir, fallbackName string) (VMConfig, error) {
-	raw, err := os.ReadFile(filepath.Join(vmDir, configFilename))
+	read := d.readConfigFile
+	if read == nil {
+		read = os.ReadFile
+	}
+	raw, err := read(filepath.Join(vmDir, configFilename))
 	if err != nil {
 		return VMConfig{}, err
 	}

@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "具有 `vm:read` 权限的插件可查询宿主支持的虚拟机操作和 Guest Tools 桥接状态。设置 `REIMS_GO_VMUSE_TRACE=1` 后，插件还可查看自己在当前数据目录下最近请求的分段耗时统计。计时默认关闭，仅在内存中保留脱敏数据。",
+  "en": "Plugins with `vm:read` can query host VM capabilities and Guest Tools bridge activity. Set `REIMS_GO_VMUSE_TRACE=1` to let each plugin see timing statistics for its own recent requests in the current data directory. Tracing is off by default and keeps redacted data in memory only."
+}

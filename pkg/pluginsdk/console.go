@@ -2,6 +2,7 @@ package pluginsdk
 
 import (
 	"context"
+	"errors"
 
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
@@ -96,4 +97,18 @@ func (s *Server) TypeSecret(ctx context.Context, vm, setting string) (int, error
 		return 0, err
 	}
 	return res.Characters, nil
+}
+
+// ConsoleBatch returns the completed prefix even on an execution error.
+// Cancellation of the RPC itself may prevent delivery of that prefix.
+func (s *Server) ConsoleBatch(ctx context.Context, req pluginproto.ConsoleBatchParams) (pluginproto.ConsoleBatchResult, error) {
+	if req.Version == 0 {
+		req.Version = pluginproto.ConsoleBatchVersion
+	}
+	var res pluginproto.ConsoleBatchResult
+	err := s.callFeature(ctx, "host/console.batch", req, &res)
+	if err == nil && res.Error != "" {
+		err = errors.New(res.Error)
+	}
+	return res, err
 }

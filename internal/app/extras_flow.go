@@ -60,6 +60,11 @@ func readVMNote(dir string) string {
 
 // SetVMNote stores a short single-line note next to the VM directory.
 func (a *App) SetVMNote(driverID, name, note string) error {
+	release, err := a.beginVMStart()
+	if err != nil {
+		return err
+	}
+	defer release()
 	note = sanitizeVMNote(note)
 	dir := a.vmDirectoryForDriver(driverID, name)
 	if dir == "" {
@@ -100,7 +105,8 @@ func computeStorageBreakdown(dataRoot, vmsDir, installersDir, imagesDir string) 
 	var out StorageBreakdown
 	if entries, err := os.ReadDir(vmsDir); err == nil {
 		for _, e := range entries {
-			if !e.IsDir() {
+			// .locks holds the per-VM operation locks, not a VM.
+			if !e.IsDir() || e.Name() == ".locks" {
 				continue
 			}
 			sz := dirSizeBytes(filepath.Join(vmsDir, e.Name()))

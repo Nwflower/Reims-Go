@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -33,15 +32,6 @@ type VMAffinityStatus struct {
 	LiveCPUs         []int  `json:"live_cpus,omitempty"`
 	LiveMaskHex      string `json:"live_mask_hex,omitempty"`
 	LiveReadError    string `json:"live_read_error,omitempty"`
-}
-
-func (a *App) findRunningVMPID(ctx context.Context, name string) int {
-	if c, err := a.client(); err == nil {
-		if vms, lerr := c.List(ctx); lerr == nil {
-			return runningPIDByName(vms, name)
-		}
-	}
-	return a.cachedVMPID(name)
 }
 
 func buildVMAffinityStatus(detail driver.VMInfo, rep host.Report, globalAutoPin bool, pid int) VMAffinityStatus {
@@ -113,6 +103,11 @@ func (a *App) GetVMAffinity(driverID, name string) (VMAffinityStatus, error) {
 // SetVMAffinity saves a VM's processor affinity mapping and immediately applies
 // it (plus EcoQoS power-throttling control) to the running QEMU process if active.
 func (a *App) SetVMAffinity(driverID, name string, req VMAffinityUpdate) (VMAffinityStatus, error) {
+	release, err := a.beginVMStart()
+	if err != nil {
+		return VMAffinityStatus{}, err
+	}
+	defer release()
 	if !host.Platform().CPUAffinity {
 		return VMAffinityStatus{}, fmt.Errorf("CPU affinity is unavailable on this host")
 	}
@@ -152,8 +147,9 @@ func (a *App) SetVMAffinity(driverID, name string, req VMAffinityUpdate) (VMAffi
 			pid = *vm.PID
 		}
 	}
-	if pid > 0 || a.brokerRunsVM(vm.DriverID, name) {
-		line, applyErr := a.applyVMAffinity(loc, rep, vm.Ref(), detail.Directory, globalAutoPin, pid, detail.CPUs, true)
+	processes := a.vmProcesses()
+	if pid > 0 || processes.Managed(vm.DriverID, name) {
+		line, applyErr := processes.ApplyAffinity(loc, rep, vm.Ref(), detail.Directory, globalAutoPin, pid, detail.CPUs, true)
 		if line != "" {
 			a.emitVMLogForDriver(driverID, name, line)
 		}
@@ -161,6 +157,6 @@ func (a *App) SetVMAffinity(driverID, name string, req VMAffinityUpdate) (VMAffi
 			return buildVMAffinityStatus(detail, rep, globalAutoPin, pid), applyErr
 		}
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return buildVMAffinityStatus(detail, rep, globalAutoPin, pid), nil
 }

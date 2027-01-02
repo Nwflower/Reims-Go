@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/url"
@@ -51,11 +52,22 @@ func sshConfigKey(driverID, name string) string {
 
 // GetVMSSHUser returns the remembered SSH login user for a VM (empty if unset).
 func (a *App) GetVMSSHUser(driverID, name string) string {
-	d, err := a.resolveVMInfo(driverID, name)
+	return a.getVMSSHUser(context.Background(), driverID, name)
+}
+
+func (a *App) getVMSSHUser(ctx context.Context, driverID, name string) string {
+	d, err := a.resolveVMInfoContext(ctx, driverID, name)
 	if err != nil || d.Directory == "" {
 		return ""
 	}
-	b, err := os.ReadFile(filepath.Join(d.Directory, sshUserFileName))
+	return readSSHUser(d.Directory, os.ReadFile)
+}
+
+func readSSHUser(dir string, read func(string) ([]byte, error)) string {
+	if dir == "" {
+		return ""
+	}
+	b, err := read(filepath.Join(dir, sshUserFileName))
 	if err != nil {
 		return ""
 	}
@@ -64,6 +76,11 @@ func (a *App) GetVMSSHUser(driverID, name string) string {
 
 // SetVMSSHUser persists the preferred SSH login user for a VM.
 func (a *App) SetVMSSHUser(driverID, name, user string) error {
+	release, err := a.beginVMStart()
+	if err != nil {
+		return err
+	}
+	defer release()
 	user = strings.TrimSpace(user)
 	if user != "" && !safeSSHUserRe.MatchString(user) {
 		return fmt.Errorf("invalid SSH username %q", user)

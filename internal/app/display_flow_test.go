@@ -22,7 +22,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
-func newDisplayTestApp(t *testing.T, d driver.Driver) *App {
+func newDisplayTestApp(t testing.TB, d driver.Driver) *App {
 	t.Helper()
 	reg := plugin.NewRegistry(nil)
 	if err := reg.Register(plugin.PluginDef{

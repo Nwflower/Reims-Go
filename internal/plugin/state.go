@@ -1,27 +1,33 @@
 package plugin
 
 import (
+	"cmp"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 const (
 	StateFileName      = "state.json"
 	StartupSentinel    = ".startup-sentinel"
+	bootDone           = "done\n"
 	CurrentStateSchema = 1
 )
 
-// PluginRecord persists enablement, installed version, approved permissions, and
-// settings for one plugin in `<DataRoot>/plugins/state.json` (§6.1).
+// PluginRecord stores one plugin's versions, enablement, approvals and settings.
 type PluginRecord struct {
+	ApprovedRawArgsHash string                    `json:"approved_raw_args_hash,omitempty"`
+	ApprovedSandbox     string                    `json:"approved_sandbox,omitempty"`
 	ID                  string                    `json:"id"`
 	Version             string                    `json:"version,omitempty"`
 	Source              SourceKind                `json:"source,omitempty"`
@@ -36,7 +42,6 @@ type PluginRecord struct {
 	UpdatedAt           time.Time                 `json:"updated_at,omitempty"`
 }
 
-// CustomThemeScheme stores a user-created or edited theme color scheme (§5.1).
 type CustomThemeScheme struct {
 	ID         string            `json:"id"`
 	ThemeID    string            `json:"theme_id"`
@@ -56,22 +61,16 @@ type StateFile struct {
 	Plugins             map[string]*PluginRecord `json:"plugins"`
 }
 
-// StateStore safely reads and atomically writes state.json with .bak fallback.
-// Per §6.1: read/parse errors are NEVER treated as an empty plugin list!
+// StateStore atomically writes state.json with a .bak fallback.
 type StateStore struct {
-	mu   sync.Mutex
-	dir  string
-	data *StateFile
+	mu  sync.Mutex
+	dir string
 }
 
-func NewStateStore(pluginsDir string) *StateStore {
-	return &StateStore{dir: pluginsDir}
-}
+func NewStateStore(pluginsDir string) *StateStore { return &StateStore{dir: pluginsDir} }
+func (s *StateStore) Path() string                { return filepath.Join(s.dir, StateFileName) }
 
-func (s *StateStore) Path() string { return filepath.Join(s.dir, StateFileName) }
-
-// Load reads state.json. Missing file initializes a fresh StateFile; any read
-// or JSON parse error is returned immediately (never wiped to empty, §6.1).
+// Load initializes empty state only for missing files, never for read or parse errors.
 func (s *StateStore) Load() (*StateFile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -79,12 +78,7 @@ func (s *StateStore) Load() (*StateFile, error) {
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			st := &StateFile{
-				Schema:  CurrentStateSchema,
-				Plugins: make(map[string]*PluginRecord),
-			}
-			s.data = st
-			return st, nil
+			return &StateFile{Schema: CurrentStateSchema, Plugins: make(map[string]*PluginRecord)}, nil
 		}
 		return nil, fmt.Errorf("read plugin state %s: %w", p, err)
 	}
@@ -95,18 +89,11 @@ func (s *StateStore) Load() (*StateFile, error) {
 	if st.Plugins == nil {
 		st.Plugins = make(map[string]*PluginRecord)
 	}
-	if st.Schema == 0 {
-		st.Schema = CurrentStateSchema
-	}
-	s.data = &st
+	st.Schema = cmp.Or(st.Schema, CurrentStateSchema)
 	return &st, nil
 }
 
-// Save atomically persists state.json via temp file + .bak backup + rename (§6.1).
-func (s *StateStore) Save(st *StateFile) error {
-	return s.save(st, nil)
-}
-
+func (s *StateStore) Save(st *StateFile) error { return s.save(st, nil) }
 func (s *StateStore) save(st *StateFile, protectBackup func([]byte) ([]byte, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -121,8 +108,7 @@ func (s *StateStore) save(st *StateFile, protectBackup func([]byte) ([]byte, err
 		return err
 	}
 	target := s.Path()
-	// Preserve the previous valid file as .bak before the swap. A failed backup
-	// aborts the migration/save instead of silently destroying the only fallback.
+	// Abort the swap if the previous state cannot be backed up.
 	if prev, err := os.ReadFile(target); err == nil {
 		if protectBackup != nil {
 			prev, err = protectBackup(prev)
@@ -136,45 +122,91 @@ func (s *StateStore) save(st *StateFile, protectBackup func([]byte) ([]byte, err
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read plugin state before backup: %w", err)
 	}
-	if err := atomicfile.WriteJSON(target, st, 0o600); err != nil {
-		return err
-	}
-	s.data = st
-	return nil
+	return atomicfile.WriteJSON(target, st, 0o600)
 }
 
-// --- Safe-mode startup sentinel (§9) ---
+func SentinelPath(pluginsDir string) string { return filepath.Join(pluginsDir, StartupSentinel) }
+func DidLastStartupCrash(dir string) bool   { return len(scanCrashSentinels(dir, false)) != 0 }
+func legacyMarker(name string) bool         { return name == StartupSentinel || name == ".startup-init" }
 
-// SentinelPath returns `<DataRoot>/plugins/.startup-sentinel`.
-func SentinelPath(pluginsDir string) string {
-	return filepath.Join(pluginsDir, StartupSentinel)
-}
-
-// DidLastStartupCrash reports whether a startup sentinel from an unfinished
-// plugin initialization is still on disk.
-func DidLastStartupCrash(pluginsDir string) bool {
-	if strings.TrimSpace(pluginsDir) == "" {
-		return false
-	}
-	_, err := os.Stat(SentinelPath(pluginsDir))
-	return err == nil
-}
-
-// BeginStartupInit writes the startup sentinel before loading third-party plugins.
-func BeginStartupInit(pluginsDir string) error {
-	if strings.TrimSpace(pluginsDir) == "" {
+func scanCrashSentinels(dir string, cleanup bool) map[string][]byte {
+	if strings.TrimSpace(dir) == "" {
 		return nil
 	}
-	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
-		return err
+	crashes := make(map[string][]byte)
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		name, path := entry.Name(), filepath.Join(dir, entry.Name())
+		if legacyMarker(name) && entry.Type().IsRegular() {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				raw = nil // Report the crash but never retire an unreadable marker.
+			}
+			crashes[path] = raw
+		} else if strings.HasPrefix(name, StartupSentinel+".") && name != StartupSentinel+".lock" && inspectBootMarker(path, cleanup) {
+			crashes[path] = nil
+		}
 	}
-	return os.WriteFile(SentinelPath(pluginsDir), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
+	return crashes
 }
 
-// EndStartupInit removes the startup sentinel once plugin init succeeds.
-func EndStartupInit(pluginsDir string) {
-	if strings.TrimSpace(pluginsDir) == "" {
+// An empty file isn't published yet. Taking its lock could race its creator.
+func inspectBootMarker(path string, cleanup bool) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	if ok, _ := filelock.TrySharedLock(f); !ok {
+		f.Close()
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, int64(len(bootDone)+1)))
+	filelock.Unlock(f)
+	f.Close()
+	done := err == nil && string(raw) == bootDone
+	if cleanup && done {
+		_ = os.Remove(path)
+	}
+	return !done
+}
+
+func (m *Manager) beginBoot() {
+	if m.opts.ReadOnly || m.safeMode || m.closed || m.bootFile != nil || os.MkdirAll(m.layout.Root, 0o755) != nil {
 		return
 	}
-	_ = os.Remove(SentinelPath(pluginsDir))
+	path := SentinelPath(m.layout.Root) + "." + rand.Text()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return
+	}
+	if ok, _ := filelock.TryLock(f); ok {
+		if _, err := f.WriteString("booting\n"); err == nil {
+			m.bootFile = f
+			return
+		}
+	}
+	f.Close()
+	_ = os.Remove(path)
+}
+
+// Write done before releasing the lock: Windows may defer deletion.
+func (m *Manager) releaseOwnBootMarker(done bool) {
+	f := m.bootFile
+	if f == nil {
+		return
+	}
+	m.bootFile = nil
+	if done {
+		_, _ = f.WriteAt([]byte(bootDone), 0)
+		_ = f.Truncate(int64(len(bootDone)))
+	}
+	filelock.Unlock(f)
+	f.Close()
+	if done {
+		_ = os.Remove(f.Name())
+	}
 }

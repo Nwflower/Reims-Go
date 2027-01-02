@@ -287,7 +287,7 @@ func (e *entry) ensureOwnerHooks(hwnd uintptr, pid uint32) {
 		})
 	h3 := registerWinEventHook(eventObjectShow, eventObjectShow, pid,
 		func(event uint32, targetHwnd uintptr, idObject, idChild int32) {
-			if idObject == 0 && idChild == 0 && targetHwnd != 0 && !e.isOverlayWindow(targetHwnd) && (e.owner == 0 || targetHwnd == e.owner) {
+			if idObject == 0 && idChild == 0 && targetHwnd != 0 && !e.isOverlayWindow(targetHwnd) && (!e.visible || targetHwnd == e.owner) {
 				postOwnerEvt()
 			}
 		})
@@ -434,8 +434,10 @@ func overlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmOwnerEvent:
 		if e != nil {
 			e.ownerEvtPost.Store(false)
+			e.discovery = ownerDiscovery{}
 			now := time.Now()
 			e.syncAndRender(hwnd, now, true)
+			e.updateTimerCadence(hwnd, false)
 		}
 		return 0
 	case wmDPIChanged:

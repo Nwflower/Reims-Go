@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -153,5 +155,91 @@ func TestPluginGenerationLivesUntilReload(t *testing.T) {
 	a.shutdownPlugins()
 	if next.lifetime.Err() == nil || a.currentPlugins().pluginMgr != nil {
 		t.Fatal("shutdown retained active generation")
+	}
+}
+
+func TestCanceledPluginStartupRetiresOnlyCurrentMarker(t *testing.T) {
+	for _, previous := range []bool{false, true} {
+		cfg := config.Default()
+		cfg.DataRoot = t.TempDir()
+		dir := plugin.NewPluginsLayout(cfg.DataRoot).Root
+		if previous {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(plugin.SentinelPath(dir), []byte("2026-01-01T00:00:00Z\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		a := &App{cfg: cfg, ctx: ctx}
+		cancel()
+		a.initPlugins()
+		if !strings.Contains(strings.Join(a.obs.recentLogs, "\n"), "aborted before reconcile") {
+			t.Fatalf("did not reach post-bootstrap cancellation: %v", a.obs.recentLogs)
+		}
+		if plugin.DidLastStartupCrash(dir) != previous {
+			t.Fatalf("cancellation changed prior crash status %t", previous)
+		}
+	}
+}
+
+func TestPluginInitTimeoutRetainsMarkerWhenCloseCancelsLifetime(t *testing.T) {
+	life, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.LoadExternal(); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{Schema: 1, ID: "test.timeout", Version: "1.0.0", Name: plugin.LocalizedText{EnUS: "Timeout"}},
+		Source:   plugin.SourceBuiltin, Trust: plugin.TrustOfficial, Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.OnDispose(cancel)
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(life)
+	reconcile, stop := context.WithTimeout(life, 0)
+	defer stop()
+	a := &App{}
+	reason, canceled := a.pluginInitAbortLocked(0, reconcile.Err(), life.Err())
+	if reason != context.DeadlineExceeded.Error() || canceled || life.Err() != nil {
+		t.Fatalf("unexpected pre-close abort: %q, canceled=%v, lifetime=%v", reason, canceled, life.Err())
+	}
+	closeAbortedPlugins(mgr, canceled)
+	if life.Err() != context.Canceled || !plugin.DidLastStartupCrash(mgr.Layout().Root) {
+		t.Fatalf("disposal must cancel lifetime without clearing the timeout marker: %v", life.Err())
+	}
+	if _, canceled := a.pluginInitAbortLocked(0, reconcile.Err(), life.Err()); canceled {
+		t.Fatal("late lifetime cancellation masked the reconcile timeout")
+	}
+	if reason, canceled := a.pluginInitAbortLocked(0, nil, life.Err()); reason == "" || !canceled {
+		t.Fatal("cancellation between the reconcile and lifetime checks was missed")
+	}
+}
+
+func TestUnfinishedPluginStartupRetainsMarker(t *testing.T) {
+	opts := plugin.ManagerOptions{DataRoot: t.TempDir()}
+	mgr, err := plugin.NewManager(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.LoadExternal(); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Close() // Release the OS lock without completing or canceling startup.
+	next, err := plugin.NewManager(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if !next.CrashDetected() {
+		t.Fatal("unfinished startup was not detected")
 	}
 }

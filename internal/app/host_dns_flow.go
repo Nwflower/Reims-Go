@@ -78,9 +78,23 @@ func (a *App) GetGuestToolsHostDNS(name string) (GuestToolsHostDNSStatus, error)
 }
 
 func (a *App) SetGuestToolsHostDNS(name string, enabled bool) error {
-	if err := a.requireWritableDataRoot(); err != nil {
+	return a.editGuestConfig(name, func(srv *guesttools.Server, name string) error {
+		if !enabled {
+			live := srv.Status(name, 45*time.Second)
+			if live.HostDNSActive || live.HostDNSConfigStale {
+				return fmt.Errorf("remove the Host DNS proxy in macOS before disabling it")
+			}
+		}
+		return nil
+	}, func(c *guesttools.VMConfig) { c.HostDNSEnabled = enabled })
+}
+
+func (a *App) editGuestConfig(name string, check func(*guesttools.Server, string) error, edit func(*guesttools.VMConfig)) error {
+	end, err := a.beginVMStart()
+	if err != nil {
 		return err
 	}
+	defer end()
 	epoch := a.vmDeleteEpoch(name)
 	d, err := a.getVMDetail(name, epoch)
 	if err != nil {
@@ -89,7 +103,7 @@ func (a *App) SetGuestToolsHostDNS(name string, enabled bool) error {
 	if d.Directory == "" {
 		return fmt.Errorf("VM %s has no directory", name)
 	}
-	srv, port, err := a.ensureGuestToolsBridge()
+	srv, _, err := a.ensureGuestToolsBridge()
 	if err != nil {
 		return err
 	}
@@ -101,22 +115,23 @@ func (a *App) SetGuestToolsHostDNS(name string, enabled bool) error {
 	if err := requireGuestToolsVM(d.Directory); err != nil {
 		return err
 	}
-	if !enabled {
-		live := srv.Status(d.Name, 45*time.Second)
-		if live.HostDNSActive || live.HostDNSConfigStale {
-			return fmt.Errorf("remove the Host DNS proxy in macOS before disabling it")
+	if check != nil {
+		if err := check(srv, d.Name); err != nil {
+			return err
 		}
 	}
-	cfg, err := guesttools.LoadOrCreateVMConfig(d.Directory, d.Name, a.vmSharedDir(d.Name), port)
+	cfg, err := guesttools.Preferences(d.Directory, d.Name)
 	if err != nil {
 		return err
 	}
-	cfg.HostDNSEnabled = enabled
+	edit(&cfg)
 	if err := guesttools.SaveVMConfig(d.Directory, cfg); err != nil {
 		return err
 	}
-	if err := a.registerGuestToolsConfig(srv, d.Directory, cfg); err != nil {
-		return err
+	if cfg.IntegrationAllowed() {
+		if err := a.registerGuestToolsConfig(srv, d.Directory, cfg); err != nil {
+			return err
+		}
 	}
 	a.emitStateChanged()
 	return nil

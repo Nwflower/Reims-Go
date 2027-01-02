@@ -2,9 +2,15 @@ package guesttools
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -84,12 +90,27 @@ type ProvisionFile struct {
 	Data []byte
 }
 
+func toolsConfig(cfg VMConfig) []byte {
+	return []byte(fmt.Sprintf("REIMS_HOST_URL='http://10.0.2.2:%d'\nREIMS_HOST_PORT='%d'\nREIMS_TOKEN=%s\nREIMS_VM=%s\n",
+		cfg.Port, cfg.Port, shellSingleQuote(cfg.Token), shellSingleQuote(cfg.VMName)))
+}
+
+// MatchLegacyTools compares the actual root config from a fingerprinted,
+// pre-policy REIMSTOOLS image. Never source or execute its shell content.
+func MatchLegacyTools(dir string, data []byte) bool {
+	c, ok := ReadVMConfig(dir)
+	return ok && c.IntegrationAllowed() && !c.NeedsReinstall && len(c.Token) >= 32 &&
+		c.Port > 0 && c.Port <= 65535 && bytes.Equal(data, toolsConfig(c))
+}
+
 // ToolsProvisionFiles returns the per-VM Guest Tools agent payload files so
 // offline macOS provisioning (REIMSPROV) can pre-stage Guest Tools for
 // automatic startup on first login once NAT is enabled.
 func ToolsProvisionFiles(cfg VMConfig) []ProvisionFile {
-	confBytes := []byte(fmt.Sprintf("REIMS_HOST_URL='http://10.0.2.2:%d'\nREIMS_HOST_PORT='%d'\nREIMS_TOKEN=%s\nREIMS_VM=%s\n",
-		cfg.Port, cfg.Port, shellSingleQuote(cfg.Token), shellSingleQuote(cfg.VMName)))
+	if cfg.IntegrationEnabled != nil && !*cfg.IntegrationEnabled {
+		return nil
+	}
+	confBytes := toolsConfig(cfg)
 	agentBytes := GuestAgentScript()
 	dropResolveJS := []byte(normalizeLF(guestDropResolveJS))
 	files := []ProvisionFile{
@@ -120,8 +141,10 @@ type ToolsDiskFile struct {
 // image: per-VM Bearer token config, POSIX guest agent, and install/pmset/DNS/
 // timezone scripts.
 func ToolsDiskFiles(cfg VMConfig) []ToolsDiskFile {
-	confBytes := []byte(fmt.Sprintf("REIMS_HOST_URL='http://10.0.2.2:%d'\nREIMS_HOST_PORT='%d'\nREIMS_TOKEN=%s\nREIMS_VM=%s\n",
-		cfg.Port, cfg.Port, shellSingleQuote(cfg.Token), shellSingleQuote(cfg.VMName)))
+	if cfg.IntegrationEnabled != nil && !*cfg.IntegrationEnabled {
+		return nil
+	}
+	confBytes := toolsConfig(cfg)
 	agentBytes := GuestAgentScript()
 	dropResolveJS := normalizeLF(guestDropResolveJS)
 	installBytes := GuestInstallScript()
@@ -253,4 +276,84 @@ func GuestUninstallScript() []byte {
 // for users who want persistent no-sleep settings even before login.
 func GuestPmsetScript() []byte {
 	return []byte(normalizeLF(rawGuestPmsetScript))
+}
+
+// Bind a staged image to the credentials it actually contains. The digest
+// prevents a failed rebuild from inheriting an earlier image's metadata.
+type provisionPolicy struct {
+	Image      [32]byte
+	HasTools   bool
+	PolicyGen  uint64
+	Port       int
+	Credential [32]byte
+}
+
+func provisionDigest(path string) ([32]byte, bool, error) {
+	var digest [32]byte
+	f, err := os.Open(path)
+	if err != nil {
+		return digest, false, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	// Older images lack metadata. Their uncompressed gt-config is the
+	// authoritative indication that the installer carries credentials.
+	marker := []byte("REIMS_HOST_URL=")
+	buf := make([]byte, 64<<10)
+	found := false
+	keep := 0
+	for {
+		n, err := f.Read(buf[keep:])
+		h.Write(buf[keep : keep+n])
+		block := buf[:keep+n]
+		found = found || bytes.Contains(block, marker)
+		keep = copy(buf, block[max(0, len(block)-len(marker)):])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return digest, false, err
+		}
+	}
+	copy(digest[:], h.Sum(nil))
+	return digest, found, nil
+}
+
+func RecordProvision(path string, c VMConfig) error {
+	digest, _, err := provisionDigest(path)
+	if err != nil {
+		return err
+	}
+	m := provisionPolicy{Image: digest, HasTools: c.Token != "", PolicyGen: c.PolicyGen, Port: c.Port, Credential: sha256.Sum256([]byte(c.Token))}
+	return atomicfile.WriteJSON(path+".policy", m, 0600)
+}
+
+func ValidateProvision(path string, allowed bool) error {
+	return ValidateMedia(path, filepath.Dir(path), allowed, false)
+}
+
+func ValidateMedia(path, vmDir string, allowed, toolsDisk bool) error {
+	digest, legacyTools, err := provisionDigest(path)
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(path + ".policy")
+	var m provisionPolicy
+	legacyTools = legacyTools || toolsDisk
+	if errors.Is(err, os.ErrNotExist) && !legacyTools {
+		return nil
+	}
+	if err == nil && json.Unmarshal(b, &m) == nil && m.Image == digest {
+		if !m.HasTools && !legacyTools {
+			return nil
+		}
+		c, ok := ReadVMConfig(vmDir)
+		if allowed && m.HasTools && ok && c.IntegrationAllowed() && c.PolicyGen == m.PolicyGen && c.Port > 0 && c.Port == m.Port && sha256.Sum256([]byte(c.Token)) == m.Credential {
+			return nil
+		}
+	}
+	if toolsDisk {
+		return errors.New("REIMSTOOLS Guest Tools policy or credentials changed")
+	}
+	return errors.New("REIMSPROV Guest Tools policy or endpoint changed, rebuild the provisioning disk before starting")
 }

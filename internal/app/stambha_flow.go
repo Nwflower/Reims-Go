@@ -11,18 +11,17 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 // ApplyARMNetwork targets the driver explicitly: x86 and ARM guests may share a name.
 func (a *App) ApplyARMNetwork(name, uplink string) (err error) {
-	defer a.localizeNetworkError(&err)
-	if err := a.requireWritableDataRoot(); err != nil {
-		return err
-	}
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
+	defer a.localizeNetworkError(&err)
 	ref := driver.NewVMRef(driver.BuiltinStambhaDriverID, name)
 	return svc.Set(a.baseCtx(), ref, map[string]any{"bridge_uplink": uplink}, io.Discard, io.Discard)
 }
@@ -85,15 +84,15 @@ func (a *App) cancelInstallSupervisor(key string) {
 		entry.cancel()
 		delete(a.vm.installSupervisors, key)
 	}
-	delete(a.vm.installSupervisedElsewhere, key)
+	delete(a.vm.installSupervisorNotBefore, key)
 	a.mu.Unlock()
 }
 
-func (a *App) ensureInstallSupervisor(vm driver.VMInfo) {
-	a.ensureInstallSupervisorWithMode(vm, vm.Headless)
+func (a *App) ensureInstallSupervisorWithMode(vm driver.VMInfo, headless bool) {
+	superviseInstall(a, vm, headless, nil)
 }
 
-func (a *App) ensureInstallSupervisorWithMode(vm driver.VMInfo, headless bool) {
+func superviseInstall(a *App, vm driver.VMInfo, headless bool, idle *vmsvc.IdleProfiles) {
 	ref := vm.Ref()
 	if ref.Name == "" {
 		return
@@ -107,27 +106,22 @@ func (a *App) ensureInstallSupervisorWithMode(vm driver.VMInfo, headless bool) {
 
 	a.mu.Lock()
 	_, exists := a.vm.installSupervisors[key]
-	elsewhereAt, elsewhere := a.vm.installSupervisedElsewhere[key]
+	retryAt, delayed := a.vm.installSupervisorNotBefore[key]
 	a.mu.Unlock()
-	if exists || (elsewhere && a.vm.installNow().Sub(elsewhereAt) < installSupervisedElsewhereFor) {
+	if exists || (delayed && a.vm.installNow().Before(retryAt)) {
 		return
 	}
 
-	needed, err := sup.NeedsContinuation(ref.Name)
-	if err != nil || !needed {
+	if !idle.NeedsContinuation(vm, sup) {
 		return
 	}
 
-	baseCtx := a.ctx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-	supCtx, cancel := context.WithCancel(baseCtx)
+	supCtx, cancel := context.WithCancel(a.baseCtx())
 
 	a.mu.Lock()
 	_, exists = a.vm.installSupervisors[key]
-	elsewhereAt, elsewhere = a.vm.installSupervisedElsewhere[key]
-	if exists || (elsewhere && a.vm.installNow().Sub(elsewhereAt) < installSupervisedElsewhereFor) {
+	retryAt, delayed = a.vm.installSupervisorNotBefore[key]
+	if exists || (delayed && a.vm.installNow().Before(retryAt)) {
 		a.mu.Unlock()
 		cancel()
 		return
@@ -135,10 +129,10 @@ func (a *App) ensureInstallSupervisorWithMode(vm driver.VMInfo, headless bool) {
 	if a.vm.installSupervisors == nil {
 		a.vm.installSupervisors = make(map[string]rebootWatcherEntry)
 	}
-	if a.vm.installSupervisedElsewhere == nil {
-		a.vm.installSupervisedElsewhere = make(map[string]time.Time)
+	if a.vm.installSupervisorNotBefore == nil {
+		a.vm.installSupervisorNotBefore = make(map[string]time.Time)
 	}
-	delete(a.vm.installSupervisedElsewhere, key)
+	delete(a.vm.installSupervisorNotBefore, key)
 	a.vm.nextWatcherID++
 	myID := a.vm.nextWatcherID
 	a.vm.installSupervisors[key] = rebootWatcherEntry{id: myID, cancel: cancel}
@@ -184,7 +178,7 @@ func (a *App) ensureInstallSupervisorWithMode(vm driver.VMInfo, headless bool) {
 					}
 				}
 				a.wakePoll()
-				a.emitStateChanged()
+				a.emitStateChangedScope("vm")
 			},
 		}
 
@@ -193,23 +187,24 @@ func (a *App) ensureInstallSupervisorWithMode(vm driver.VMInfo, headless bool) {
 		case err == nil:
 			removeEntry()
 			a.wakePoll()
-			a.emitStateChanged()
+			a.emitStateChangedScope("vm")
 		case errors.Is(err, driver.ErrAlreadySupervised):
 			a.mu.Lock()
-			if a.vm.installSupervisedElsewhere == nil {
-				a.vm.installSupervisedElsewhere = make(map[string]time.Time)
+			if cur, ok := a.vm.installSupervisors[key]; ok && cur.id == myID {
+				a.vm.installSupervisorNotBefore[key] = a.vm.installNow().Add(installSupervisedElsewhereFor)
 			}
-			a.vm.installSupervisedElsewhere[key] = a.vm.installNow()
 			a.mu.Unlock()
 			a.emitVMLogForDriver(ref.DriverID, ref.Name, "Install supervisor already running in another process for "+ref.Name)
-			removeEntry()
 		case supCtx.Err() != nil && errors.Is(err, supCtx.Err()):
-			removeEntry()
+			return
 		default:
+			a.mu.Lock()
+			if cur, ok := a.vm.installSupervisors[key]; ok && cur.id == myID {
+				a.vm.installSupervisorNotBefore[key] = a.vm.installNow().Add(30 * time.Second)
+			}
+			a.mu.Unlock()
 			a.emitVMLogForDriver(ref.DriverID, ref.Name, "Install error: "+err.Error())
-			removeEntry()
-			a.wakePoll()
-			a.emitStateChanged()
+			a.emitStateChangedScope("vm")
 		}
 	}()
 }

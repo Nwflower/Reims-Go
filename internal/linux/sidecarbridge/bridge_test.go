@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -35,10 +36,10 @@ func TestSidecarPluginManifestsValidateCleanly(t *testing.T) {
 			wantRoot: "vms/wsl",
 		},
 		{
-			rel:      filepath.Join("..", "cmd", "reims-driver-linux-vmm", "plugin.json"),
-			wantID:   "reims.driver.linux-vmm",
+			rel:      filepath.Join("..", "cmd", "reims-driver-linux-fyrun", "plugin.json"),
+			wantID:   "reims.driver.linux-fyrun",
 			wantCap:  driver.CapCreatePlan,
-			wantRoot: "vms/linux-vmm",
+			wantRoot: "vms/linux-fyrun",
 		},
 		{
 			rel:      filepath.Join("..", "..", "android", "cmd", "reims-driver-android", "plugin.json"),
@@ -98,14 +99,14 @@ func TestSidecarPluginManifestsValidateCleanly(t *testing.T) {
 		}
 	})
 
-	// M1: Shared reims-vmm runtimeKind must register through real plugin.Registry and
+	// M1: Shared fyrun runtimeKind must register through real plugin.Registry and
 	// survive disposal of one provider while the other remains active.
 	t.Run("shared_runtime_kind_registry_ownership", func(t *testing.T) {
 		ctx := context.Background()
 		reg := plugin.NewRegistry(nil)
 		var loaded []plugin.Manifest
 		for _, rel := range []string{
-			filepath.Join("..", "cmd", "reims-driver-linux-vmm", "plugin.json"),
+			filepath.Join("..", "cmd", "reims-driver-linux-fyrun", "plugin.json"),
 			filepath.Join("..", "..", "android", "cmd", "reims-driver-android", "plugin.json"),
 		} {
 			raw, err := os.ReadFile(rel)
@@ -129,15 +130,15 @@ func TestSidecarPluginManifestsValidateCleanly(t *testing.T) {
 		}
 		reg.Reconcile(ctx)
 		rks := reg.RuntimeKinds()
-		if len(rks) != 1 || rks[0].Kind != "reims-vmm" || rks[0].ControlExecutable != "reims-vmm" {
-			t.Fatalf("RuntimeKinds = %+v, want single valid reims-vmm entry", rks)
+		if len(rks) != 1 || rks[0].Kind != "fyrun" || rks[0].ControlExecutable != "fyrun" {
+			t.Fatalf("RuntimeKinds = %+v, want single valid fyrun entry", rks)
 		}
-		// Disabling the first provider must keep reims-vmm registered for the second.
+		// Disabling the first provider must keep fyrun registered for the second.
 		if err := reg.SetDesired(ctx, loaded[0].ID, false); err != nil {
 			t.Fatalf("SetDesired(%s, false): %v", loaded[0].ID, err)
 		}
 		rks = reg.RuntimeKinds()
-		if len(rks) != 1 || rks[0].Kind != "reims-vmm" || rks[0].PluginID != loaded[1].ID {
+		if len(rks) != 1 || rks[0].Kind != "fyrun" || rks[0].PluginID != loaded[1].ID {
 			t.Fatalf("RuntimeKinds after disabling %s = %+v, want ownership handed to %s", loaded[0].ID, rks, loaded[1].ID)
 		}
 		if err := reg.SetDesired(ctx, loaded[1].ID, false); err != nil {
@@ -152,7 +153,7 @@ func TestSidecarPluginManifestsValidateCleanly(t *testing.T) {
 func TestResolveDataRootAndBoundedLogBuffer(t *testing.T) {
 	// H2: AppDataRoot takes precedence over plugin-private DataDir; legacy DataDir derives app root.
 	appRoot := filepath.Join(t.TempDir(), "reims-data")
-	pluginData := filepath.Join(appRoot, "plugins", "data", "reims.driver.linux-vmm")
+	pluginData := filepath.Join(appRoot, "plugins", "data", "reims.driver.linux-fyrun")
 	if got := ResolveDataRoot("", pluginsdk.InitInfo{AppDataRoot: appRoot, DataDir: pluginData}); got != appRoot {
 		t.Fatalf("ResolveDataRoot(AppDataRoot) = %q, want %q", got, appRoot)
 	}
@@ -342,4 +343,48 @@ func readTestFrame(r *bufio.Reader) ([]byte, error) {
 	buf := make([]byte, n)
 	_, err := io.ReadFull(r, buf)
 	return buf, err
+}
+
+type failingListDriver struct{ driver.Driver }
+
+func (*failingListDriver) ID() string                        { return "test.driver.fail" }
+func (*failingListDriver) DisplayName() plugin.LocalizedText { return plugin.LocalizedText{} }
+func (*failingListDriver) RuntimeKind() string               { return "" }
+func (*failingListDriver) RuntimeAPIRange() string           { return "" }
+func (*failingListDriver) Capabilities() []string            { return nil }
+func (*failingListDriver) List(context.Context) ([]driver.VMInfo, error) {
+	return nil, errors.New("backend unreachable")
+}
+
+func TestHasActiveSessionsPropagatesListError(t *testing.T) {
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	srv := pluginsdk.NewWithIO(c2sR, s2cW)
+	Register(srv, &failingListDriver{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+
+	req := `{"jsonrpc":"2.0","id":1,"method":"driver/hasActiveSessions"}`
+	_, _ = fmt.Fprintf(c2sW, "Content-Length: %d\r\n\r\n%s", len(req), req)
+	frame, err := readTestFrame(bufio.NewReader(s2cR))
+	if err != nil {
+		t.Fatalf("readTestFrame: %v", err)
+	}
+	var resp struct {
+		Error *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(frame, &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.Error == nil || !strings.Contains(resp.Error.Message, "backend unreachable") {
+		t.Fatalf("expected RPC error propagating List failure (never active:false), got: %s", string(frame))
+	}
+	_ = c2sW.Close()
+	<-done
 }

@@ -13,23 +13,20 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
-	rt "github.com/Nwflower/reims-go/internal/runtime"
 	imagesvc "github.com/Nwflower/reims-go/internal/service/image"
 )
 
 func (a *App) installerClient() (*installer.Client, error) {
 	cfg := a.runtimeConfig()
-	active, err := rt.ResolveActive(&cfg)
-	if err != nil {
-		return nil, err
+	if strings.TrimSpace(cfg.DataRoot) == "" {
+		return nil, errors.New("data root is not configured")
 	}
-	c := installer.NewClient(&cfg, *active)
+	c := installer.NewClient(&cfg)
 	c.Downloader = a.activeDownloader
 	return c, nil
 }
 
-// ListOfflineReleases lists the offline installers Apple offers, newest first.
-// It reads Apple's catalog (a few seconds, needs the network).
+// ListOfflineReleases reads Apple’s catalog, newest first.
 func (a *App) ListOfflineReleases() ([]installer.Release, error) {
 	if guest.UsesAppleVirtualization() {
 		release, err := a.latestRestoreRelease(a.baseCtx())
@@ -43,17 +40,10 @@ func (a *App) ListOfflineReleases() ([]installer.Release, error) {
 	if err != nil {
 		return nil, err
 	}
-	base := a.ctx
-	if base == nil {
-		base = context.Background()
-	}
-	return c.ListOffline(base, nil)
+	return c.ListOffline(a.baseCtx(), nil)
 }
 
-// DownloadInstaller starts downloading an offline installer in the background
-// and returns its task ID. A download already running for the same release
-// (whether standalone or driven by VM creation) is returned instead of starting
-// another; CancelTask pauses a standalone download.
+// DownloadInstaller starts or joins a transfer for the same release.
 func (a *App) DownloadInstaller(version string) (string, error) {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return "", err
@@ -166,10 +156,6 @@ func (a *App) ListInstallers() ([]installer.Cached, error) {
 	armHost := host.Platform().HostedIPSW && a.dataRootUsable()
 	c, err := a.installerClient()
 	if err != nil {
-		if armHost && errors.Is(err, rt.ErrNoActiveRuntime) {
-			cfg := a.runtimeConfig()
-			return appendARMImage(nil, cfg.ImagesDir()), nil
-		}
 		return nil, err
 	}
 	items, err := c.ListCached()
@@ -188,8 +174,7 @@ func appendARMImage(items []installer.Cached, dir string) []installer.Cached {
 	return append(items, installer.Cached{Name: imagesvc.ARMImageName, Path: path, Bytes: size, Kind: "ipsw", Version: "27.2.1", Build: imagesvc.ARMImageBuild})
 }
 
-// DeleteInstaller deletes a downloaded installer through reims-ctl, which
-// refuses one a VM boots from or one being downloaded.
+// DeleteInstaller refuses in-use or active downloads.
 func (a *App) DeleteInstaller(name string) error {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err

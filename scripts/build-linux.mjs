@@ -55,7 +55,7 @@ try {
   run('pnpm', ['--dir', 'frontend', '--store-dir', cachePath(root, 'pnpm-store'), 'install', '--frozen-lockfile'])
   run('pnpm', ['--dir', 'frontend', 'run', 'build'])
   const client = path.join(directory, 'reims-go')
-  run('go', ['build', '-trimpath', '-tags', 'desktop,production,webkit2_41', '-o', client, '.'])
+  run('go', ['build', '-trimpath', '-ldflags', '-s -w', '-tags', 'desktop,production,webkit2_41', '-o', client, '.'])
   const binary = path.join(output, 'reims-go')
   fs.renameSync(client, binary)
   verifyClient(binary)

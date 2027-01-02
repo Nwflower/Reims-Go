@@ -212,7 +212,7 @@ func TestFolderDAVHandlerVerifiesOpenedRootOnConstruction(t *testing.T) {
 			return nil
 		},
 	})
-	vm := srv.vms[vmRegistryKey("", name)]
+	vm := srv.vms[vmRegistryKey("", name)].vmSnapshot
 	folder := vm.resolvedFolders[id]
 	if _, err := srv.folderDAVHandler(vm, folder, prefix); !errors.Is(err, verifyErr) || calls != 1 {
 		t.Fatalf("construction verification calls=%d, error=%v", calls, err)

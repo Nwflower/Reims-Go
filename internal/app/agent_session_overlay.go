@@ -1,102 +1,87 @@
 package app
 
 import (
+	"cmp"
 	"context"
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host/sessionoverlay"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 const sessionDiscoverGraceWindow = 30 * time.Second
 
 func (a *App) hasUnboundAgentSession() bool {
-	type unboundRef struct {
-		vmKey        string
-		driverID     string
-		vmName       string
-		startedAt    time.Time
-		unboundSince time.Time
-	}
 	a.sessions.mu.Lock()
-	var unbound []unboundRef
+	unbound := make(map[string]time.Time)
 	for key, s := range a.sessions.active {
 		if s != nil && s.lastOverlayPID == 0 {
-			unbound = append(unbound, unboundRef{
-				vmKey:        key,
-				driverID:     s.driverID,
-				vmName:       s.vmName,
-				startedAt:    s.startedAt,
-				unboundSince: s.unboundSince,
-			})
+			unbound[key] = cmp.Or(s.unboundSince, s.startedAt)
 		}
 	}
 	a.sessions.mu.Unlock()
 	if len(unbound) == 0 {
 		return false
 	}
-
-	now := time.Now()
 	a.mu.Lock()
-	var activeTransitions map[string]string
-	if len(a.vm.transitions) > 0 {
-		activeTransitions = make(map[string]string, len(a.vm.transitions))
-		for k, v := range a.vm.transitions {
-			activeTransitions[k] = v
-		}
+	defer a.mu.Unlock()
+	live := a.vm.live
+	if live == nil {
+		live = vmsvc.Index(a.vm.lastVMs)
 	}
-	var cachedStates map[string]string
-	if len(a.vm.lastVMs) > 0 {
-		cachedStates = make(map[string]string, len(a.vm.lastVMs))
-		for _, vm := range a.vm.lastVMs {
-			cachedStates[vmKeyForDriver(vm.DriverID, vm.Name)] = vm.State
-		}
-	}
-	a.mu.Unlock()
-
-	for _, u := range unbound {
-		if tr := activeTransitions[u.vmKey]; tr == "starting" || tr == "resuming" {
-			return true
-		}
-		since := u.unboundSince
-		if since.IsZero() {
-			since = u.startedAt
-		}
-		state, known := cachedStates[u.vmKey]
-		if !known {
-			if now.Sub(since) < sessionDiscoverGraceWindow {
-				return true
-			}
-			continue
-		}
-		if state == "running" && now.Sub(since) < sessionDiscoverGraceWindow {
+	for key, since := range unbound {
+		tr := a.vm.transitions[key]
+		vm, known := live[key]
+		if tr == "starting" || tr == "resuming" || (!known || vm.State == "running") && time.Since(since) < sessionDiscoverGraceWindow {
 			return true
 		}
 	}
 	return false
 }
 
-// bindAgentSessionPID immediately attaches a freshly observed live VM PID to an
-// active Agent session so the overlay appears without waiting for the next poll.
-func (a *App) bindAgentSessionPID(vmKey string, pid uint32) {
-	if vmKey == "" || pid == 0 {
-		return
+// Called with sessions.mu held. A scan may have become obsolete while
+// rendering other windows or waiting for a protected-phase confirmation.
+func currentPIDSource(a *App, s *agentSession, source vmsvc.Observation) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return source.Key == inventoryKeyLocked(a) && source.Order >= max(s.lastPIDOrder, a.vm.observed.Order, a.vm.preview.Order)
+}
+
+func sessionRequest(request ...context.Context) context.Context {
+	if len(request) != 0 && request[0] != nil {
+		return request[0]
 	}
+	return context.Background()
+}
+
+// Record both positive bindings and removals under sessions.mu, even when
+// the takeover monitor publishes the observation before the overlay does.
+func recordSessionPID(s *agentSession, pid uint32, order uint64) {
+	if pid > 0 {
+		s.unboundSince = time.Time{}
+	} else if s.lastOverlayPID != 0 {
+		s.unboundSince = time.Now()
+	}
+	s.lastOverlayPID, s.lastPIDOrder = pid, order
+}
+
+func (a *App) bindAgentSessionPID(vmKey string, pid uint32, source vmsvc.Observation, request ...context.Context) {
 	a.sessions.mu.Lock()
-	sess := a.sessions.active[vmKey]
-	if sess == nil || sess.lastOverlayPID == pid {
+	s := a.sessions.active[vmKey]
+	if s == nil || pid == 0 || !currentPIDSource(a, s, source) {
 		a.sessions.mu.Unlock()
 		return
 	}
-	sess.lastOverlayPID = pid
-	sess.unboundSince = time.Time{}
+	changed := s.lastOverlayPID != pid
+	recordSessionPID(s, pid, source.Order)
 	a.sessions.mu.Unlock()
-	a.refreshAgentSessionVisualsWithPID(vmKey, pid)
-	a.syncTakeoverTargets()
+	if changed {
+		a.refreshAgentSessionVisualsWithPID(sessionRequest(request...), vmKey, pid, source)
+		a.syncTakeoverTargets(request...)
+	}
 }
 
 // refreshActiveAgentSessionAfterStart refreshes overlay PID binding and input
@@ -126,9 +111,9 @@ func (a *App) rebindAgentSessionAfterRestart(vmKey string) uint32 {
 	vmName := sess.vmName
 	a.sessions.mu.Unlock()
 
-	pid, _ := a.probeFreshVMPID(vmKey, driverID, vmName)
+	pid, _, source := a.sessionPID(vmKey, driverID, vmName)
 	if pid > 0 {
-		a.bindAgentSessionPID(vmKey, pid)
+		a.bindAgentSessionPID(vmKey, pid, source)
 		return pid
 	}
 	a.refreshActiveAgentSessionAfterStart(vmKey)
@@ -212,7 +197,8 @@ func (a *App) showCompletedSessionOverlay(sess *agentSession) {
 		return
 	}
 	pid := sess.lastOverlayPID
-	if polled, ok := a.polledVMForDriver(sess.driverID, sess.vmName); ok {
+	scan := readSnapshot(a, context.Background())
+	if polled, ok := scan.Lookup(sess.driverID, sess.vmName); ok && scan.Order >= sess.lastPIDOrder {
 		if polled.State == "running" && polled.PID != nil && *polled.PID > 0 {
 			pid = uint32(*polled.PID)
 		} else if polled.State == "stopped" || polled.State == "suspended" {
@@ -236,182 +222,9 @@ func (a *App) showCompletedSessionOverlay(sess *agentSession) {
 	}
 }
 
-func isMachineStageID(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r > 127 || unicode.IsSpace(r) {
-			return false
-		}
-	}
-	return strings.ContainsAny(s, "_-.") || strings.HasPrefix(strings.ToLower(s), "stage") || strings.HasPrefix(strings.ToLower(s), "step")
-}
+func stageKnownName(loc i18n.Locale, slug string) string { return vmsvc.StageKnownName(loc, slug) }
 
-func stageKnownName(loc i18n.Locale, slug string) string {
-	s := strings.ToLower(strings.Trim(slug, "_-. "))
-	switch {
-	case s == "":
-		return ""
-	case strings.Contains(s, "preflight") || strings.Contains(s, "prepare") || strings.Contains(s, "init"):
-		return i18n.T(loc, "agent.session.stage.preflight")
-	case strings.Contains(s, "reboot") || strings.Contains(s, "restart"):
-		return i18n.T(loc, "agent.session.stage.reboot")
-	case strings.Contains(s, "recovery") || strings.Contains(s, "boot"):
-		return i18n.T(loc, "agent.session.stage.boot_recovery")
-	case strings.Contains(s, "offline_terminal") || strings.Contains(s, "terminal"):
-		return i18n.T(loc, "agent.session.stage.offline_terminal")
-	case strings.Contains(s, "disk") || strings.Contains(s, "erase") || strings.Contains(s, "format") || strings.Contains(s, "apfs"):
-		return i18n.T(loc, "agent.session.stage.disk_utility")
-	case strings.Contains(s, "install_wait"):
-		return i18n.T(loc, "agent.session.stage.install_wait")
-	case strings.Contains(s, "finish_install"):
-		return i18n.T(loc, "agent.session.stage.finish_install")
-	case strings.Contains(s, "tools") || strings.Contains(s, "post_install") || strings.Contains(s, "guest"):
-		return i18n.T(loc, "agent.session.stage.guest_tools")
-	case strings.Contains(s, "reinstall") || strings.Contains(s, "install_macos") || strings.Contains(s, "macos_install") || s == "install":
-		return i18n.T(loc, "agent.session.stage.install_macos")
-	case strings.Contains(s, "setup") || strings.Contains(s, "assistant") || strings.Contains(s, "oobe"):
-		return i18n.T(loc, "agent.session.stage.setup_assistant")
-	case strings.Contains(s, "account") || strings.Contains(s, "user") || strings.Contains(s, "provision"):
-		return i18n.T(loc, "agent.session.stage.account")
-	case strings.Contains(s, "desktop") || strings.Contains(s, "verify"):
-		return i18n.T(loc, "agent.session.stage.desktop")
-	case strings.Contains(s, "complete") || strings.Contains(s, "done") || strings.Contains(s, "finish"):
-		return i18n.T(loc, "agent.session.stage.completed")
-	default:
-		return ""
-	}
-}
-
-func humanizeStageSlug(slug string) string {
-	parts := strings.FieldsFunc(slug, func(r rune) bool {
-		return r == '_' || r == '-' || r == '.'
-	})
-	for i, p := range parts {
-		if len(p) == 0 {
-			continue
-		}
-		lower := strings.ToLower(p)
-		switch lower {
-		case "macos":
-			parts[i] = "macOS"
-		case "ocr", "apfs", "vm", "ui", "ssh":
-			parts[i] = strings.ToUpper(lower)
-		default:
-			parts[i] = strings.ToUpper(lower[:1]) + lower[1:]
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
-func formatSessionStage(loc i18n.Locale, rawStage string) string {
-	raw := strings.TrimSpace(rawStage)
-	if raw == "" {
-		return ""
-	}
-	if !isMachineStageID(raw) {
-		return raw
-	}
-	lower := strings.ToLower(raw)
-	stepNum := ""
-	rest := raw
-	for _, prefix := range []string{"stage", "step"} {
-		if strings.HasPrefix(lower, prefix) {
-			tail := raw[len(prefix):]
-			tail = strings.TrimLeft(tail, "_-.")
-			digits := 0
-			for digits < len(tail) && tail[digits] >= '0' && tail[digits] <= '9' {
-				digits++
-			}
-			if digits > 0 {
-				if n, err := strconv.Atoi(tail[:digits]); err == nil {
-					if n > 0 {
-						stepNum = strconv.Itoa(n)
-					}
-					rest = tail[digits:]
-					if len(rest) >= 2 && ((rest[0] >= 'a' && rest[0] <= 'z') || (rest[0] >= 'A' && rest[0] <= 'Z')) &&
-						(rest[1] == '_' || rest[1] == '-' || rest[1] == '.') {
-						rest = rest[1:]
-					}
-					rest = strings.TrimLeft(rest, "_-.")
-				}
-			}
-			break
-		}
-	}
-	name := stageKnownName(loc, rest)
-	if name == "" {
-		name = humanizeStageSlug(rest)
-	}
-	if stepNum != "" && name != "" {
-		return i18n.M(loc, "agent.session.step_numbered", i18n.Vars{"num": stepNum, "name": name})
-	}
-	if name != "" {
-		return name
-	}
-	return raw
-}
-
-func (a *App) sessionOverlayStep(loc i18n.Locale, view AgentSessionView) string {
-	if strings.EqualFold(strings.TrimSpace(view.Status), "completed") {
-		return i18n.T(loc, "agent.session.stage.completed")
-	}
-	if step := formatSessionStage(loc, view.Stage); step != "" {
-		return step
-	}
-	if view.Phase == driver.PhaseInstaller || view.Phase == driver.PhaseRecovery {
-		return i18n.M(loc, "err.computer_use.phase."+view.Phase, nil)
-	}
-	if view.PausedForUser || view.TakeoverPaused {
-		return i18n.T(loc, "agent.session.step_paused")
-	}
-	return i18n.T(loc, "agent.session.step_running")
-}
-
-func (a *App) sessionOverlayStatusLine(loc i18n.Locale, view AgentSessionView, stepText string) string {
-	switch {
-	case view.TakeoverManualWait:
-		return i18n.T(loc, "agent.session.takeover_manual")
-	case view.TakeoverPaused && view.TakeoverRemainSec > 0:
-		return i18n.M(loc, "agent.session.takeover_countdown", i18n.Vars{"seconds": view.TakeoverRemainSec})
-	case view.PausedForUser && view.Message != "":
-		return view.Message
-	case view.PausedForUser:
-		return i18n.T(loc, "agent.session.paused_manual")
-	case view.InputLocked && view.Message != "":
-		return i18n.T(loc, "agent.session.locked_prefix") + view.Message
-	case view.InputLocked:
-		return i18n.T(loc, "agent.session.locked_status")
-	case view.Message != "":
-		return view.Message
-	case view.PluginName != "" && view.PluginName != stepText:
-		return view.PluginName
-	default:
-		return ""
-	}
-}
-
-func (a *App) sessionBannerText(loc i18n.Locale, view AgentSessionView) string {
-	var title string
-	if view.Label != "" {
-		title = view.Label
-	} else {
-		title = i18n.M(loc, "agent.session.banner", i18n.Vars{"plugin": view.PluginName})
-	}
-	if view.Phase == driver.PhaseInstaller || view.Phase == driver.PhaseRecovery {
-		phaseLabel := i18n.M(loc, "err.computer_use.phase."+view.Phase, nil)
-		if view.AuthUntilPhaseExit {
-			title = i18n.M(loc, "agent.session.phase_banner", i18n.Vars{"phase": phaseLabel})
-		} else if view.AuthRemainingSec > 0 {
-			mins := (view.AuthRemainingSec + 59) / 60
-			title = i18n.M(loc, "agent.session.phase_banner_timer", i18n.Vars{"phase": phaseLabel, "minutes": mins})
-		}
-	}
-	return title
-}
-
-func (a *App) ensureSessionOverlay() *sessionoverlay.Manager {
+func (a *App) ensureSessionOverlay() sessionOverlay {
 	a.sessions.mu.Lock()
 	defer a.sessions.mu.Unlock()
 	if a.sessions.overlay == nil && !a.sessions.shuttingDown {
@@ -445,44 +258,46 @@ func (a *App) ensureSessionOverlay() *sessionoverlay.Manager {
 	return a.sessions.overlay
 }
 
-func (a *App) refreshAgentSessionVisuals(vmKey string) {
-	a.refreshAgentSessionVisualsWithPID(vmKey, 0)
+func (a *App) refreshAgentSessionVisuals(vmKey string, request ...context.Context) {
+	a.refreshAgentSessionVisualsWithPID(sessionRequest(request...), vmKey, 0, vmsvc.Observation{})
 }
 
-func (a *App) probeFreshVMPID(vmKey, driverID, vmName string) (uint32, bool) {
-	now := time.Now()
-	a.sessions.mu.Lock()
-	sess := a.sessions.active[vmKey]
-	if sess == nil || (!sess.lastPIDProbeAt.IsZero() && now.Sub(sess.lastPIDProbeAt) < 300*time.Millisecond) {
-		a.sessions.mu.Unlock()
-		return 0, false
-	}
-	sess.lastPIDProbeAt = now
-	a.sessions.mu.Unlock()
-
-	pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	vms, err := a.listVMsInternal(pctx)
-	cancel()
-	if err != nil {
-		return 0, false
-	}
-	wantDriver := driver.CanonicalDriverID(driverID)
-	if wantDriver == "" {
-		wantDriver = driver.BuiltinReimsMacOSDriverID
-	}
-	for _, vm := range vms {
-		if vm.Name == vmName && driver.CanonicalDriverID(vm.DriverID) == wantDriver && vm.State == "running" && vm.PID != nil && *vm.PID > 0 {
-			a.mu.Lock()
-			a.vm.lastVMs = append([]driver.VMListItem(nil), vms...)
-			a.vm.lastVMsAt = time.Now()
-			a.mu.Unlock()
-			return uint32(*vm.PID), true
+func (a *App) sessionPID(vmKey, driverID, vmName string, request ...context.Context) (uint32, bool, vmsvc.Observation) {
+	a.mu.Lock()
+	fresh := a.vm.pollFresh()
+	if fresh && a.vm.live != nil {
+		vm, source, err := a.vm.live[vmKey], a.vm.observed, a.vm.lastVMListErr
+		a.mu.Unlock()
+		if err != nil {
+			return 0, false, vmsvc.Observation{}
 		}
+		return uint32(vm.RunningPID()), vm.State == "stopped" || vm.State == "suspended", source
 	}
-	return 0, true
+	a.mu.Unlock()
+	if !fresh {
+		a.sessions.mu.Lock()
+		sess := a.sessions.active[vmKey]
+		if sess == nil || time.Since(sess.lastPIDProbeAt) < 300*time.Millisecond {
+			a.sessions.mu.Unlock()
+			return 0, false, vmsvc.Observation{}
+		}
+		sess.lastPIDProbeAt = time.Now()
+		a.sessions.mu.Unlock()
+	}
+	ctx, cancel := context.WithTimeout(sessionRequest(request...), 2*time.Second)
+	defer cancel()
+	scan := readSnapshot(a, ctx)
+	if scan.Err != nil {
+		return 0, false, vmsvc.Observation{}
+	}
+	vm, _ := scan.Lookup(driverID, vmName)
+	return uint32(vm.RunningPID()), vm.State == "stopped" || vm.State == "suspended", scan.Observation
 }
 
-func (a *App) refreshAgentSessionVisualsWithPID(vmKey string, pidHint uint32) {
+func (a *App) refreshAgentSessionVisualsWithPID(ctx context.Context, vmKey string, pidHint uint32, source vmsvc.Observation) {
+	if ctx.Err() != nil {
+		return
+	}
 	a.mu.Lock()
 	hasWindow := a.ctx != nil
 	dark := a.shell.themeMode != "light"
@@ -507,106 +322,71 @@ func (a *App) refreshAgentSessionVisualsWithPID(vmKey string, pidHint uint32) {
 		}
 		return
 	}
-	pid := pidHint
-	vmStopped := false
+	pid, stopped := pidHint, false
 	if pid == 0 {
-		if polled, ok := a.polledVMForDriver(target.DriverID, target.VMName); ok {
-			if polled.State == "running" && polled.PID != nil && *polled.PID > 0 {
-				pid = uint32(*polled.PID)
-			} else if polled.State == "stopped" || polled.State == "suspended" {
-				vmStopped = true
-			}
-		}
+		pid, stopped, source = a.sessionPID(vmKey, target.DriverID, target.VMName, ctx)
 	}
-	probed := false
-	if pid == 0 {
-		// Bypass the stale 13s polled cache right after VM start/restart so the
-		// floating island attaches to the QEMU window immediately.
-		pid, probed = a.probeFreshVMPID(vmKey, target.DriverID, target.VMName)
-	}
-	a.sessions.mu.Lock()
-	if sess := a.sessions.active[vmKey]; sess != nil {
-		if pid > 0 {
-			sess.lastOverlayPID = pid
-			sess.unboundSince = time.Time{}
-		} else if probed || vmStopped {
-			if sess.lastOverlayPID != 0 {
-				sess.unboundSince = time.Now()
-			}
-			sess.lastOverlayPID = 0
-		} else {
-			// Probe was rate-limited or transiently failed; preserve any already-bound PID
-			// so concurrent refreshes cannot clobber a freshly bound live PID back to 0.
-			pid = sess.lastOverlayPID
-		}
-	}
-	a.sessions.mu.Unlock()
-
-	loc := a.computerUseLocale()
-	completed := strings.EqualFold(strings.TrimSpace(target.Status), "completed")
-	title := a.sessionBannerText(loc, *target)
-	if completed {
-		if strings.TrimSpace(target.PluginName) != "" {
-			title = strings.TrimSpace(target.PluginName)
-		} else {
-			title = i18n.T(loc, "agent.session.completed_title")
-		}
-	}
-	stepText := a.sessionOverlayStep(loc, *target)
-	status := a.sessionOverlayStatusLine(loc, *target, stepText)
-	paused := target.PausedForUser || target.TakeoverPaused
-	if ov := a.ensureSessionOverlay(); ov != nil {
-		ov.Upsert(sessionoverlay.State{
-			VMKey:         vmKey,
-			PID:           pid,
-			Locale:        string(loc),
-			Title:         title,
-			StepBadge:     i18n.T(loc, "agent.session.step_badge"),
-			StepText:      stepText,
-			StatusLine:    status,
-			Completed:     completed,
-			CanPause:      !paused && !completed,
-			PauseLabel:    i18n.T(loc, "agent.session.pause"),
-			CanResume:     paused && !completed,
-			ResumeLabel:   i18n.T(loc, "agent.session.resume"),
-			StopLabel:     i18n.T(loc, "agent.session.stop"),
-			CloseLabel:    i18n.T(loc, "agent.session.close"),
-			CollapseLabel: i18n.T(loc, "agent.session.collapse"),
-			InputLocked:   target.InputLocked && !completed,
-			Dark:          dark,
-		})
+	if ctx.Err() == nil {
+		renderSession(a, *target, pid, stopped, dark, source)
 	}
 }
 
-func (a *App) syncAgentSessionsOnPoll() {
-	a.cleanupStaleCompletedOverlays()
+func renderSession(a *App, target AgentSessionView, pid uint32, stopped, dark bool, source vmsvc.Observation) {
+	a.sessions.publishMu.Lock()
+	defer a.sessions.publishMu.Unlock()
+	a.sessions.mu.Lock()
+	s := a.sessions.active[target.VMKey]
+	if s == nil || s.pluginID != target.PluginID || s.pausedForUser != target.PausedForUser || s.takeoverPaused != target.TakeoverPaused {
+		a.sessions.mu.Unlock()
+		return
+	}
+	if (pid > 0 || stopped) && currentPIDSource(a, s, source) {
+		recordSessionPID(s, pid, source.Order)
+	} else {
+		pid = s.lastOverlayPID
+	}
+	a.sessions.mu.Unlock()
+	if ov := a.ensureSessionOverlay(); ov != nil {
+		ov.Upsert(vmsvc.SessionView(target).Overlay(a.computerUseLocale(), pid, dark))
+	}
+}
+
+func (a *App) syncAgentSessionsOnPoll(live map[string]driver.VMListItem, sampledAt time.Time, source vmsvc.Observation) {
+	a.cleanupStaleCompletedOverlays(live, sampledAt)
 	sessions := a.activeAgentSessions()
 	if len(sessions) == 0 {
 		return
 	}
-	a.syncTakeoverTargets()
-	for _, s := range sessions {
-		a.refreshAgentSessionVisuals(s.VMKey)
-	}
-}
-
-func (a *App) cleanupStaleCompletedOverlays() {
-	a.sessions.mu.Lock()
-	if len(a.sessions.completedOverlays) == 0 {
-		a.sessions.mu.Unlock()
+	a.mu.Lock()
+	hasWindow, dark := a.ctx != nil, a.shell.themeMode != "light"
+	a.mu.Unlock()
+	if !hasWindow {
 		return
 	}
-	snapshot := make(map[string]completedOverlayEntry, len(a.sessions.completedOverlays))
-	for k, v := range a.sessions.completedOverlays {
-		snapshot[k] = v
+	for _, s := range sessions {
+		vm, known := live[s.VMKey]
+		renderSession(a, s, uint32(vm.RunningPID()), !known || vm.State == "stopped" || vm.State == "suspended", dark, source)
 	}
-	a.sessions.mu.Unlock()
+	applyTakeoverTargets(a, sessions, live, source, source.Order)
+}
 
-	for key, ent := range snapshot {
-		polled, ok := a.polledVMForDriver(ent.driverID, ent.vmName)
-		alive := ok && polled.State == "running" && polled.PID != nil && *polled.PID > 0
-		if !alive || (ent.pid > 0 && uint32(*polled.PID) != ent.pid) {
-			a.dismissCompletedOverlay(key)
+func (a *App) cleanupStaleCompletedOverlays(live map[string]driver.VMListItem, sampledAt time.Time) {
+	a.sessions.mu.Lock()
+	var remove []string
+	for key, ent := range a.sessions.completedOverlays {
+		if !sampledAt.IsZero() && ent.completedAt.After(sampledAt) {
+			continue
+		}
+		if pid := live[key].RunningPID(); pid == 0 || (ent.pid > 0 && uint32(pid) != ent.pid) {
+			delete(a.sessions.completedOverlays, key)
+			remove = append(remove, key)
+		}
+	}
+	ov := a.sessions.overlay
+	a.sessions.mu.Unlock()
+	if ov != nil {
+		for _, key := range remove {
+			ov.Remove(key)
 		}
 	}
 }

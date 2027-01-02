@@ -16,6 +16,21 @@ import (
 // CheckLaunch verifies the selected compatibility payload before cold boot and
 // repairs the Windows ASLR rule if the runtime's data directory has moved.
 func CheckLaunch(ctx context.Context, cfg config.Config, installed Installed, warnings io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if installed.runtimeSpec().Kind == FyRunKind {
+		// The user's QEMU IFEO preference only owns qemu-system-x86_64.exe.
+		// FyRun has an independent selection and uses the OS image policy.
+		active, err := ResolveForKind(&cfg, FyRunKind)
+		if err != nil {
+			return err
+		}
+		if active.Commit != installed.Commit || !samePath(active.ControlPath(), installed.ControlPath()) {
+			return i18n.NewCodedError(i18n.EffectiveLocale(cfg.Locale), "E_RUNTIME_CHANGED", "err.runtime_changed", nil, nil)
+		}
+		return active.CheckFyRun()
+	}
 	if installed.BundledWith != "" || isWire2Provider(installed.Manifest) || stockWire2(installed) {
 		if err := RefreshSelection(&cfg); err != nil {
 			return err

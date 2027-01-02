@@ -7,12 +7,16 @@ import (
 	"unicode/utf16"
 )
 
-// IMETarget identifies a running QEMU VM window that should receive remote IME
-// / VK_PACKET Unicode text events when focused.
+// IMETarget identifies a running VM display window for remote IME input and
+// fullscreen exit hotkey binding. Optional DriverID/SessionGen/CreateTime
+// anchor hosted native-display targets against PID reuse.
 type IMETarget struct {
-	VMName string
-	VMDir  string
-	PID    uint32
+	VMName     string
+	VMDir      string
+	PID        uint32
+	DriverID   string
+	SessionGen uint64
+	CreateTime int64
 }
 
 type imeCharEvent struct {

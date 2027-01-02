@@ -54,6 +54,7 @@ func TestVMCloseConfirmation(t *testing.T) {
 		{"suspend", true, vcIDRight, VMCloseSuspend},
 		{"escape", true, vcIDCancel, VMCloseCancel},
 		{"unsupported", false, vcIDCancel, VMCloseCancel},
+		{"force", false, vcIDForce, VMCloseForce},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		result := make(chan error, 1)
@@ -61,7 +62,7 @@ func TestVMCloseConfirmation(t *testing.T) {
 		go func() {
 			result <- exerciseVMCloseDialog(ctx, owner, name, tc.button, tc.canSuspend)
 		}()
-		choice, err := ConfirmVMClose(ctx, owner, name, i18n.ZhCN, "dark", tc.canSuspend)
+		choice, err := ConfirmVMClose(ctx, owner, name, i18n.ZhCN, "dark", tc.canSuspend, !tc.canSuspend)
 		deadline := ctx.Err()
 		cancel()
 		if probeErr := <-result; probeErr != nil || err != nil || choice != tc.want || deadline != nil {
@@ -113,7 +114,7 @@ func exerciseVMCloseDialog(ctx context.Context, owner uintptr, name string, butt
 				return fmt.Errorf("dialog %+v is not centered over %+v", dialog, guest)
 			}
 			suspend, _, _ := vcGetDlgItem.Call(hwnd, vcIDRight)
-			if enabled, _, _ := vcIsWindowEnabled.Call(suspend); suspend == 0 || (enabled != 0) != canSuspend {
+			if enabled, _, _ := vcIsWindowEnabled.Call(suspend); (suspend != 0) != canSuspend || (enabled != 0) != canSuspend {
 				return fmt.Errorf("suspend button availability differs from %t", canSuspend)
 			}
 			control, _, _ := vcGetDlgItem.Call(hwnd, button)

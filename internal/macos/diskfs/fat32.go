@@ -375,3 +375,88 @@ func (f *FAT32) FindInDir(dirCluster uint32, want string) (*DirEntry, error) {
 	}
 	return nil, nil
 }
+
+// FindPath resolves a slash-separated path (case-insensitively) starting from
+// the root directory, returning nil without error if any component is missing.
+func (f *FAT32) FindPath(relPath string) (*DirEntry, error) {
+	trimmed := strings.Trim(strings.ReplaceAll(relPath, "\\", "/"), "/")
+	if trimmed == "" {
+		return nil, nil
+	}
+	parts := strings.Split(trimmed, "/")
+	cur := f.RootCluster
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		ent, err := f.FindInDir(cur, part)
+		if err != nil {
+			return nil, err
+		}
+		if ent == nil {
+			return nil, nil
+		}
+		if i == len(parts)-1 {
+			return ent, nil
+		}
+		if ent.Attr&0x10 == 0 {
+			return nil, nil
+		}
+		cur = ent.FirstCluster
+	}
+	return nil, nil
+}
+
+// ReadFile reads the complete byte contents of the file at relPath.
+func (f *FAT32) ReadFile(relPath string) ([]byte, error) {
+	ent, err := f.FindPath(relPath)
+	if err != nil {
+		return nil, err
+	}
+	if ent == nil {
+		return nil, fmt.Errorf("%s: file not found", relPath)
+	}
+	if ent.Attr&0x10 != 0 {
+		return nil, fmt.Errorf("%s: is a directory", relPath)
+	}
+	if ent.Size == 0 {
+		return []byte{}, nil
+	}
+	return f.ReadChain(ent.FirstCluster, int64(ent.Size))
+}
+
+// Walk traverses every file and directory under the root directory, invoking fn
+// with slash-separated paths (skipping "." and "..").
+func (f *FAT32) Walk(fn func(path string, entry DirEntry) error) error {
+	visited := map[uint32]bool{f.RootCluster: true}
+	return f.walkDir("", f.RootCluster, visited, fn)
+}
+
+func (f *FAT32) walkDir(prefix string, cluster uint32, visited map[uint32]bool, fn func(path string, entry DirEntry) error) error {
+	entries, err := f.ReadDir(cluster)
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		if ent.Name == "." || ent.Name == ".." {
+			continue
+		}
+		full := ent.Name
+		if prefix != "" {
+			full = prefix + "/" + ent.Name
+		}
+		if err := fn(full, ent); err != nil {
+			return err
+		}
+		if ent.Attr&0x10 != 0 && ent.FirstCluster >= 2 {
+			if visited[ent.FirstCluster] {
+				continue
+			}
+			visited[ent.FirstCluster] = true
+			if err := f.walkDir(full, ent.FirstCluster, visited, fn); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

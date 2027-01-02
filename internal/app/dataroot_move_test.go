@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -70,8 +71,27 @@ func TestMigrateDataRoot(t *testing.T) {
 			a := newDisplayTestApp(t, &appSecondDriver{id: "test-driver"})
 			a.cfg = cfg
 			a.openDataRoot()
+			if err := os.MkdirAll(filepath.Join(cfg.XDGDataDir(), "stambha", "vms"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			a.pollWake = make(chan struct{}, 1)
+			a.vm.dirs.Wake = a.wakePoll
+			t.Cleanup(a.vm.dirs.Close)
+			a.wakePoll()
+			consumePollWake(t, a)
+			if runtime.GOOS == "windows" && !a.vm.dirs.Active() {
+				t.Fatal("source VM directory not watched")
+			}
 			policyDenied := errors.New("policy update failed")
 			syncPolicy := func(context.Context, string, string) error {
+				if a.vm.dirs.Active() {
+					t.Fatal("source directory still watched during relocation")
+				}
+				a.wakePoll()
+				consumePollWake(t, a)
+				if a.vm.dirs.Active() {
+					t.Fatal("poll reopened a directory during migration")
+				}
 				for _, boot := range []func(string, string) error{a.StartVM, a.ResumeVM} {
 					var busy *i18n.CodedError
 					if err := boot("", "test"); !errors.As(err, &busy) || busy.Code != "E_DATAROOT_MIGRATING" {
@@ -98,10 +118,18 @@ func TestMigrateDataRoot(t *testing.T) {
 					t.Fatalf("source not restored: pointer %q, app %q", root, a.currentDataRoot())
 				}
 				assertMoveFile(t, source, image)
+				consumePollWake(t, a)
+				if runtime.GOOS == "windows" && !a.vm.dirs.Active() {
+					t.Fatal("watch did not resume after rollback")
+				}
 				fail = false
 			}
 			if err := a.migrateDataRoot(target, syncPolicy); err != nil {
 				t.Fatal(err)
+			}
+			consumePollWake(t, a)
+			if runtime.GOOS == "windows" && !a.vm.dirs.Active() {
+				t.Fatal("watch did not resume on the migrated root")
 			}
 			resolved, setup, err := config.Resolve()
 			if err != nil || setup || resolved.DataRoot != target || resolved.FullscreenHotkey != "F9" || a.currentDataRoot() != target || a.shell.migratingData {

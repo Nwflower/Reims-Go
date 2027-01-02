@@ -21,8 +21,8 @@ func ImagesDefinition(ver string, desired bool) plugin.PluginDef {
 				ZhCN: "提供 Apple 官方 macOS 镜像目录浏览、下载与本地管理",
 				EnUS: "Browse, download, and manage official macOS images from Apple",
 			},
-			Publisher:      "Reims-Go",
-			License:        "Apache-2.0",
+			Publisher: "Reims-Go",
+			License:   "Apache-2.0",
 			Icon: &plugin.PluginIcon{
 				Tone: "teal",
 				SVG:  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M6.5 8.5a6.5 6.5 0 0 1 5.5-3"/></svg>`,

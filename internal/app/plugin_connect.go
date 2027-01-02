@@ -35,7 +35,20 @@ func (a *App) startPluginControlServer() {
 
 	server, err := control.ListenWithOptions(control.PipeName(), a.handleControlRequest, control.Options{
 		InitialGeneration: initialGen,
-		OnSessionEnd:      a.handleControlSessionEnd,
+		CheckRoot: func(root string, gen uint64) error {
+			a.mu.Lock()
+			if a.cfg == nil || a.shell.shuttingDown || a.shell.reloadDone != nil || gen != a.controlGen {
+				a.mu.Unlock()
+				return control.ErrHostNotReady
+			}
+			current := a.cfg.DataRoot
+			a.mu.Unlock()
+			if !dataroot.SamePath(root, current) {
+				return control.ErrDataRootMismatch
+			}
+			return nil
+		},
+		OnSessionEnd: a.handleControlSessionEnd,
 	})
 	if err != nil {
 		a.emitLog("plugin", "Could not open local plugin control channel: "+err.Error())

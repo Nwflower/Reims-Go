@@ -79,7 +79,7 @@ func pollGuestInput[T any](s *Server, w http.ResponseWriter, r *http.Request,
 		if valid() {
 			q.lastPoll = time.Now()
 			if r.Context().Err() == nil {
-				vm.lastSeen = q.lastPoll
+				vm.lastSeenUnixNano.Store(q.lastPoll.UnixNano())
 			}
 		}
 		s.mu.Unlock()

@@ -30,7 +30,7 @@ func TestMacOSLaunchUsesLatestRuntimeSelection(t *testing.T) {
 		}
 	}
 	a := &App{cfg: &cfg}
-	d := macosdriver.NewReimsMacOSDriver(a.runtimeConfig, macosdriver.Options{OwnerID: "test.macos"})
+	d := macosdriver.NewReimsMacOSDriver(a.runtimeConfig, macosdriver.Options{OwnerID: "test.macos", LegacyRuntime: true})
 	ref := driver.NewVMRef(d.ID(), "test")
 	for _, version := range []string{"current", "backup", "current"} {
 		saved := cfg

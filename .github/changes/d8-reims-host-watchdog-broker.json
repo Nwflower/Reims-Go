@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 36,
+  "authors": ["Nwflower"],
+  "zh": "推出统一无头宿主监督程序 reims-host（保留原 reims-native-agent 兼容入口），补齐原生模式独立常驻看门狗、独立 Restart Manager 代理与受信任桌面自动重拉链，并完成桌面应用层与 Wails 运行时的接口解耦。",
+  "en": "Introduce the unified headless host supervisor reims-host (keeping reims-native-agent as a compatibility shim), add an independent persistent watchdog daemon, an independent Restart Manager broker, and verified desktop auto-relaunch handoff, and decouple the desktop application layer from direct Wails runtime dependencies."
+}

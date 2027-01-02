@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -15,18 +17,47 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
+	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
+	"github.com/Nwflower/reims-go/internal/macos/registry"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 func defaultMacOSGuestLang(loc i18n.Locale) string { return opencore.DefaultGuestLang(loc) }
+
+func probeMacOSFyRun(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []string) error {
+	var p fyrun.Probe
+	fs := flag.NewFlagSet("vm fyrun-probe", flag.ContinueOnError)
+	fs.StringVar(&p.Executable, "fyrun-exe", "", "trusted FyRun executable (default: installed fyrun)")
+	fs.StringVar(&p.Graphics, "gpu-dll", "", "trusted reims_vgpu_c.dll")
+	fs.StringVar(&p.ROM, "gpu-rom", "", "ReimsGraphics PCI option ROM")
+	fs.StringVar(&p.Output, "out", "", "new directory for logs and final frame")
+	fs.IntVar(&p.Seconds, "seconds", 60, "guest observation time in seconds (1–1800)")
+	fs.IntVar(&p.CPUs, "cpus", 0, "override guest CPU count for this probe only (1–64, default: VM setting)")
+	fs.BoolVar(&p.Stdio, "control-stdio", false, "connect trusted local controller to FyRun JSON lines v1")
+	fs.BoolVar(&p.Verbose, "verbose-boot", false, "enable XNU diagnostics on a disposable OpenCore copy")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 || p.Output == "" || p.Graphics == "" || p.ROM == "" {
+		return errors.New("usage: reims-go vm fyrun-probe --gpu-dll <dll> --gpu-rom <rom> --out <new-dir> [--fyrun-exe <exe>] [--seconds 60] [--cpus <count>] [--control-stdio] [--verbose-boot] <name>")
+	}
+	if err := requireCLIMacOSEnabled(cfg, loc); err != nil {
+		return err
+	}
+	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt)
+	defer cancel()
+	return p.Run(ctx, cfg, fs.Arg(0))
+}
 
 func defaultCreateDriver() string {
 	if guest.UsesAppleVirtualization() {
@@ -278,6 +309,9 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 	if mode := strings.ToLower(strings.TrimSpace(in.Defaults)); mode != "" && mode != "recommended" {
 		return fmt.Errorf("invalid --defaults value %q (supported: recommended)", in.Defaults)
 	}
+	if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" {
+		return createMacOSVMFyRun(ctx, cfg, loc, in, startAfterCreate, waitAfterStart, headlessStart, viaWindow)
+	}
 	prep, err := startprep.New(*cfg, func(line string) { fmt.Fprintln(os.Stderr, line) })
 	if err != nil {
 		return err
@@ -356,15 +390,47 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 	return nil
 }
 
+func newMacOSConsoleManager(resolve func(context.Context, string) string) *console.Manager {
+	return console.NewManagerWithResolver(resolve).WithFyRun(func(endpoint string) console.FyRunClient {
+		return fyrun.ConsoleClient{Endpoint: endpoint}
+	})
+}
+
+func resolveMacOSConsoleEndpoint(vmDir, fallbackQMP string) string {
+	if st, ok := (fyrun.Manager{}).InspectRunning(vmDir); ok {
+		ep := strings.TrimSpace(st.Endpoint)
+		if ep == "" {
+			ep = fyrun.ControlEndpoint(vmDir)
+		}
+		return "fyrun://" + ep
+	}
+	return fallbackQMP
+}
+
+func resolveRegisteredMacOSVMDir(dataRoot, name string) (string, error) {
+	entries, err := (registry.Store{Dir: registry.Dir(dataRoot)}).ListRegistered()
+	if err != nil {
+		return "", err
+	}
+	name = strings.TrimSpace(name)
+	for _, entry := range entries {
+		if entry.Name == name {
+			return entry.Dir, nil
+		}
+	}
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Name, name) {
+			return entry.Dir, nil
+		}
+	}
+	return "", fmt.Errorf("macOS VM %q not found in registry", name)
+}
+
 func typeMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []string) error {
 	if len(args) < 2 {
 		return fmt.Errorf("usage: reims-go vm type <name> [text]  (no text: read stdin)")
 	}
 	if err := requireCLIMacOSEnabled(cfg, loc); err != nil {
-		return err
-	}
-	prep, err := startprep.New(*cfg, func(line string) { fmt.Fprintln(os.Stderr, line) })
-	if err != nil {
 		return err
 	}
 	text := strings.Join(args[2:], " ")
@@ -375,18 +441,141 @@ func typeMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, args 
 		}
 		text = strings.TrimRight(string(raw), "\r\n")
 	}
-	detail, err := prep.Client.Show(ctx, args[1])
-	if err != nil {
-		return err
+	vmDir := ""
+	fallbackQMP := ""
+	if regDir, err := resolveRegisteredMacOSVMDir(cfg.DataRoot, args[1]); err == nil && (fyrun.Manager{}).IsRunning(regDir) {
+		vmDir = regDir
+	} else {
+		prep, err := startprep.New(*cfg, func(line string) { fmt.Fprintln(os.Stderr, line) })
+		if err != nil {
+			return err
+		}
+		detail, err := prep.Client.Show(ctx, args[1])
+		if err != nil {
+			return err
+		}
+		vmDir = detail.Directory
+		fallbackQMP = detail.ControlSocket(cfg.TempDir()).Resolve()
 	}
-	mgr := console.NewManagerWithResolver(func(context.Context, string) string { return detail.ControlSocket(cfg.TempDir()).Resolve() })
+	mgr := newMacOSConsoleManager(func(context.Context, string) string {
+		return resolveMacOSConsoleEndpoint(vmDir, fallbackQMP)
+	})
 	defer mgr.Close()
-	n, err := mgr.TypeText(ctx, detail.Directory, text, nil)
+	n, err := mgr.TypeText(ctx, vmDir, text, nil)
 	if err != nil {
 		return err
 	}
 	fmt.Println(i18n.T(loc, "vm.typed", n))
 	return nil
+}
+
+const openCorePreFyRunBackupName = macosdriver.OpenCorePreFyRunBackupName
+
+type macOSFyRunMigrateBackend struct {
+	dataRoot string
+	migrator macosdriver.FyRunMigrator
+}
+
+func newMacOSFyRunMigrateBackend(cfg *config.Config, requireFyRunExe bool) (vmMigrateBackend, error) {
+	fyRunExe, _, err := (fyrun.Manager{Config: cfg}).ResolveExecutable()
+	if err != nil && requireFyRunExe {
+		return nil, err
+	}
+	migrator := macosdriver.FyRunMigrator{
+		Store:    registry.Store{Dir: registry.Dir(cfg.DataRoot)},
+		FyRunExe: fyRunExe,
+		ResolveUpgradeOpts: func(ctx context.Context) (opencore.UpgradeOptions, error) {
+			cache := installer.OpenCoreAssetCache{
+				XDGCacheDir: cfg.XDGCacheDir(),
+				OnUpdate: func(u installer.Update) {
+					if msg := strings.TrimSpace(u.Message); msg != "" {
+						fmt.Fprintln(os.Stderr, msg)
+					}
+				},
+			}
+			assets, err := cache.EnsureOpenCoreAssets(ctx)
+			if err != nil {
+				return opencore.UpgradeOptions{}, err
+			}
+			return opencore.UpgradeOptions{
+				OpenCoreZip:        assets.OpenCoreZip,
+				BinaryDataZip:      assets.BinaryDataZip,
+				LiluKextPath:       assets.Kexts.LiluKextDir,
+				VirtualSMCKextPath: assets.Kexts.VirtualSMCKextDir,
+			}, nil
+		},
+	}
+	return &macOSFyRunMigrateBackend{dataRoot: cfg.DataRoot, migrator: migrator}, nil
+}
+
+func (b *macOSFyRunMigrateBackend) ResolveVMDir(name string) (string, error) {
+	return resolveRegisteredMacOSVMDir(b.dataRoot, name)
+}
+
+func (b *macOSFyRunMigrateBackend) Preflight(ctx context.Context, vmDir string) (vmMigrateReport, error) {
+	rep, err := b.migrator.Preflight(ctx, vmDir)
+	if err != nil {
+		return vmMigrateReport{}, err
+	}
+	return convertMigrationReport(rep), nil
+}
+
+func (b *macOSFyRunMigrateBackend) Migrate(ctx context.Context, vmDir string, discardLegacySuspend, upgradeNVMe bool) error {
+	return b.migrator.Migrate(ctx, vmDir, macosdriver.MigrateOptions{
+		DiscardLegacySuspend:  discardLegacySuspend,
+		UpgradeStorageBusNVMe: upgradeNVMe,
+	})
+}
+
+func (b *macOSFyRunMigrateBackend) Rollback(ctx context.Context, vmDir string) error {
+	return b.migrator.Rollback(ctx, vmDir)
+}
+
+func convertMigrationReport(rep macosdriver.MigrationReport) vmMigrateReport {
+	blockers := make([]vmMigrateBlocker, 0, len(rep.Blockers))
+	for _, blk := range rep.Blockers {
+		blockers = append(blockers, vmMigrateBlocker{
+			Code:            string(blk.Code),
+			Message:         blk.Message,
+			Acknowledgeable: blk.Acknowledgeable,
+			Choices:         append([]string(nil), blk.Choices...),
+		})
+	}
+	return vmMigrateReport{
+		VMDir:                rep.VMDir,
+		Ready:                rep.Ready,
+		CanMigrate:           rep.CanMigrate,
+		Blockers:             blockers,
+		Actions:              append([]string(nil), rep.Actions...),
+		FyRunRunning:         rep.FyRunRunning,
+		ActiveQEMUPID:        rep.ActiveQEMUPID,
+		LegacySuspend:        rep.LegacySuspend,
+		LegacySuspendFormats: append([]string(nil), rep.LegacySuspendFormats...),
+		MidInstallSATA:       rep.MidInstallSATA,
+		StorageBus:           rep.StorageBus,
+		NeedsStorageBusNVMe:  rep.NeedsStorageBusNVMe,
+		Disk: vmMigrateDisk{
+			Path:             rep.Disk.Path,
+			Format:           rep.Disk.Format,
+			Compatible:       rep.Disk.Compatible,
+			Valid:            rep.Disk.Valid,
+			IncompatibleZstd: rep.Disk.IncompatibleZstd,
+			BackingFile:      rep.Disk.BackingFile,
+			SnapshotCount:    rep.Disk.SnapshotCount,
+			Errors:           append([]string(nil), rep.Disk.Errors...),
+		},
+		OpenCore: vmMigrateOpenCore{
+			Path:           rep.OpenCorePath,
+			BackupPath:     rep.OpenCoreBackupPath,
+			BackupExists:   rep.OpenCoreBackupExists,
+			State:          string(rep.OpenCoreState),
+			Classification: string(rep.OpenCoreStatus.Classification),
+			Ready:          rep.OpenCoreStatus.Ready,
+			CanAutoUpgrade: rep.OpenCoreStatus.CanAutoUpgrade,
+			CustomReasons:  append([]string(nil), rep.OpenCoreStatus.CustomReasons...),
+			Issues:         append([]string(nil), rep.OpenCoreStatus.Issues...),
+		},
+	}
 }
 
 func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []string) error {
@@ -400,6 +589,7 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 	passwordStdin := fs.Bool("password-stdin", false, "Read account password from stdin")
 	appearance := fs.String("appearance", "auto", "macOS appearance (auto|light|dark)")
 	agreeSLA := fs.Bool("agree-sla", false, "Confirm Apple macOS software license agreement")
+	installTools := fs.Bool("install-guest-tools", false, "Include Guest Tools in offline provisioning")
 	noGuestTools := fs.Bool("no-guest-tools", false, "Skip pre-staging Reims Guest Tools")
 	clearImg := fs.Bool("clear", false, "Securely wipe and remove the VM's REIMSPROV image")
 	statusOnly := fs.Bool("status", false, "Print whether the VM currently has a staged REIMSPROV image")
@@ -417,7 +607,7 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 		vmName = strings.TrimSpace(fs.Arg(0))
 	}
 	if vmName == "" {
-		return errors.New("usage: reims-go vm provision <vm> --full-name <ascii> --account <ascii> (--password <ascii> | --password-stdin) --agree-sla [--appearance auto|light|dark] [--no-guest-tools] | --clear | --status")
+		return errors.New("usage: reims-go vm provision <vm> --full-name <ascii> --account <ascii> (--password <ascii> | --password-stdin) --agree-sla [--appearance auto|light|dark] [--install-guest-tools | --no-guest-tools] | --clear | --status")
 	}
 
 	prep, err := startprep.New(*cfg, func(line string) { fmt.Fprintln(os.Stderr, line) })
@@ -490,9 +680,10 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 		Appearance:  *appearance,
 		SLAAccepted: *agreeSLA,
 	}
+	choice := builtin.StoredGuestChoice(cfg.DataRoot, det.Name)
 	imgPath, err := vmsvc.PrepareProvision(vmsvc.ProvisionOptions{
 		Dir: det.Directory, Name: det.Name, SharedDir: filepath.Join(cfg.SharedDir(), det.Name),
-		InstallTools: !*noGuestTools,
+		InstallTools: *installTools && !*noGuestTools && (choice == nil || *choice),
 		Validate:     func() error { return installer.ValidateProvisionConfig(&pCfg) },
 		Log:          func(line string) { fmt.Fprintln(os.Stderr, line) },
 		Build:        func() (string, error) { return installer.BuildProvisionDiskImage(det.Directory, pCfg) },

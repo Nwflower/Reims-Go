@@ -10,6 +10,38 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 )
 
+type ownerDiscovery struct {
+	start, next time.Time
+	delay       uint32
+}
+
+// State messages can arrive faster than WM_TIMER. Gate enumeration itself
+// so those messages cannot bypass the discovery cadence.
+func (d *ownerDiscovery) probe(now time.Time, pid uint32, find func(uint32) uintptr) uintptr {
+	if now.Before(d.next) {
+		return 0
+	}
+	if owner := find(pid); owner != 0 {
+		*d = ownerDiscovery{}
+		return owner
+	}
+	if d.start.IsZero() {
+		d.start = now
+	}
+	switch age := now.Sub(d.start); {
+	case age < time.Second:
+		d.delay = timerDiscoverMs
+	case age < 2*time.Second:
+		d.delay = 100
+	case age < 4*time.Second:
+		d.delay = 250
+	default:
+		d.delay = 500
+	}
+	d.next = now.Add(time.Duration(d.delay) * time.Millisecond)
+	return 0
+}
+
 func findOwnerWindow(pid uint32) uintptr {
 	if pid == 0 {
 		return 0
@@ -132,6 +164,9 @@ func (e *entry) syncAndRender(hwnd uintptr, now time.Time, forcePaint bool) {
 	e.mu.Unlock()
 
 	pid := st.PID
+	if pid != e.hookPID {
+		e.discovery = ownerDiscovery{}
+	}
 	e.ensureOwnerHooks(hwnd, pid)
 
 	newlyOwned := false
@@ -146,7 +181,7 @@ func (e *entry) syncAndRender(hwnd uintptr, now time.Time, forcePaint bool) {
 		}
 	}
 	if e.owner == 0 && pid != 0 {
-		owner := findOwnerWindow(pid)
+		owner := e.discovery.probe(now, pid, findOwnerWindow)
 		if owner != 0 {
 			e.owner = owner
 			newlyOwned = true
@@ -158,13 +193,7 @@ func (e *entry) syncAndRender(hwnd uintptr, now time.Time, forcePaint bool) {
 
 	if e.owner == 0 {
 		e.hideAll(hwnd)
-		if pid != 0 {
-			// VM process is live and creating its display window; probe rapidly so
-			// the island appears the moment the QEMU window becomes visible.
-			e.setTimerCadence(hwnd, timerDiscoverMs)
-		} else {
-			e.setTimerCadence(hwnd, timerIdleMs)
-		}
+		e.updateTimerCadence(hwnd, false)
 		return
 	}
 	iconic, _, _ := procIsIconic.Call(e.owner)
@@ -172,7 +201,7 @@ func (e *entry) syncAndRender(hwnd uintptr, now time.Time, forcePaint bool) {
 	if iconic == 0 && vis == 0 && pid != 0 {
 		// Handle display renderers that hide an initial/splash window and open a
 		// replacement top-level display window under the same process ID.
-		if alt := findOwnerWindow(pid); alt != 0 && alt != e.owner {
+		if alt := e.discovery.probe(now, pid, findOwnerWindow); alt != 0 && alt != e.owner {
 			e.owner = alt
 			newlyOwned = true
 			e.setOwnedBy(hwnd, alt)
@@ -182,13 +211,12 @@ func (e *entry) syncAndRender(hwnd uintptr, now time.Time, forcePaint bool) {
 			vis, _, _ = procIsWindowVisible.Call(e.owner)
 		}
 	}
+	if iconic != 0 || vis != 0 {
+		e.discovery = ownerDiscovery{}
+	}
 	if iconic != 0 || vis == 0 {
 		e.hideAll(hwnd)
-		if iconic == 0 && pid != 0 {
-			e.setTimerCadence(hwnd, timerDiscoverMs)
-		} else {
-			e.setTimerCadence(hwnd, timerIdleMs)
-		}
+		e.updateTimerCadence(hwnd, false)
 		return
 	}
 	var cr winRect
@@ -486,11 +514,8 @@ func (e *entry) hideAll(hwnd uintptr) {
 
 func (e *entry) updateTimerCadence(hwnd uintptr, highFreq bool) {
 	if !e.visible {
-		e.mu.Lock()
-		hasPID := e.state.PID != 0
-		e.mu.Unlock()
-		if hasPID {
-			e.setTimerCadence(hwnd, timerDiscoverMs)
+		if e.discovery.delay != 0 {
+			e.setTimerCadence(hwnd, e.discovery.delay)
 		} else {
 			e.setTimerCadence(hwnd, timerIdleMs)
 		}

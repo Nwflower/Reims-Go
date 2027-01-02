@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,13 +20,21 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 type resumeGuestToolsDriver struct {
 	*appSecondDriver
 	driver.SuspendDriver
-	onResume  func(driver.ResumeRequest)
-	resumeErr error
+	onSuspend  func()
+	suspendErr error
+	onResume   func(driver.ResumeRequest)
+	resumeErr  error
+}
+
+func (d *resumeGuestToolsDriver) Suspend(_ context.Context, _ driver.SuspendRequest) (driver.SuspendResult, error) {
+	d.onSuspend()
+	return driver.SuspendResult{}, d.suspendErr
 }
 
 func (d *resumeGuestToolsDriver) Resume(_ context.Context, req driver.ResumeRequest) (driver.StartResult, error) {
@@ -49,7 +59,7 @@ func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 		{name: "runtime installed=false", savedConfig: true},
 		{name: "failure rolls back new registration", savedConfig: true, resumeErr: resumeErr},
 		{name: "failure keeps preexisting registration", savedConfig: true, preRegistered: true, resumeErr: resumeErr},
-		{name: "failure keeps concurrent registration update", savedConfig: true, concurrentUpdate: true, resumeErr: resumeErr},
+		{name: "failure rolls back same-instance network refresh", savedConfig: true, concurrentUpdate: true, resumeErr: resumeErr},
 		{name: "failure keeps replacement registration", savedConfig: true, concurrentReplace: true, resumeErr: resumeErr},
 		{name: "resume preserves both window bridges", savedConfig: true, unicodeInput: true, windowDrop: true,
 			manifest: `{"commit":"window-bridges","capabilities":["win32-unicode-input","window-file-drop"]}`},
@@ -129,6 +139,7 @@ func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 			}
 
 			const driverID = driver.BuiltinReimsMacOSDriverID
+			var a *App
 			drv := &resumeGuestToolsDriver{
 				appSecondDriver: &appSecondDriver{id: driverID, vms: []driver.VMInfo{
 					{Name: name, DriverID: driverID, Directory: vmDir, State: "suspended"},
@@ -156,7 +167,13 @@ func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 						if tc.concurrentUpdate || tc.concurrentReplace {
 							updated := saved
 							updated.PreventSleep = !updated.PreventSleep
-							srv.RegisterVM(updated)
+							// PrepareNetwork refreshes the same instance during Resume.
+							unlock := a.lockGuestToolsVM(name)
+							err := a.registerGuestToolsConfig(srv, vmDir, updated)
+							unlock()
+							if err != nil {
+								t.Fatal(err)
+							}
 						}
 					}
 				},
@@ -175,7 +192,7 @@ func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 				t.Fatal(err)
 			}
 			reg.Reconcile(t.Context())
-			a := &App{
+			a = &App{
 				cfg:          cfg,
 				guestTools:   srv,
 				lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
@@ -196,7 +213,7 @@ func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 				if a.guestTools != nil {
 					t.Fatal("resuming a VM without Guest Tools config started a bridge")
 				}
-			} else if tc.resumeErr != nil && !tc.preRegistered && !tc.concurrentUpdate && !tc.concurrentReplace {
+			} else if tc.resumeErr != nil && !tc.preRegistered && !tc.concurrentReplace {
 				ping(http.StatusUnauthorized)
 			} else {
 				ping(http.StatusOK)
@@ -253,10 +270,55 @@ func TestSuspendProgressPercentTracksRemainingAcrossSparseRAM(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			pct, ok := suspendProgressPercent(tc.prog)
+			pct, ok := vmsvc.SuspendProgressPercent(tc.prog)
 			if pct != tc.pct || ok != tc.ok {
 				t.Fatalf("suspendProgressPercent(%+v) = (%d, %t), want (%d, %t)", tc.prog, pct, ok, tc.pct, tc.ok)
 			}
 		})
+	}
+}
+
+func TestResumeVMFallbackEndpointAndRollback(t *testing.T) {
+	block, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", guesttools.DefaultPort))
+	if err == nil {
+		defer block.Close()
+	}
+	root := t.TempDir()
+	vm := folderTestVM(t, root)
+	a := &App{cfg: &config.Config{DataRoot: root}, lifecycleSvc: &vmlifecycle.Service{}}
+	s, _, err := a.ensureGuestToolsBridge()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.stopGuestTools()
+	c := guesttools.VMConfig{VMName: vm.Name}
+	c.SetIntegration(true)
+	if err := guesttools.SaveVMConfig(vm.Directory, c); err != nil {
+		t.Fatal(err)
+	}
+	env, srv, gen := a.registerResumeGuestTools(driver.VMInfo{Name: vm.Name, Directory: vm.Directory, DriverID: driver.BuiltinReimsMacOSDriverID}, 0, true, true)
+	port := s.Port()
+	if srv != s || gen == 0 || port == 0 || port == guesttools.DefaultPort || len(env) != 4 {
+		t.Fatalf("no rollback handle or port: %d", port)
+	}
+	for _, i := range []int{0, 2} {
+		if !strings.Contains(env[i], fmt.Sprintf("127.0.0.1:%d/", port)) {
+			t.Fatal("stale window endpoint")
+		}
+	}
+	saved, ok := guesttools.ReadVMConfig(vm.Directory)
+	if !ok || saved.InstalledPort != port {
+		t.Fatal("did not persist actual endpoint")
+	}
+	// Simulate the managed PrepareNetwork hook before a failing Resume.
+	before := srv.RegistrationGen(vm.Name)
+	unlock := a.lockGuestToolsVM(vm.Name)
+	err = a.registerGuestToolsConfig(srv, vm.Directory, saved)
+	unlock()
+	if err != nil || srv.RegistrationGen(vm.Name) == before {
+		t.Fatal("network refresh failed", err)
+	}
+	if !srv.UnregisterVMIfInstance(vmKey(vm.Name), gen) || srv.Port() != 0 {
+		t.Fatal("rollback left live transport")
 	}
 }

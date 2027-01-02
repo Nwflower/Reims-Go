@@ -192,7 +192,7 @@ func (c *Conn) DetachUSBRedir(ctx context.Context, chardevID, deviceID string) e
 func (c *Conn) waitPeripheralRemoved(ctx context.Context, deviceID string) error {
 	deadline := time.Now().Add(usbRedirDetachPollLimit)
 	for {
-		ids, err := c.ListUSBRedirDevices(ctx, deviceID)
+		ids, err := c.listUSBRedirInContainer(ctx, "/machine/peripheral", "")
 		if err != nil {
 			return fmt.Errorf("wait device_del %s: %w", deviceID, err)
 		}

@@ -214,6 +214,34 @@ func TestUSBRedirDetachBusyRetryAndListAndChardevConnected(t *testing.T) {
 	}
 }
 
+func TestUSBRedirDetachIgnoresPrefixSibling(t *testing.T) {
+	c, cleanup := startMockUSBRedirQMP(t, func(cmd string, args map[string]any) (any, *commandError) {
+		switch cmd {
+		case "device_del":
+			return map[string]any{}, nil
+		case "qom-list":
+			if args["path"] != "/machine/peripheral" {
+				t.Errorf("unexpected qom-list path: %v", args["path"])
+			}
+			// Target "usbredir-fido" is gone, while longer-prefix sibling "usbredir-fido2" remains.
+			return []map[string]string{
+				{"name": "usbredir-fido2", "type": "child<usb-redir>"},
+			}, nil
+		case "chardev-remove":
+			return map[string]any{}, nil
+		default:
+			return map[string]any{}, nil
+		}
+	})
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if err := c.DetachUSBRedir(ctx, "ch_fido", "usbredir-fido"); err != nil {
+		t.Fatalf("DetachUSBRedir with prefix sibling: %v", err)
+	}
+}
+
 func TestUSBRedirWithRealQEMU(t *testing.T) {
 	qemuPath := os.Getenv("REIMS_QEMU_PATH")
 	if qemuPath == "" {

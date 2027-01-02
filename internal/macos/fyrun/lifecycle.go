@@ -448,7 +448,7 @@ func (m Manager) LaunchVM(ctx context.Context, opts LaunchOptions, attempt int) 
 	for _, extra := range opts.ExtraNVMe {
 		disks = append(disks, strings.TrimSpace(extra.Path))
 	}
-	roots, err := backingRoots(m.Config.DataRoot, disks...)
+	roots, err := backingRoots(string(helpOut), m.Config.DataRoot, disks...)
 	if err != nil {
 		return nil, err
 	}

@@ -114,7 +114,10 @@ func TestBackingRootsCoverDisksOutsideDataRoot(t *testing.T) {
 	disk := filepath.Join(vmDir, "disk.qcow2")
 	writeQCOW2Header(t, base, "")
 	writeQCOW2Header(t, disk, base)
-	got, err := backingRoots(dataRoot, disk, filepath.Join(vmDir, "opencore.img"), filepath.Join(extraDir, "data.img"), `\\.\PhysicalDrive1`)
+	if got, err := backingRoots("  --backing-root <dir>  One folder\n  --port-forward  repeatable", dataRoot, disk); err != nil || !slices.Equal(got, []string{dataRoot}) {
+		t.Fatalf("older runtime roots = (%q, %v)", got, err)
+	}
+	got, err := backingRoots("  --backing-root <dir>  Folders (repeatable)", dataRoot, disk, filepath.Join(vmDir, "opencore.img"), filepath.Join(extraDir, "data.img"), `\\.\PhysicalDrive1`)
 	if want := []string{vmDir, baseDir, extraDir, dataRoot}; err != nil || !slices.Equal(got, want) {
 		t.Fatalf("roots = (%q, %v), want %q", got, err, want)
 	}

@@ -16,9 +16,15 @@ import (
 
 // backingRoots lists the folders FyRun may open this VM's disks from: those of
 // its disks and of every disk they build on, which may be on any drive, then
-// the data root. A runtime that takes a single folder uses the last one.
-func backingRoots(dataRoot string, disks ...string) ([]string, error) {
+// the data root. A runtime whose help does not call the option repeatable
+// refuses a second folder, so it gets the data root alone.
+func backingRoots(help, dataRoot string, disks ...string) ([]string, error) {
 	var roots []string
+	if !slices.ContainsFunc(strings.Split(help, "\n"), func(line string) bool {
+		return strings.Contains(line, "--backing-root") && strings.Contains(line, "repeatable")
+	}) {
+		disks = nil
+	}
 	add := func(dir string) error {
 		dir, err := filepath.Abs(dir)
 		if err == nil && !slices.ContainsFunc(roots, func(have string) bool { return strings.EqualFold(have, dir) }) {

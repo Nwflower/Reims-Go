@@ -315,7 +315,7 @@ func (m Manager) LaunchArm64VM(ctx context.Context, opts Arm64LaunchOptions, med
 	if m.Config == nil || strings.TrimSpace(m.Config.DataRoot) == "" {
 		return nil, errors.New("missing FyRun data root")
 	}
-	roots, err := backingRoots(m.Config.DataRoot, media.Disk)
+	roots, err := backingRoots(string(helpOut), m.Config.DataRoot, media.Disk)
 	if err != nil {
 		return nil, err
 	}

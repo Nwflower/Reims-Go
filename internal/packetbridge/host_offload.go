@@ -5,8 +5,8 @@ import (
 	"sync/atomic"
 )
 
-// IPv6 的 65535 字节负载还需要网络头和以太网头，捕获上限不能只按 64 KiB 计算。
-const maxHostCaptureSize = 14 + 40 + 65535
+// 为最大 IPv6 负载、网络头、以太网头和可选的 802.1Q 优先级标签预留空间。
+const maxHostCaptureSize = 14 + 4 + 40 + 65535
 
 type hostIPPacket struct {
 	version    byte

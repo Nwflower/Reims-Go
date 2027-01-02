@@ -1317,6 +1317,8 @@ export type I18nKey =
   | "smbiosWarning"
   | "snapshotCreate"
   | "snapshotDelete"
+  | "snapshotDeleteDesc"
+  | "snapshotDeleteTitle"
   | "snapshotEmpty"
   | "snapshotHint"
   | "snapshotNamePlaceholder"

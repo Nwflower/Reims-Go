@@ -1,0 +1,9 @@
+{
+  "authors": [
+    "Nwflower"
+  ],
+  "group": "fixes",
+  "order": 100,
+  "zh": "修复桌面上的 ReimsShare 文件夹里偶尔多出一层 ReimsShareMount 的问题。",
+  "en": "Fix a stray ReimsShareMount link sometimes appearing inside the ReimsShare folder on the macOS desktop."
+}

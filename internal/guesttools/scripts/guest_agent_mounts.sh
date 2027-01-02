@@ -7,7 +7,8 @@ update_desktop_link() {
     elif [ -e "$DESKTOP_LINK" ]; then
         return 0
     fi
-    ln -s "$target" "$DESKTOP_LINK" 2>/dev/null || true
+    # -n: if the old link is still there, fail instead of linking inside its target.
+    ln -sn "$target" "$DESKTOP_LINK" 2>/dev/null || true
 }
 
 mount_mode="sync"
@@ -214,7 +215,7 @@ mount_drive() {
     esac
     link="$HOME/Desktop/Windows $letter"
     if [ ! -L "$link" ] && [ ! -e "$link" ]; then
-        ln -s "$mount_point" "$link" 2>/dev/null || true
+        ln -sn "$mount_point" "$link" 2>/dev/null || true
     fi
 }
 
@@ -330,7 +331,7 @@ EOF
     done
     if has_folder_mounts; then
         if [ ! -e "$FOLDER_DESKTOP_LINK" ] && [ ! -L "$FOLDER_DESKTOP_LINK" ]; then
-            ln -s "$FOLDER_MOUNT_ROOT" "$FOLDER_DESKTOP_LINK" 2>/dev/null || true
+            ln -sn "$FOLDER_MOUNT_ROOT" "$FOLDER_DESKTOP_LINK" 2>/dev/null || true
         fi
     elif owns_folder_link; then
         rm -f "$FOLDER_DESKTOP_LINK"

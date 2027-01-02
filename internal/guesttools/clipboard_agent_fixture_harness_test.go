@@ -234,6 +234,7 @@ sips() {
     printf 'tiff-converted' > "$6"
 }
 curl() {
+    auth=""
     method=GET
     headers=""
     accept=""
@@ -251,6 +252,11 @@ curl() {
     url=""
     while [ "$#" -gt 0 ]; do
         case "$1" in
+            -K)
+                [ "$2" = - ] || exit 1
+                auth=$(cat)
+                shift
+                ;;
             -X) method="$2"; shift ;;
             -D) headers="$2"; shift ;;
             -o) output="$2"; shift ;;
@@ -258,6 +264,7 @@ curl() {
             --upload-file) archive_upload="$2"; shift ;;
             -H)
                 case "$2" in
+                    'Authorization: Bearer '*) exit 1 ;;
                     'X-Clip-Base-Seq: '*) base="$2" ;;
                     'X-Reims-Clipboard-Ack: '*) request_ack="${2#*: }" ;;
                     'X-Clip-Seq: '*) acknowledged_seq="${2#*: }" ;;
@@ -274,6 +281,7 @@ curl() {
         esac
         shift
     done
+    [ "$auth" = "header = \"Authorization: Bearer $REIMS_TOKEN\"" ] || exit 1
     case "$url" in
         */v1/clipboard/files/applied)
             [ ! -d "$CLIP_LOCK" ] || exit 1

@@ -28,7 +28,7 @@ if ! printf '%s\n' "$port" | grep -Eq '^[0-9]{1,5}$' ||
     echo "Invalid DNS settings on REIMSTOOLS." >&2
     exit 1
 fi
-settings=$(curl -fsS -m 5 -H "Authorization: Bearer $token" "http://10.0.2.2:$port/v1/config")
+settings=$(printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -fsS -m 5 -K - "http://10.0.2.2:$port/v1/config")
 if ! printf '%s\n' "$settings" | grep -q '"host_dns_enabled"[[:space:]]*:[[:space:]]*true'; then
     echo "Enable Host DNS for this VM in Reims Go first." >&2
     exit 1

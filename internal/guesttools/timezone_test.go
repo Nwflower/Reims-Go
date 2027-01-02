@@ -64,7 +64,7 @@ if resolve_timezone_path zones/LoopA; then exit 1; fi
 	})
 	t.Run("reports_failed_sync_and_clears_it", func(t *testing.T) {
 		report := scriptSection(t, string(GuestAgentScript()), "report_status() {", "\nread_local_clipboard() {")
-		script := guestTimezoneAgent + guestTimezoneConfig + report + `
+		script := normalizeLF(rawGuestCurlHelpers) + guestTimezoneAgent + guestTimezoneConfig + report + `
 . tools/config
 TIMEZONE_HELPER=tools/set-timezone.sh
 printf '#!/bin/sh\nexit 0\n' > "$TIMEZONE_HELPER"
@@ -148,7 +148,7 @@ expect_timezone_error ""
 			{`{"timezone":""}`, ""},
 			{`{"timezone":"Asia/Shanghai"}`, "Apply timezone Asia/Shanghai"},
 		} {
-			script := ". tools/config\nbridge='" + tc.response + "'\n" + guestTimezoneSelection + prompt
+			script := ". tools/config\nbridge='" + tc.response + "'\n" + normalizeLF(rawGuestCurlHelpers) + guestTimezoneSelection + prompt
 			out, err := run(t, script)
 			if err != nil || (tc.want == "" && out != "") || !strings.HasPrefix(out, tc.want) {
 				t.Errorf("prompt for %q: %v\n%s", tc.response, err, out)
@@ -202,7 +202,15 @@ mock_ls() { :; }
 mock_install() { cp "$7" "$8"; }
 mock_chown() { :; }
 mock_visudo() { [ "$2" != "$rule" ] || [ "${fail_visudo:-0}" = 0 ]; }
-mock_curl() { [ -n "${bridge:-}" ] && printf '%s\n' "$bridge"; }
+mock_curl() {
+    case " $* " in
+        *' -K - '*) ;;
+        *) return 1 ;;
+    esac
+    for arg do case "$arg" in *Authorization:*Bearer*) return 1 ;; esac; done
+    [ "$(cat)" = 'header = "Authorization: Bearer test"' ] || return 1
+    [ -n "${bridge:-}" ] && printf '%s\n' "$bridge"
+}
 mock_sudo() {
     case "$1" in
         -n)

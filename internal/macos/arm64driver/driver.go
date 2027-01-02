@@ -16,6 +16,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/filelock"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
@@ -111,7 +112,7 @@ func (*Driver) CreateSchema() *plugin.SettingsSchema {
 				Title: plugin.LocalizedText{ZhCN: "设备 ECID（留空自动生成）", EnUS: "Machine ECID (auto-generated if empty)"},
 			},
 			"cpus":       {Type: "integer", Title: plugin.LocalizedText{ZhCN: "CPU 核心数", EnUS: "CPU cores"}, Default: defaultCPUs, Minimum: &minCPUs, Maximum: &maxCPUs},
-			"memory":     {Type: "string", Title: plugin.LocalizedText{ZhCN: "内存大小", EnUS: "Memory"}, Default: "16G"},
+			"memory":     {Type: "string", Title: plugin.LocalizedText{ZhCN: "内存大小", EnUS: "Memory"}, Default: fmt.Sprintf("%dG", int(host.DefaultMemoryGB()))},
 			"resolution": {Type: "string", Title: plugin.LocalizedText{ZhCN: "显示分辨率", EnUS: "Display resolution"}, Default: defaultResolution},
 			"network":    {Type: "boolean", Title: plugin.LocalizedText{ZhCN: "启用 NAT 网络", EnUS: "Enable NAT networking"}, Default: true},
 			"ssh_port":   {Type: "integer", Title: plugin.LocalizedText{ZhCN: "SSH 转发端口（0 禁用）", EnUS: "SSH forward port (0 disabled)"}, Default: 0},
@@ -380,7 +381,6 @@ func profileFromCreateOptions(name string, opts map[string]any) (Profile, []driv
 	p := Profile{
 		Name:       name,
 		CPUs:       defaultCPUs,
-		MemoryMiB:  defaultMemoryMiB,
 		Resolution: defaultResolution,
 		Network:    true,
 		Audio:      true,
@@ -398,6 +398,8 @@ func profileFromCreateOptions(name string, opts map[string]any) (Profile, []driv
 		issues = append(issues, driver.ValidationIssue{Field: "memory", Message: err.Error()})
 	} else if mib > 0 {
 		p.MemoryMiB = mib
+	} else {
+		p.MemoryMiB = int(host.DefaultMemoryGB()) * 1024
 	}
 	if s, _ := opts["resolution"].(string); strings.TrimSpace(s) != "" {
 		p.Resolution = strings.TrimSpace(s)

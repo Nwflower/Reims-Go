@@ -82,8 +82,8 @@ func TestCLIResolveMacOSCreateOptsRecommendedAndExplicitOverrides(t *testing.T) 
 	if opts.CPUs != 6 {
 		t.Fatalf("explicit --cpus=6 was overridden: got %d", opts.CPUs)
 	}
-	if opts.Memory != "8G" {
-		t.Fatalf("recommended memory = %q, want 8G", opts.Memory)
+	if opts.Memory != "6G" {
+		t.Fatalf("recommended memory = %q, want 6G", opts.Memory)
 	}
 	if opts.Graphics != "reims-vgpu" || opts.AutoResolution == nil || !*opts.AutoResolution || opts.Resolution == "" {
 		t.Fatalf("recommended display = (%q, %v, %q)", opts.Graphics, opts.AutoResolution, opts.Resolution)

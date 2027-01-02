@@ -71,7 +71,7 @@ func TestAppGetCreatePlanReadOnlyAndDeterministic(t *testing.T) {
 	if plan.RecommendedName != "macos-tahoe-2" {
 		t.Fatalf("recommended_name = %q, want macos-tahoe-2", plan.RecommendedName)
 	}
-	if plan.CPUs != 8 || plan.Memory != "16G" || plan.Graphics != "reims-vgpu" || !plan.AutoResolution {
+	if plan.CPUs != 8 || plan.Memory != "12G" || plan.Graphics != "reims-vgpu" || !plan.AutoResolution {
 		t.Fatalf("unexpected plan: %+v", plan)
 	}
 	if plan.NetworkMode != "off" || plan.Network {

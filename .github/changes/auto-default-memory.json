@@ -1,0 +1,7 @@
+{
+  "authors": ["Nwflower"],
+  "group": "improvements",
+  "order": 100,
+  "zh": "新建虚拟机的默认内存随电脑内存自动调整，给 Windows 留出更多余量；ARM64 虚拟机不再固定使用 16 GB",
+  "en": "Scale the default memory of new VMs with host RAM, leaving more for Windows, and stop fixing ARM64 VMs at 16 GB"
+}

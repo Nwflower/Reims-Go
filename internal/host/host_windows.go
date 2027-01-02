@@ -399,6 +399,15 @@ func memoryStatus() (memoryStatusEx, bool) {
 	return ms, r != 0
 }
 
+// DefaultMemoryGB is RecommendedMemoryGB for this host as it is now, without the
+// slower probes of a full Inspect.
+func DefaultMemoryGB() float64 {
+	var rep Report
+	rep.TotalRAMGB, _, _ = probeMemoryGB()
+	rep.CommitAvailGB, _ = CommitAvailGB()
+	return RecommendedMemoryGB(rep)
+}
+
 // CommitAvailGB is the commit memory Windows can grant right now, paging file
 // growth included (for start-time checks).
 func CommitAvailGB() (float64, bool) {

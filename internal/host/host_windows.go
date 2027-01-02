@@ -39,16 +39,17 @@ var (
 )
 
 const (
-	hkeyLocalMachine               = 0x80000002
-	keyRead                        = 0x20019
-	regSZ                          = 1
-	regExpandSZ                    = 2
-	regMultiSZ                     = 7
-	processSetInformation          = 0x0200
-	processQueryLimitedInformation = 0x1000
-	processPowerThrottlingClass    = 4
-	powerThrottlingCurrentVersion  = 1
-	powerThrottlingExecutionSpeed  = 0x1
+	hkeyLocalMachine                     = 0x80000002
+	keyRead                              = 0x20019
+	regSZ                                = 1
+	regExpandSZ                          = 2
+	regMultiSZ                           = 7
+	processSetInformation                = 0x0200
+	processQueryLimitedInformation       = 0x1000
+	processPowerThrottlingClass          = 4
+	powerThrottlingCurrentVersion        = 1
+	powerThrottlingExecutionSpeed        = 0x1
+	powerThrottlingIgnoreTimerResolution = 0x4
 	// WinHvPlatform.h: WHvCapabilityCodeHypervisorPresent is 0x00000000.
 	// 0x00000001 is WHvCapabilityCodeFeatures (a feature bitmask whose bit 0
 	// is almost always set), so using it reported a running hypervisor even
@@ -298,9 +299,17 @@ type processPowerThrottlingState struct {
 	StateMask   uint32
 }
 
+func disablePowerThrottlingWithFallback(apply func(controlMask uint32) error) error {
+	if err := apply(powerThrottlingExecutionSpeed | powerThrottlingIgnoreTimerResolution); err == nil {
+		return nil
+	}
+	return apply(powerThrottlingExecutionSpeed)
+}
+
 // DisableProcessPowerThrottling opts pid out of Windows EcoQoS execution-speed
-// power throttling so background / unfocused QEMU threads are not parked onto
-// efficiency or LP-E cores by the scheduler.
+// power throttling (EXECUTION_SPEED) and Windows 11 22H2+ background
+// timer-resolution coarsening (IGNORE_TIMER_RESOLUTION), falling back to
+// EXECUTION_SPEED alone on older Windows releases that reject 0x4.
 func DisableProcessPowerThrottling(pid uint32) error {
 	if err := procSetProcessInformation.Find(); err != nil {
 		return err
@@ -310,21 +319,23 @@ func DisableProcessPowerThrottling(pid uint32) error {
 		return fmt.Errorf("OpenProcess(%d): %w", pid, err)
 	}
 	defer procCloseHandle.Call(h)
-	state := processPowerThrottlingState{
-		Version:     powerThrottlingCurrentVersion,
-		ControlMask: powerThrottlingExecutionSpeed,
-		StateMask:   0,
-	}
-	r, _, err := procSetProcessInformation.Call(
-		h,
-		uintptr(processPowerThrottlingClass),
-		uintptr(unsafe.Pointer(&state)),
-		uintptr(unsafe.Sizeof(state)),
-	)
-	if r == 0 {
-		return fmt.Errorf("SetProcessInformation(ProcessPowerThrottling, %d): %w", pid, err)
-	}
-	return nil
+	return disablePowerThrottlingWithFallback(func(controlMask uint32) error {
+		state := processPowerThrottlingState{
+			Version:     powerThrottlingCurrentVersion,
+			ControlMask: controlMask,
+			StateMask:   0,
+		}
+		r, _, err := procSetProcessInformation.Call(
+			h,
+			uintptr(processPowerThrottlingClass),
+			uintptr(unsafe.Pointer(&state)),
+			uintptr(unsafe.Sizeof(state)),
+		)
+		if r == 0 {
+			return fmt.Errorf("SetProcessInformation(ProcessPowerThrottling, %d, 0x%X): %w", pid, controlMask, err)
+		}
+		return nil
+	})
 }
 
 func probeWHPXAndFirmware() (WHPXState, bool) {

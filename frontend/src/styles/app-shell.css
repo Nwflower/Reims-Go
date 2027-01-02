@@ -326,6 +326,10 @@ h1, h2, h3, p { margin: 0; }
   background: var(--v2-nav-active); color: var(--v2-nav-active-fg); font-weight: 600;
   box-shadow: none;
 }
+.sidebar .nav-item[aria-selected="true"]:focus-visible,
+.sidebar .nav-item[aria-current="page"]:focus-visible {
+  box-shadow: var(--focus-ring);
+}
 .nav-icon-slot {
   position: relative; width: 20px; height: 20px; flex-shrink: 0; display: inline-flex;
   align-items: center; justify-content: center; color: var(--text-2);

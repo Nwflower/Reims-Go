@@ -1,0 +1,9 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": [
+    "muhammadrauf786"
+  ],
+  "zh": "修复插件用 ~1、^0 这类简写声明支持的版本时，可用的插件被误判为不兼容的问题。",
+  "en": "Fix compatible plugins being rejected when they declare supported versions in short form, such as ~1 or ^0."
+}

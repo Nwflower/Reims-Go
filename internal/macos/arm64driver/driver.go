@@ -69,7 +69,6 @@ func (*Driver) Capabilities() []string {
 		"serial_log",
 		rt.FyRunKind,
 		driver.CapConsole,
-		driver.CapSnapshot,
 		driver.CapAffinity,
 		driver.CapGracefulShutdown,
 		driver.CapSSH,

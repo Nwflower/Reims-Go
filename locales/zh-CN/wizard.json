@@ -115,7 +115,7 @@
   "fyrunRuntimeFailed": "校验失败",
   "fyrunRuntimeMissing": "未安装",
   "fyrunMacOSQ35ReadyHint": "已就绪，可在 Windows WHPX 上运行 x86-64 macOS Q35 虚拟机",
-  "fyrunMacOSQ35MissingHint": "已安装 FyRun，但缺少 x86-macos-q35 能力或图形组件",
+  "fyrunMacOSQ35MissingHint": "请更新或重新安装带 x86-macos-q35 和 x86 客体显卡驱动的 FyRun 运行时",
   "fyrunRuntimeFailedHint": "无法校验 FyRun 运行时文件，请重新安装或导入运行时包",
   "fyrunRuntimeMissingHint": "请安装或导入支持 x86-macos-q35 的 FyRun 运行时包",
   "armInstallMode": "安装方式",

@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
 Packages a self-contained FyRun runtime archive for Reims-Go (Windows x64),
-bundling bin/fyrun.exe, bin/reims_vgpu_c.dll, share/ReimsGraphics.rom,
+bundling bin/fyrun.exe, bin/reims_vgpu_c.dll, share/ReimsGraphics.rom, share/x86/ (graphics kexts),
 bin/reims-restore.exe, share/arm64/ (ReimsGraphics.elf + ARM64e kexts), and
 share/rootstock.bin (+ share/rootstock/ license/version/source metadata) so
 x86-64 Q35, ARM64 vmapple macOS, and ARM64 Monitor work out of the box with
@@ -23,6 +23,8 @@ param(
     [string]$FyRunRepo = '',
     [string]$GpuDll = '',
     [string]$GpuRom = '',
+    [string]$VGpuRepo = '',
+    [string]$VGpuCommit = '',
     [string]$Arm64RestoreExe = '',
     [string]$Arm64AssetsDir = '',
     [string]$Arm64GraphicsElf = '',
@@ -94,6 +96,15 @@ $argsList = @(
     '--platform', $Platform
 )
 
+if ($Platform -eq 'windows-x86_64' -and (!$GpuRom -or !$GpuDll)) {
+    throw 'Packaging x86 macOS requires -GpuRom and -GpuDll.'
+}
+if ($GpuRom) {
+    if (!$VGpuRepo -or !$VGpuCommit) {
+        throw 'Pass -VGpuRepo and -VGpuCommit (full clean DLL build commit) for matching x86 guest drivers.'
+    }
+    $argsList += @('--vgpu-repo', (Resolve-Path -LiteralPath $VGpuRepo).Path, '--vgpu-commit', $VGpuCommit)
+}
 if (-not [string]::IsNullOrWhiteSpace($GpuDll)) {
     $argsList += @('--gpu-dll', (Resolve-Path -LiteralPath $GpuDll).Path)
 }

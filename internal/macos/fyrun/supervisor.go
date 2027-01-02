@@ -143,6 +143,9 @@ func (l ExecLauncher) Launch(ctx context.Context, attempt int) (ManagedProcess, 
 		cmd.Env = l.Env
 	}
 	if logFile != nil {
+		if attempt > 1 {
+			_, _ = fmt.Fprintln(logFile, "[Reims-Go] FyRun reboot")
+		}
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
 	}

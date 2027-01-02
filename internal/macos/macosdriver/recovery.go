@@ -340,7 +340,22 @@ func (d *ReimsMacOSDriver) refreshFyPicker(ctx context.Context, cur reims.VMDeta
 	return nil
 }
 
+func verifyGraphics(path string, specs []opencore.KextSpec) error {
+	current, err := opencore.GraphicsCurrent(path, specs)
+	if err != nil {
+		return err
+	}
+	if !current {
+		return errors.New("OpenCore graphics driver verification failed")
+	}
+	return nil
+}
+
 func (d *ReimsMacOSDriver) buildFyOpenCore(ctx context.Context, img fyrun.ImgClient, dir, src, lang string, show bool) error {
+	graphics, err := opencore.FyRunGraphics(img.Exe)
+	if err != nil {
+		return fmt.Errorf("graphics acceleration unavailable: update or reinstall FyRun with x86 guest drivers: %w", err)
+	}
 	asm := opencore.ESPAssembler{}
 	dst := filepath.Join(dir, "opencore.qcow2")
 	if src != "" {
@@ -366,10 +381,10 @@ func (d *ReimsMacOSDriver) buildFyOpenCore(ctx context.Context, img fyrun.ImgCli
 	defer os.RemoveAll(stage)
 	raw := filepath.Join(stage, "esp.raw")
 	if src == "" {
-		err = asm.Build(opencore.BuildOptions{OpenCoreZip: assets.OpenCoreZip, BinaryDataZip: assets.BinaryDataZip,
+		err = asm.Build(opencore.BuildOptions{ExtraKexts: graphics, OpenCoreZip: assets.OpenCoreZip, BinaryDataZip: assets.BinaryDataZip,
 			LiluKextPath: assets.Kexts.LiluKextDir, VirtualSMCKextPath: assets.Kexts.VirtualSMCKextDir, GuestLang: lang, ShowPicker: show, GraphicalPicker: true, PickerTimeout: 5}, raw)
 	} else {
-		err = asm.Upgrade(src, opencore.UpgradeOptions{OpenCoreZip: assets.OpenCoreZip, BinaryDataZip: assets.BinaryDataZip,
+		err = asm.Upgrade(src, opencore.UpgradeOptions{Graphics: graphics, OpenCoreZip: assets.OpenCoreZip, BinaryDataZip: assets.BinaryDataZip,
 			LiluKextPath: assets.Kexts.LiluKextDir, VirtualSMCKextPath: assets.Kexts.VirtualSMCKextDir}, raw)
 		if err == nil {
 			err = setFyPicker(raw, show)
@@ -396,6 +411,9 @@ func (d *ReimsMacOSDriver) buildFyOpenCore(ctx context.Context, img fyrun.ImgCli
 	}
 	if !status.Ready || status.Classification != opencore.EFIClassStandard {
 		return fmt.Errorf("VirtualSMC verification failed: %v %v", status.Issues, status.CustomReasons)
+	}
+	if err := verifyGraphics(result, graphics); err != nil {
+		return err
 	}
 	return atomicWriteFromFile(dst, result)
 }

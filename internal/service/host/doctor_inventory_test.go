@@ -3,6 +3,7 @@ package host
 import (
 	"encoding/json"
 	"errors"
+	"github.com/Nwflower/reims-go/pkg/drivertest/graphics"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -49,6 +50,8 @@ func TestDoctorFyRunReadinessIndependentOfDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	write("share/ReimsGraphics.rom", []byte("ROM"))
+	check(host.Ready, false)
+	graphics.Write(t, dir, "v1")
 	check(host.Ready, rt.HostRuntimePlatform() == "windows-x86_64")
 	write("bin/reims_vgpu_c.dll", nil)
 	check(host.Ready, false)

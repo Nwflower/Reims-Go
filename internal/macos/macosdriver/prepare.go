@@ -702,11 +702,14 @@ func (d *ReimsMacOSDriver) prepareFyBoot(ctx context.Context, active rt.Installe
 	if report.OpenCoreStatus.Classification != opencore.EFIClassStandard {
 		return fmt.Errorf("%w: custom EFI detected, restore standard OpenCore before starting FyRun", ErrMigrationBlocked)
 	}
-	if !report.Ready || report.StorageBus != "nvme" || !report.OpenCoreStatus.Ready {
+	if report.StorageBus != "nvme" || !report.OpenCoreStatus.Ready {
 		return fmt.Errorf("%w: migrate to NVMe and VirtualSMC OpenCore before starting FyRun (%s)", ErrMigrationBlocked, strings.Join(report.Actions, ", "))
 	}
 	if resume {
 		return nil
+	}
+	if err := migrator.syncFyRunGraphicsLocked(ctx, report); err != nil {
+		return err
 	}
 	marker := startprep.ReadRecoveryMarker(cur.Directory)
 	if marker == "want" || marker == "restore" {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Nwflower/reims-go/pkg/drivertest/graphics"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,6 +51,7 @@ func TestFyRunOnlyMacOSRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	graphics.Write(t, dir, "v1")
 	payload, err := a.startHookPayload(t.Context(), d, driver.VMInfo{Name: "mac"}, plugin.BeforeStartPayload{})
 	if err != nil || payload.RuntimeKind != rt.FyRunKind || !slices.Contains(payload.RuntimeCaps, rt.FyRunMacOSCapability) {
 		t.Fatalf("hook = %+v, err = %v", payload, err)
@@ -427,6 +429,7 @@ func TestRemoveSupersededLegacyRuntimeClearsMemorySelectionIncludingWire2(t *tes
 					t.Fatal(err)
 				}
 			}
+			graphics.Write(t, fyDir, "v1")
 			// Install legacy reims-vgpu runtime.
 			legacyDir := filepath.Join(cfg.RuntimesDir(), "old1234")
 			legacyManifest, _ := json.Marshal(rt.Manifest{

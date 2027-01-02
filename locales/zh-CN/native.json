@@ -1,4 +1,5 @@
 {
+  "runtime.fyrun_x86_graphics": "图形加速未启用。当前 FyRun 缺少 x86 客体显卡驱动，请在「环境与运行时」更新或重新安装 FyRun。",
   "devices.stop": "请先关闭虚拟机，再修改附加设备。",
   "devices.changed": "设备已变化或存在相同标识，请刷新后重新选择。",
   "devices.unsupported": "当前运行时不支持 {device}，请切换到兼容的运行时。",

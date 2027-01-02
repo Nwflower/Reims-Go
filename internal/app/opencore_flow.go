@@ -193,6 +193,7 @@ func (h *HostAPIService) fyRunMigration(name string, rollback bool) (macosdriver
 	if err != nil {
 		return m, "", err
 	}
+	m.FyRunExe = active.ControlPath()
 	m.Img = fyrun.ImgClient{Exe: active.ControlPath()}
 	m.OpenCore = opencore.ESPAssembler{}
 	m.ResolveUpgradeOpts = func(ctx context.Context) (opencore.UpgradeOptions, error) {

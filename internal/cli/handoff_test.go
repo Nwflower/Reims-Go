@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Nwflower/reims-go/pkg/drivertest/graphics"
 	"io/fs"
 	"maps"
 	"os"
@@ -331,6 +332,7 @@ func TestFrozenQueryMatchesDriverInventory(t *testing.T) {
 		write(filepath.Join(fyDir, "bin", "fyrun.exe"), []byte("engine"))
 		write(filepath.Join(fyDir, "bin", "reims_vgpu_c.dll"), []byte("vgpu"))
 		write(filepath.Join(fyDir, "share", "ReimsGraphics.rom"), []byte("rom"))
+		graphics.Write(t, fyDir, "v1")
 		write(filepath.Join(fyDir, "manifest.json"), []byte(fmt.Sprintf(
 			`{"kind":%q,"commit":"test","runtime_api":%q,"platform":%q,"capabilities":[%q]}`,
 			rt.FyRunKind, rt.FyRunRuntimeAPI, rt.HostRuntimePlatform(), rt.FyRunMacOSCapability,

@@ -92,6 +92,7 @@ type DiskMigrationCheck struct {
 
 // MigrationReport is the read-only preflight report produced by FyRunMigrator.Preflight.
 type MigrationReport struct {
+	graphics             []opencore.KextSpec
 	VMDir                string                    `json:"vm_dir"`
 	Ready                bool                      `json:"ready"`
 	CanMigrate           bool                      `json:"can_migrate"`
@@ -229,6 +230,12 @@ func (m FyRunMigrator) Preflight(ctx context.Context, vmDir string) (MigrationRe
 
 	m.inspectStorageBus(&report, cfg, st.LegacyState)
 	m.inspectDisk(ctx, &report, vmDir, cfg)
+	if m.FyRunExe != "" {
+		report.graphics, err = opencore.FyRunGraphics(m.FyRunExe)
+		if err != nil {
+			return report, fmt.Errorf("graphics acceleration unavailable: update or reinstall FyRun with x86 guest drivers: %w", err)
+		}
+	}
 	m.inspectOpenCore(&report, vmDir, cfg)
 
 	hardBlocker := false
@@ -349,14 +356,28 @@ func (m FyRunMigrator) inspectOpenCore(report *MigrationReport, vmDir string, cf
 		failOC(OpenCoreStateInvalid, BlockerInvalidOpenCore, fmt.Sprintf("OpenCore image %s is unreadable or invalid: %s", filepath.Base(ocPath), detail))
 		return
 	}
+	if status.Classification == opencore.EFIClassCustom {
+		failOC(OpenCoreStateCustomEFI, BlockerCustomOpenCore, fmt.Sprintf("Graphics acceleration is not enabled. Custom EFI was left unchanged (%s). Restore standard OpenCore or install the drivers listed in share/x86/set.toml manually.", strings.Join(status.CustomReasons, "; ")))
+		return
+	}
+	if status.Ready && len(report.graphics) > 0 {
+		current, err := opencore.GraphicsCurrent(ocPath, report.graphics)
+		if err != nil {
+			failOC(OpenCoreStateInvalid, BlockerInvalidOpenCore, err.Error())
+			return
+		}
+		if !current {
+			report.OpenCoreState = OpenCoreStateNeedsUpgrade
+			report.Actions = append(report.Actions, "update_opencore_graphics")
+			return
+		}
+	}
 	switch {
 	case status.Ready:
 		report.OpenCoreState = OpenCoreStateReady
 	case status.CanAutoUpgrade:
 		report.OpenCoreState = OpenCoreStateNeedsUpgrade
 		report.Actions = append(report.Actions, ActionUpgradeOpenCoreVirtualSMC)
-	case status.Classification == opencore.EFIClassCustom:
-		failOC(OpenCoreStateCustomEFI, BlockerCustomOpenCore, fmt.Sprintf("custom OpenCore EFI detected (%s); refusing automatic overwrite", strings.Join(status.CustomReasons, "; ")))
 	default:
 		failOC(OpenCoreStateInvalid, BlockerInvalidOpenCore, fmt.Sprintf("OpenCore image %s cannot be upgraded automatically: %s", filepath.Base(ocPath), strings.Join(status.Issues, "; ")))
 	}
@@ -424,7 +445,7 @@ func (m FyRunMigrator) migrateUnderVMLock(ctx context.Context, vmDir string, opt
 	}
 
 	if report.OpenCoreState == OpenCoreStateNeedsUpgrade {
-		if err := m.upgradeOpenCoreLocked(ctx, vmDir, report.OpenCorePath, report.OpenCoreBackupPath); err != nil {
+		if err := m.upgradeOpenCoreLocked(ctx, report, false); err != nil {
 			return report, err
 		}
 	}
@@ -450,60 +471,6 @@ func validateMigrationBlockers(report MigrationReport, opts MigrateOptions) erro
 		return fmt.Errorf("%w: %s", ErrLegacySuspendNotConfirmed, unacked[0])
 	}
 	return fmt.Errorf("%w: %s", ErrMigrationBlocked, strings.Join(unacked, "; "))
-}
-
-func (m FyRunMigrator) upgradeOpenCoreLocked(ctx context.Context, vmDir, ocPath, backupPath string) error {
-	upOpts := m.UpgradeOpts
-	if m.ResolveUpgradeOpts != nil {
-		var err error
-		upOpts, err = m.ResolveUpgradeOpts(ctx)
-		if err != nil {
-			return fmt.Errorf("resolve OpenCore upgrade inputs: %w", err)
-		}
-	}
-
-	if err := ensurePreFyRunBackup(ocPath, backupPath); err != nil {
-		return err
-	}
-
-	tmpDir, err := os.MkdirTemp(vmDir, ".fyrun-oc-upgrade-*")
-	if err != nil {
-		return fmt.Errorf("create OpenCore staging directory: %w", err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	ocTool := m.openCoreTool()
-	rawESP := filepath.Join(tmpDir, "opencore.raw")
-	if err := ocTool.Upgrade(ocPath, upOpts, rawESP); err != nil {
-		return fmt.Errorf("build upgraded VirtualSMC OpenCore ESP: %w", err)
-	}
-
-	stagePath := rawESP
-	if strings.EqualFold(filepath.Ext(ocPath), ".qcow2") {
-		stagePath = filepath.Join(tmpDir, "opencore.qcow2")
-		if err := m.imgTool().Convert(ctx, fyrun.ImgConvertOptions{
-			Src:       rawESP,
-			Dst:       stagePath,
-			SrcFormat: "raw",
-			DstFormat: "qcow2",
-			Overwrite: true,
-		}); err != nil {
-			return fmt.Errorf("convert upgraded OpenCore ESP to qcow2: %w", err)
-		}
-	}
-
-	verified, err := ocTool.Inspect(stagePath)
-	if err != nil {
-		return fmt.Errorf("re-verify upgraded OpenCore image: %w", err)
-	}
-	if !verified.Ready {
-		return fmt.Errorf("upgraded OpenCore image failed VirtualSMC verification: %s", strings.Join(verified.Issues, "; "))
-	}
-
-	if err := atomicWriteFromFile(ocPath, stagePath); err != nil {
-		return fmt.Errorf("atomically replace OpenCore image %s: %w", filepath.Base(ocPath), err)
-	}
-	return nil
 }
 
 func (m FyRunMigrator) upgradeStorageBusToNVMe(ctx context.Context, vmDir string) error {

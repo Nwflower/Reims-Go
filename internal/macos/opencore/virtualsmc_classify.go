@@ -104,7 +104,7 @@ func classifyCustomReasons(fs *diskfs.FAT32, root *plistNode) []string {
 	// Kernel > Add kexts must all be in the standard allowlist.
 	if kAdd := root.lookupPath("Kernel", "Add"); kAdd != nil && kAdd.kind == plistArray {
 		for _, item := range kAdd.arr {
-			if b, _ := item.get("BundlePath").asString(); b != "" && !standardKnownKexts[strings.ToLower(b)] {
+			if b, _ := item.get("BundlePath").asString(); b != "" && !standardKext(b) {
 				add("unrecognized kext " + b)
 			}
 		}
@@ -153,7 +153,7 @@ func classifyCustomReasons(fs *diskfs.FAT32, root *plistNode) []string {
 				if ent.Name == "." || ent.Name == ".." {
 					continue
 				}
-				if strings.HasSuffix(strings.ToLower(ent.Name), ".kext") && !standardKnownKexts[strings.ToLower(ent.Name)] {
+				if strings.HasSuffix(strings.ToLower(ent.Name), ".kext") && !standardKext(ent.Name) {
 					add("unrecognized on-disk kext " + ent.Name)
 				}
 			}

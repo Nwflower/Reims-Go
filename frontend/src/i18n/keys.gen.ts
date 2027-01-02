@@ -649,6 +649,8 @@ export type I18nKey =
   | "gtStatusWaiting"
   | "gtStatusWaitingTip"
   | "gtUpdate"
+  | "guestGraphicsDisabled"
+  | "guestGraphicsRemedy"
   | "guestKbdPinyin"
   | "guestKbdUS"
   | "guestKbdUSRecommended"

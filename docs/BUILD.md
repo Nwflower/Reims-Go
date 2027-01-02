@@ -41,3 +41,8 @@ Online `runtime fetch` does not yet publish a Linux archive, so import a trusted
 ## Tests
 
 Run `node scripts/test.mjs ci` for frontend, Go, Darwin filesystem, and simulated driver suites. Set `REIMS_TEST_KEYCHAIN=1` on macOS to exercise Keychain round-trips, or run `node scripts/test.mjs applevz .debug/runs/macos-client/nivfold` to validate a built runner.
+
+### x86 macOS release checklist
+
+- [ ] Package Q35 with the local reims-go/reims-vgpu repository and the full clean DLL build commit (`-VGpuRepo` and `-VGpuCommit`). Verify the x86 graphics subset and source notices in `share/x86`.
+- [ ] On an installed macOS desktop, check Metal support with `system_profiler SPDisplaysDataType` for new and migrated VMs. Animate or scroll a window and verify host GPU command buffers, then restart and repeat. Recovery alone cannot verify Metal.

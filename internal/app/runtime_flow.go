@@ -31,6 +31,9 @@ func macOSRuntime(cfg *config.Config) (*rt.Installed, error) {
 		return nil, i18n.NewCodedError(i18n.EffectiveLocale(cfg.Locale), "E_FYRUN_RUNTIME_MISSING", "runtime.fyrun_macos_missing", nil, fmt.Errorf("FyRun %s: %w", rt.FyRunMacOSCapability, err))
 	}
 	if err := active.CheckFyRunMacOS(); err != nil {
+		if errors.Is(err, rt.ErrFyRunX86Graphics) {
+			return nil, i18n.NewCodedError(i18n.EffectiveLocale(cfg.Locale), "E_FYRUN_X86_GRAPHICS", "runtime.fyrun_x86_graphics", nil, err)
+		}
 		return nil, i18n.NewCodedError(i18n.EffectiveLocale(cfg.Locale), "E_FYRUN_RUNTIME_MISSING", "runtime.fyrun_macos_missing", nil, err)
 	}
 	return active, nil

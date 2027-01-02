@@ -66,8 +66,7 @@ func applyACPIAndBooter(root *plistNode, acpiTables []ACPITable) {
 	dp.set("Delete", newDictNode())
 }
 
-func applyKernelSection(root *plistNode, opts BuildOptions, kexts []loadedKext) {
-	kernel := root.ensureDict("Kernel")
+func kernelEntries(kexts []loadedKext) *plistNode {
 	kAdd := newArrayNode()
 	for _, k := range kexts {
 		e := newDictNode()
@@ -85,6 +84,12 @@ func applyKernelSection(root *plistNode, opts BuildOptions, kexts []loadedKext) 
 		e.set("PlistPath", newStringNode("Contents/Info.plist"))
 		kAdd.arr = append(kAdd.arr, e)
 	}
+	return kAdd
+}
+
+func applyKernelSection(root *plistNode, opts BuildOptions, kexts []loadedKext) {
+	kernel := root.ensureDict("Kernel")
+	kAdd := kernelEntries(kexts)
 	kernel.set("Add", kAdd)
 	kernel.set("Block", newArrayNode())
 	kernel.set("Force", newArrayNode())

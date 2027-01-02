@@ -100,11 +100,3 @@ func (r *Registry) authSnapshotWithPhase(pluginID string) (PluginInfo, bool, boo
 	}
 	return r.entryToInfoLocked(e), e.activating, true
 }
-
-func (r *Registry) setActivating(pluginID string, active bool) {
-	r.mu.Lock()
-	if e, ok := r.entries[pluginID]; ok {
-		e.activating = active
-	}
-	r.mu.Unlock()
-}

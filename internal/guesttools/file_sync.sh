@@ -1,6 +1,10 @@
 # Keep confirmed pairs scoped to the current shared directories on both sides.
 sync_files() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] || return 0
+    sync_stat=bsd
+    if TZ=UTC stat -c '%d-%i-%W' "$SHARE_SYNC" >/dev/null 2>&1; then
+        sync_stat=gnu
+    fi
     sync_guest_root=$(sync_guest_root_id) || return 0
 
     sync_remote="$TMP_DIR/sync-remote.tsv"
@@ -9,10 +13,32 @@ sync_files() {
     sync_plan="$TMP_DIR/sync-plan.tsv"
     sync_delta="$TMP_DIR/sync-delta.tsv"
     sync_state=/dev/null
-    if ! sync_request -fsS -m 5 -D "$sync_headers" -o "$sync_remote" "$REIMS_HOST_URL/v1/files?sync=1" 2>/dev/null; then
-        return 0
+    # A 304 reuses only the host listing. Local changes still need planning.
+    sync_cache="$TMP_DIR/sync-listing.headers"
+    # Keep positional arguments nonempty for Bash 3.2 under set -u.
+    set -- -fsS -m 5
+    sync_tag=""
+    if [ -f "$sync_remote" ] && [ -f "$sync_cache" ]; then
+        sync_tag=$(sync_header ETag "$sync_cache")
+        if [ -n "$sync_tag" ]; then
+            set -- "$@" -H "If-None-Match: $sync_tag"
+        fi
     fi
+    sync_status=$(sync_request "$@" -D "$sync_headers" -o "$sync_remote.next" \
+        -w '%{http_code}' "$REIMS_HOST_URL/v1/files?sync=1" 2>/dev/null) || return 0
     sync_scope=$(sync_header X-Reims-Sync-Scope)
+    case "$sync_status" in
+        304)
+            [ -n "$sync_tag" ] && [ "$sync_tag" = "$(sync_header ETag)" ] &&
+                [ -n "$sync_scope" ] && [ "$sync_scope" = "$(sync_header X-Reims-Sync-Scope "$sync_cache")" ] || return 0
+            ;;
+        200)
+            # Never pair new bytes with the previous validator after interruption.
+            rm -f "$sync_cache" && mv -f "$sync_remote.next" "$sync_remote" &&
+                mv -f "$sync_headers" "$sync_cache" || return 0
+            ;;
+        *) return 0 ;;
+    esac
     case "$sync_scope" in
         "") ;;
         *[!0-9a-f]*) return 0 ;;
@@ -21,31 +47,30 @@ sync_files() {
     sync_previous="$sync_state"
     [ -f "$sync_state" ] || sync_previous=/dev/null
 
-    if ! find "$SHARE_SYNC"/. -name '.*' ! -name . -prune -o -type f -exec /bin/sh -c '
-        root=$1
+    # Exclude TSV delimiters before passing names to stat. Emit placeholders
+    # for failed batches so an unreadable path cannot be treated as deleted.
+    sync_nl=$(printf '\nx')
+    sync_nl=${sync_nl%x}
+    sync_cr=$(printf '\r')
+    if ! find "$SHARE_SYNC"/. -name '.*' ! -name . -prune -o -type f \
+        ! -path "*$TAB*" ! -path "*$sync_nl*" ! -path "*$sync_cr*" -exec /bin/sh -c '
+        style=$1
         tab=$2
         shift 2
-        newline=$(printf "\nx")
-        newline=${newline%x}
-        cr=$(printf "\r")
-        for file do
-            rel=${file#"$root"/./}
-            case "$rel" in *"$tab"*|*"$newline"*|*"$cr"*) continue ;; esac
-            row=$(stat -f "%m${tab}%z${tab}%Fm:%Fc:%i:%z" "$file") || {
-                # An unreadable file cannot confirm a deletion.
-                printf "\t\t\t%s\n" "$rel"
-                continue
-            }
-            printf "%s\t%s\n" "$row" "$rel"
-        done
-    ' sh "$SHARE_SYNC" "$TAB" {} + > "$sync_local" 2>/dev/null; then
+        if [ "$style" = gnu ]; then
+            TZ=UTC stat -c "%Y${tab}%s${tab}%y:%z:%i:%s${tab}%n" "$@" && exit 0
+        else
+            stat -f "%m${tab}%z${tab}%Fm:%Fc:%i:%z${tab}%N" "$@" && exit 0
+        fi
+        printf "\t\t\t%s\n" "$@"
+    ' sh "$sync_stat" "$TAB" {} + > "$sync_local" 2>/dev/null; then
         return 0
     fi
 
     # A missing path is a deletion only after a confirmed pair has existed.
     # If the remaining copy changed, preserve it using the usual copy rules.
-    awk -F '\t' -v extended="$sync_scope" '
-        BEGIN { OFS = FS }
+    SYNC_PREFIX="$SHARE_SYNC/./" awk -F '\t' -v extended="$sync_scope" '
+        BEGIN { OFS = FS; prefix = ENVIRON["SYNC_PREFIX"] }
         FILENAME == ARGV[1] {
             previousLocal[$4] = $1; previousRemote[$4] = $2; state[$4] = $3; paths[$4] = 1
         }
@@ -56,8 +81,10 @@ sync_files() {
             }
         }
         FILENAME == ARGV[3] && $4 != "" {
-            if ($3 == "") { unreadable[$4] = 1; next }
-            localTime[$4] = $1; localSize[$4] = $2; local[$4] = $3; paths[$4] = 1
+            if (index($4, prefix) != 1) exit 1
+            p = substr($4, length(prefix) + 1)
+            if ($3 == "") { if (!(p in local)) unreadable[p] = 1; next }
+            localTime[p] = $1; localSize[p] = $2; local[p] = $3; paths[p] = 1
         }
         END {
             for (p in paths) {
@@ -126,12 +153,16 @@ sync_request() {
 }
 
 sync_header() {
-    awk -v name="$1:" 'tolower($1) == tolower(name) { sub(/\r$/, "", $2); print $2; exit }' "$sync_headers"
+    awk -v name="$1:" 'tolower($1) == tolower(name) { sub(/\r$/, "", $2); print $2; exit }' "${2:-$sync_headers}"
 }
 
 sync_guest_root_id() {
-    [ -d "$SHARE_SYNC" ] && [ ! -L "$SHARE_SYNC" ] &&
+    [ -d "$SHARE_SYNC" ] && [ ! -L "$SHARE_SYNC" ] || return 1
+    if [ "$sync_stat" = gnu ]; then
+        TZ=UTC stat -c '%d-%i-%W' "$SHARE_SYNC" 2>/dev/null
+    else
         stat -f '%d-%i-%B' "$SHARE_SYNC" 2>/dev/null
+    fi
 }
 
 sync_guest_revision() {
@@ -142,7 +173,11 @@ sync_guest_revision() {
         sync_check=${sync_check%/*}
     done
     if [ -f "$1" ]; then
-        stat -f '%Fm:%Fc:%i:%z' "$1" 2>/dev/null
+        if [ "$sync_stat" = gnu ]; then
+            TZ=UTC stat -c '%y:%z:%i:%s' "$1" 2>/dev/null
+        else
+            stat -f '%Fm:%Fc:%i:%z' "$1" 2>/dev/null
+        fi
     elif [ ! -e "$1" ]; then
         printf '%s\n' '-'
     fi
@@ -154,6 +189,10 @@ sync_record() {
 }
 
 sync_apply_file() {
+    # Do not spawn stat or urlencode for deferred migration checks.
+    if [ "$sync_op" = verify ] && [ "$sync_verify_left" -le 0 ]; then
+        return 0
+    fi
     case "/$sync_rel/" in //*|*/../*|*/./*|*//*) return ;; esac
     sync_target="$SHARE_SYNC/$sync_rel"
     [ "$(sync_guest_revision "$sync_target")" = "$sync_guest_rev" ] || return 0
@@ -199,12 +238,15 @@ sync_apply_file() {
     case "$sync_op" in
         download)
             sync_part="$TMP_DIR/sync-download.part"
-            if sync_request -fsS --connect-timeout 10 --speed-time 30 --speed-limit 1024 "$@" -D "$sync_headers" -o "$sync_part" "$sync_url" 2>/dev/null; then
+            if sync_request -fsS --connect-timeout 10 --speed-time 30 --speed-limit 1024 ${1+"$@"} -D "$sync_headers" -o "$sync_part" "$sync_url" 2>/dev/null; then
                 sync_download_digest=""
                 if [ -n "$sync_scope" ]; then
                     sync_download_digest=$(hash_file "$sync_part")
                 fi
-                if sync_stamp=$(TZ=UTC date -r "$(sync_header X-File-Mtime)" '+%Y%m%d%H%M.%S' 2>/dev/null); then
+                sync_mtime=$(sync_header X-File-Mtime)
+                if [ "$sync_stat" = gnu ]; then
+                    TZ=UTC touch -d "@$sync_mtime" "$sync_part" 2>/dev/null || true
+                elif sync_stamp=$(TZ=UTC date -r "$sync_mtime" '+%Y%m%d%H%M.%S' 2>/dev/null); then
                     TZ=UTC touch -t "$sync_stamp" "$sync_part" 2>/dev/null || true
                 fi
                 if [ "$(sync_guest_revision "$sync_target")" = "$sync_guest_rev" ] &&
@@ -218,7 +260,7 @@ sync_apply_file() {
             if [ -n "$sync_scope" ] && [ "$sync_host_rev" = - ]; then
                 set -- "$@" -H 'If-None-Match: *'
             fi
-            if sync_request -fsS --connect-timeout 10 --speed-time 30 --speed-limit 1024 "$@" -X PUT --data-binary "@$sync_target" -D "$sync_headers" -o /dev/null \
+            if sync_request -fsS --connect-timeout 10 --speed-time 30 --speed-limit 1024 ${1+"$@"} -X PUT --data-binary "@$sync_target" -D "$sync_headers" -o /dev/null \
                 "$sync_url&mtime=$sync_guest_time" 2>/dev/null &&
                [ -n "$sync_scope" ] && sync_uploaded_rev=$(sync_guest_revision "$sync_target") &&
                [ -n "$sync_uploaded_rev" ] && [ "$sync_uploaded_rev" != - ]; then
@@ -229,7 +271,6 @@ sync_apply_file() {
             ;;
         verify)
             # Bound initial migration work when adopting pre-existing copies.
-            [ "$sync_verify_left" -gt 0 ] || return 0
             sync_verify_left=$((sync_verify_left - 1))
             if sync_request -fsS -m 15 "$@" -I -D "$sync_headers" -o /dev/null "$sync_url&sha256=1" 2>/dev/null; then
                 sync_host_hash=$(sync_header X-Reims-File-SHA256)

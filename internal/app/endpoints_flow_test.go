@@ -181,3 +181,14 @@ func TestSSHHostAliasSeparatesDrivers(t *testing.T) {
 		t.Fatal("ssh config block keys collide across drivers")
 	}
 }
+
+func TestLoopbackADBShellWithoutSDK(t *testing.T) {
+	ep := driver.VMEndpoint{Kind: driver.EndpointADB, Serial: "127.0.0.1:5555", Ready: true}
+	spec, err := buildEndpointLaunch("android", ep, "shell", lookPathOnly())
+	if err != nil || len(spec.args) != 4 || spec.args[2] != "adb-shell" || spec.args[3] != ep.Serial {
+		t.Fatalf("launch %+v: %v", spec, err)
+	}
+	if line, err := endpointCommandLine(ep); err != nil || line != "reims-go adb-shell "+ep.Serial {
+		t.Fatalf("%q: %v", line, err)
+	}
+}

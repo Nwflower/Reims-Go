@@ -2,38 +2,161 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/corectl"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
+// Only absence permits a legacy handoff. A rejection or ambiguous delivery
+// must never replay the same operation through a second transport.
+func forwardCore(ctx context.Context, call func(*corectl.Client) error, legacy func() (bool, error)) (bool, error) {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return false, nil
+	}
+	client, err := corectl.Discover(ctx, InstanceID)
+	if errors.Is(err, corectl.ErrNotRunning) {
+		return legacy()
+	}
+	if err != nil {
+		return false, err
+	}
+	defer client.Close()
+	allowForeground(client.Info.PID)
+	return true, call(client)
+}
+
+// TakeoverOrForward leaves a live legacy desktop in charge after either
+// refusal or failure. If it vanished, the final Core startup arbitration
+// still has to claim the legacy mutex before opening the data folder.
+func TakeoverOrForward(legacyPID uint32, launch WindowArgs, takeover func(uint32, []string, func() uint32) (bool, error), report func(error)) (bool, error) {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return false, nil
+	}
+	relaunch := launch
+	relaunch.TakeoverRelaunch = true
+	taken, err := takeover(legacyPID, relaunch.Args(), DesktopWindowPID)
+	if taken {
+		return true, nil
+	}
+	if err != nil {
+		report(err)
+	}
+	if legacyPID == 0 {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return ForwardSecondInstance(ctx, launch.Args())
+}
+
+// ForwardSecondInstance reports whether an existing desktop handled args.
+func ForwardSecondInstance(ctx context.Context, args []string) (bool, error) {
+	return forwardSecond(ctx, args, func() (bool, error) { return legacyHandoff(args) })
+}
+
+func forwardSecond(ctx context.Context, args []string, legacy func() (bool, error)) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return forwardCore(ctx, func(c *corectl.Client) error {
+		w, ok := ParseWindowArgs(args)
+		if !ok {
+			return errors.New("invalid desktop launch arguments")
+		}
+		if w.StartVM != "" || w.ResumeVM != "" || w.CloseVM != "" || w.DataRoot != "" {
+			if err := dataroot.CheckDesktopRoot(c.Info.DataRoot, w.DataRoot); err != nil {
+				return err
+			}
+			w.DataRoot = c.Info.DataRoot
+			args = w.Args()
+		}
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		return c.SecondInstance(ctx, corectl.SecondInstance{Args: args, WorkingDirectory: wd})
+	}, legacy)
+}
+
+func DesktopWindowPID() uint32 {
+	pid, _ := desktopOwner(context.Background())
+	return pid
+}
+
+// Only an explicit absence permits a stateful command to run locally.
+func desktopOwner(ctx context.Context) (uint32, error) {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return 0, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	c, err := corectl.Discover(ctx, InstanceID)
+	if errors.Is(err, corectl.ErrNotRunning) {
+		return windowPID(findWindow()), nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer c.Close()
+	return c.Info.PID, nil
+}
+
+func vmQuery(args []string) bool {
+	switch args[0] {
+	case "list":
+		return true
+	case "migrate":
+		return vmMigrateQuery(args[1:])
+	case "autoinstall":
+		if len(args) > 1 {
+			return autoInstallQuery(args[1])
+		}
+	}
+	return false
+}
+
+func vmMutation(args []string) bool {
+	// native-handoff owns its shared-to-exclusive transition.
+	return args[0] != "native-handoff" && !vmQuery(args)
+}
+
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
+		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|fyrun-probe|migrate|native-handoff|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
 	}
 	ctx := context.Background()
+	if vmMutation(args) {
+		release, err := config.AcquireVMMutation(cfg.DataRoot, "cli vm "+args[0])
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 
 	switch args[0] {
+	case "fyrun-probe":
+		return probeMacOSFyRun(ctx, cfg, loc, args[1:])
+	case "migrate":
+		return cmdVMMigrate(ctx, cfg, loc, args[1:])
 	case "provision":
 		return cmdVMMacOSProvision(ctx, cfg, loc, args[1:])
 	case "autoinstall":
 		return cmdVMAutoInstall(cfg, loc, args[1:])
 	case "list":
-		svc, closeService, err := openCLILifecycle(cfg)
-		if err != nil {
-			return err
-		}
-		defer closeService()
-		vms, err := svc.List(ctx)
+		vms, err := listReadOnlyVMs(ctx, cfg)
 		if len(vms) == 0 {
 			if err != nil {
 				return err
@@ -54,6 +177,8 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 			return err
 		}
 		return startVMWithWait(ctx, cfg, driverID, name, viaWindow, wait, headless)
+	case "native-handoff":
+		return vmNativeHandoff(ctx, cfg, args[1:])
 	case "watch-install":
 		driverID, name, headless, err := parseVMWatchInstallArgs(args)
 		if err != nil {
@@ -287,7 +412,7 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 		if strings.TrimSpace(*macFlags.diskMode) != "" || strings.TrimSpace(*macFlags.diskCache) != "" {
 			return fmt.Errorf("--disk-mode and --disk-cache are only supported by the %s driver", driver.BuiltinReimsMacOSDriverID)
 		}
-		if drv.ID() != driver.BuiltinStambhaDriverID && strings.TrimSpace(*disk) != "" {
+		if drv.ID() != driver.BuiltinStambhaDriverID && drv.ID() != driver.BuiltinFyRunArm64DriverID && strings.TrimSpace(*disk) != "" {
 			return fmt.Errorf("--disk is not supported by the %s driver", drv.ID())
 		}
 		req := driver.CreateRequest{
@@ -299,6 +424,12 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 				"memory":    *mem,
 				"disk_size": *diskSize,
 			},
+		}
+		if drv.ID() == driver.BuiltinFyRunArm64DriverID {
+			if strings.TrimSpace(*disk) != "" {
+				delete(req.Options, "disk_size")
+				req.Options["disk"] = *disk
+			}
 		}
 		if drv.ID() == driver.BuiltinStambhaDriverID {
 			delete(req.Options, "disk_size")
@@ -320,7 +451,11 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 			case "gpu":
 				explicitTop["gpu"] = true
 			case "disk", "raw-disk":
-				explicitTop["raw_disk"] = true
+				if drv.ID() == driver.BuiltinFyRunArm64DriverID {
+					explicitTop["disk"] = true
+				} else {
+					explicitTop["raw_disk"] = true
+				}
 			default:
 				if sf, ok := stambhaFlags[f.Name]; ok {
 					explicitTop[sf.option] = true
@@ -439,7 +574,7 @@ func vmSet(ctx context.Context, cfg *config.Config, args []string) error {
 
 func driverSupportsHeadless(driverID string) bool {
 	canon := driver.CanonicalDriverID(strings.TrimSpace(driverID))
-	return canon == "" || canon == driver.BuiltinReimsMacOSDriverID || canon == driver.BuiltinStambhaDriverID
+	return canon == "" || canon == driver.BuiltinReimsMacOSDriverID || canon == driver.BuiltinStambhaDriverID || canon == driver.BuiltinFyRunArm64DriverID
 }
 
 func driverSupportsOptFlag(driverID string) bool {
@@ -493,4 +628,96 @@ func collectStambhaVMFlags(fs *flag.FlagSet, declared map[string]stambhaVMFlag) 
 		}
 	})
 	return options
+}
+
+func vmNativeHandoff(ctx context.Context, cfg *config.Config, args []string) error {
+	const owner = "cli vm native-handoff"
+	release, err := config.AcquireVMMutation(cfg.DataRoot, owner)
+	if err != nil {
+		return err
+	}
+	defer release()
+	fs := flag.NewFlagSet("vm native-handoff", flag.ContinueOnError)
+	agentExe := fs.String("agent-exe", "", "path to reims-native-agent executable")
+	vmmExe := fs.String("vmm-exe", "", "path to fyrun executable")
+	vmmSHA := fs.String("vmm-sha256", "", "optional 64-hex SHA-256 of fyrun")
+	vmName := fs.String("vm-name", "", "VM name")
+	vmDir := fs.String("vm-dir", "", "VM working directory")
+	configPath := fs.String("config", "", "path to fyrun.json")
+	exitHotkey := fs.String("exit-hotkey", "Ctrl+Shift+F12", "native exit menu hotkey")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	svc, closeService, err := openCLILifecycle(cfg)
+	if err != nil {
+		return err
+	}
+	defer closeService()
+	handoffSvc := vmsvc.NewNativeHandoffService(nil, svc)
+	var cleanupErr error
+	err = handoffSvc.HandoffToNativeAgent(ctx, vmsvc.NativeHandoffRequest{
+		DataRoot:   cfg.DataRoot,
+		AgentExe:   *agentExe,
+		VMName:     *vmName,
+		VMDir:      *vmDir,
+		VMMExe:     *vmmExe,
+		VMMSHA256:  *vmmSHA,
+		ConfigPath: *configPath,
+		ExitHotkey: *exitHotkey,
+		FreezeNewStarts: func() (func(), error) {
+			// Never drain our own reader. ExecuteHandoff re-enumerates all VMs
+			// under the exclusive freeze before it can issue a proof.
+			release()
+			limit, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			thaw, err := config.FreezeVMAdmission(limit, cfg.DataRoot, owner)
+			if err != nil {
+				return nil, err
+			}
+			return func() { cleanupErr = thaw() }, nil
+		},
+		CommitShellQuit: func() error {
+			return nil
+		},
+	})
+	return errors.Join(err, cleanupErr)
+}
+
+func createMacOSVMFyRun(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, waitAfterStart, headlessStart, viaWindow bool) error {
+	var rep host.Report
+	if strings.EqualFold(strings.TrimSpace(in.Defaults), "recommended") {
+		rep = host.Inspect(cfg.DataRoot)
+	}
+	opts, err := resolveMacOSCreateOpts(in, rep, loc, true, false)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(opts)
+	optMap := map[string]any{}
+	if err == nil {
+		err = json.Unmarshal(raw, &optMap)
+	}
+	if err != nil {
+		return err
+	}
+	mgr, router, err := openCLIPluginManager(cfg, false)
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+	drv, err := router.DriverByID(driver.BuiltinReimsMacOSDriverID)
+	if err != nil {
+		return err
+	}
+	if err := drv.Create(ctx, driver.CreateRequest{DriverID: drv.ID(), Name: opts.Name, Dir: opts.Dir, Options: optMap}, os.Stdout, os.Stderr); err != nil {
+		return err
+	}
+	mgr.Close()
+	if startAfterCreate {
+		if err := startVMWithWait(ctx, cfg, driver.BuiltinReimsMacOSDriverID, in.Name, viaWindow, waitAfterStart, headlessStart); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("\n%s\n%s\n%s\n%s\n", i18n.T(loc, "vm.install_guide.title"), i18n.T(loc, "vm.install_guide.step1"), i18n.T(loc, "vm.install_guide.step2"), i18n.T(loc, "vm.install_guide.step3", in.Name))
+	return nil
 }

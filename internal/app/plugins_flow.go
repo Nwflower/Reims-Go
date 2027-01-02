@@ -3,13 +3,13 @@ package app
 import (
 	"context"
 	"errors"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/downloader"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/fetch"
@@ -18,15 +18,37 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
+	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/service/guestlink"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 const pluginInitTimeout = 30 * time.Second
+
+func fyRunConsole(endpoint string) console.FyRunClient {
+	return fyrun.ConsoleClient{Endpoint: endpoint}
+}
+
+func newComputerUseService(resolve func(context.Context, string) string) builtin.ComputerUseService {
+	return console.NewManagerWithResolver(resolve).WithFyRun(fyRunConsole)
+}
+
+func liveFyRunPID(dir string) int {
+	state, _ := (fyrun.Manager{}).InspectRunning(dir)
+	return state.PID
+}
+
+func resolveFyRunConsole(_ context.Context, dir string) (string, bool) {
+	if liveFyRunPID(dir) == 0 {
+		return "", false
+	}
+	return fyrun.ControlEndpoint(dir), true
+}
 
 func (a *App) currentPlugins() pluginGeneration {
 	a.mu.Lock()
@@ -45,7 +67,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	// chosen folder, and a read-only folder must not be written; the app runs
 	// without a plugin manager then (see startup).
 	a.mu.Lock()
-	if a.shell.shuttingDown || a.shell.migratingData || a.needsSetup || a.root.ReadOnly || a.cfg == nil {
+	if a.shell.shuttingDown || !a.dataRootUsableLocked() || a.cfg == nil {
 		a.mu.Unlock()
 		return
 	}
@@ -56,7 +78,8 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	dataRoot := a.cfg.DataRoot
 	safeMode := a.shell.launch.SafeMode
 	rootGen := a.shell.dataRootGen
-	initLifeCtx, initCancel := context.WithCancel(a.baseCtx())
+	traceRoot := a.hostAPI.traceRootLocked(rootGen)
+	initLifeCtx, initCancel := context.WithCancel(a.baseCtxLocked())
 	next := &pluginGeneration{lifetime: initLifeCtx, cancelPlugins: initCancel}
 	a.shell.initializing = next
 	a.mu.Unlock()
@@ -77,6 +100,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		a.emitLog("plugin", "Could not migrate macOS guest state: "+err.Error())
 		return
 	}
+	policyReady := make(chan struct{})
 	var mgr *plugin.Manager
 	var drvRouter *driver.Router
 	mgr, drvRouter, err := builtin.BootstrapKernel(builtin.KernelBootstrapOptions{
@@ -91,10 +115,12 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		},
 		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
 			// Outgoing sidecars must never inherit a replacement manager.
-			return a.hostAPISvc().Handlers(mgr, pluginID)
+			return a.hostAPISvc().handlers(mgr, pluginID, traceRoot)
 		},
 		OnSettingsChanged: func(pluginID, vmName string) {
-			a.onPluginSettingsChanged(pluginID, vmName)
+			if a.currentPlugins().pluginMgr == mgr {
+				a.onPluginSettingsChanged(pluginID, vmName)
+			}
 		},
 		OnSidecarStopped: func(pluginID string) {
 			// A plugin that held a key or a pointer button in a guest can no
@@ -103,25 +129,37 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		},
 		VMInventories: guest.VMInventories(),
 		Callbacks: builtin.HostCallbacks{
-			GetConfig: a.runtimeConfig,
+			NewComputerUseService:  newComputerUseService,
+			ResolveConsoleEndpoint: resolveFyRunConsole,
+			GetConfig:              a.runtimeConfig,
 			Log: func(source, line string) {
 				a.emitLog(source, line)
 			},
 			EnsureGuestTools: func() (*guesttools.Server, int, error) {
 				srv, port, created, err := a.startGuestToolsServer()
 				if err == nil && created {
-					// A fresh server knows no VM tokens: at startup and when the
-					// plugin is switched back on, re-register configured VMs.
-					go a.registerVMsWithBridge(initLifeCtx, srv, port)
+					go func() {
+						select {
+						case <-initLifeCtx.Done():
+							return
+						case <-policyReady:
+							if a.currentPlugins().pluginMgr == mgr {
+								a.registerVMsWithBridge(initLifeCtx, srv, port, guestRoot{dataRoot, rootGen, guestlink.Observation()})
+							}
+						}
+					}()
 				}
 				return srv, port, err
 			},
 			StopGuestTools: a.stopGuestTools,
-			LoadAndRegisterGuestTools: func(srv *guesttools.Server, port int, dir, name string) (guesttools.VMConfig, error) {
+			LoadAndRegisterGuestTools: func(srv *guesttools.Server, _ int, dir, name string) (guesttools.VMConfig, error) {
+				if _, ok := (guestRoot{dataRoot, rootGen, guestlink.Observation()}).snapshot(a, srv); !ok {
+					return guesttools.VMConfig{}, os.ErrNotExist
+				}
 				epoch := a.vmDeleteEpoch(name)
 				// The start hook can receive a directory read before the VM was deleted.
 				if epoch != 0 {
-					vms, err := a.listVMsInternal(initLifeCtx)
+					vms, err := recheckVMs(a, initLifeCtx)
 					if err != nil {
 						return guesttools.VMConfig{}, err
 					}
@@ -131,7 +169,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 						return guesttools.VMConfig{}, os.ErrNotExist
 					}
 				}
-				return a.loadAndRegisterNetworkGuestTools(srv, port, dir, name, epoch)
+				return a.loadAndRegisterNetworkGuestTools(srv, guestlink.Port(srv), dir, name, epoch)
 			},
 			OnIMEText: func(target host.IMETarget, text string) {
 				go a.injectRemoteText(target.VMName, target.VMDir, text)
@@ -157,7 +195,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 			},
 			StopPacketBridges: a.closePacketBridges,
 			OnInstallGuidesChanged: func() {
-				a.emitStateChanged()
+				a.emitStateChangedScope("vm")
 			},
 			SyncInstallGuides: func() {
 				a.wakePoll()
@@ -180,8 +218,8 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		if err := stateTable.Report(driver.ReportedStateFromPlugin(rep)); err != nil {
 			return err
 		}
-		a.wakePoll()
-		a.emitStateChanged()
+		signalPoll(a)
+		a.emitStateChangedScope("vm")
 		return nil
 	})
 	mgr.Broker().SetVMExitHandler(func(string, string) { a.wakePoll() })
@@ -207,17 +245,17 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		a.syncLocales()
 		a.stopAgentSessionsForInactivePlugins(mgr)
 		a.wakePoll()
-		a.emitStateChanged()
+		a.emitStateChangedScope("plugins")
 	})
 
 	reconcileCtx, reconcileCancel := context.WithTimeout(initLifeCtx, pluginInitTimeout)
 	defer reconcileCancel()
 
 	a.mu.Lock()
-	if reason := a.pluginInitAbortReasonLocked(rootGen, reconcileCtx.Err()); reason != "" {
+	if reason, canceledByCaller := a.pluginInitAbortLocked(rootGen, reconcileCtx.Err(), initLifeCtx.Err()); reason != "" {
 		a.mu.Unlock()
 		a.emitLog("plugin", "Plugin initialization aborted before reconcile ("+reason+")")
-		mgr.Close()
+		closeAbortedPlugins(mgr, canceledByCaller)
 		return
 	}
 	next.pluginMgr = mgr
@@ -228,19 +266,20 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	mgr.Registry().Reconcile(reconcileCtx)
 
 	a.mu.Lock()
-	if reason := a.pluginInitAbortReasonLocked(rootGen, reconcileCtx.Err()); reason != "" {
+	if reason, canceledByCaller := a.pluginInitAbortLocked(rootGen, reconcileCtx.Err(), initLifeCtx.Err()); reason != "" {
 		a.mu.Unlock()
 		a.emitLog("plugin", "Plugin initialization aborted after reconcile ("+reason+")")
-		mgr.Close()
+		closeAbortedPlugins(mgr, canceledByCaller)
 		return
 	}
 	previous := a.pluginGeneration
 	next.controlGen = previous.controlGen
 	a.pluginGeneration = *next
 	published = true
+	close(policyReady)
 	a.driverRouter = drvRouter
 	a.vmStateTable = stateTable
-	a.lifecycleSvc = vmlifecycle.New(mgr.Registry(), drvRouter, a.startHookPayload)
+	a.lifecycleSvc = vmlifecycle.New(mgr.Registry(), drvRouter, a.startHookPayload).WithSidecarCall(mgr.CallSidecar)
 	a.shell.runtimeKinds = kindReg
 	a.bumpControlGenLocked()
 	a.shell.finishReloadLocked()
@@ -256,13 +295,17 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	restoreCancel()
 
 	a.mu.Lock()
-	abortedReason := a.pluginInitAbortReasonLocked(rootGen, initLifeCtx.Err())
+	lifeErr := initLifeCtx.Err()
+	abortedReason, canceledByCaller := a.pluginInitAbortLocked(rootGen, lifeErr, lifeErr)
 	if abortedReason == "" && a.pluginMgr != mgr {
 		abortedReason = "superseded"
 	}
 	a.mu.Unlock()
 	if abortedReason != "" {
 		a.emitLog("plugin", "Plugin post-init skipped ("+abortedReason+")")
+		if canceledByCaller {
+			mgr.CancelBoot()
+		}
 		return
 	}
 	mgr.MarkBootComplete()
@@ -272,22 +315,36 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	a.startPluginControlServer()
 }
 
-func (a *App) pluginInitAbortReasonLocked(rootGen uint64, ctxErr error) string {
+func closeAbortedPlugins(mgr *plugin.Manager, canceledByCaller bool) {
+	if canceledByCaller {
+		mgr.CancelBoot()
+	}
+	mgr.Close()
+}
+
+func (a *App) pluginInitAbortLocked(rootGen uint64, ctxErr, lifeErr error) (string, bool) {
+	// Freeze the cause before Close runs disposal callbacks that can cancel the lifetime.
+	if errors.Is(ctxErr, context.DeadlineExceeded) || errors.Is(lifeErr, context.DeadlineExceeded) {
+		return context.DeadlineExceeded.Error(), false
+	}
+	canceledByCaller := errors.Is(lifeErr, context.Canceled)
 	switch {
 	case a.shell.shuttingDown:
-		return "shutting_down"
+		return "shutting_down", true
 	case a.shell.migratingData:
-		return "migrating"
+		return "migrating", canceledByCaller
 	case a.needsSetup:
-		return "setup_required"
+		return "setup_required", canceledByCaller
 	case a.root.ReadOnly:
-		return "read_only"
+		return "read_only", canceledByCaller
 	case a.shell.dataRootGen != rootGen:
-		return "data_root_changed"
+		return "data_root_changed", canceledByCaller
+	case lifeErr != nil:
+		return lifeErr.Error(), canceledByCaller
 	case ctxErr != nil:
-		return ctxErr.Error()
+		return ctxErr.Error(), false
 	default:
-		return ""
+		return "", false
 	}
 }
 
@@ -543,7 +600,7 @@ func (a *App) syncClipboardPolicies() {
 		return
 	}
 	globalVals := mgr.GetSettings(builtin.IDClipboard, "", false)
-	gt.SetGlobalClipboardPolicy(clipboardPolicyFromMap(globalVals))
+	gt.SetGlobalClipboardPolicy(guestlink.ClipboardPolicy(globalVals))
 }
 
 func (a *App) normalizeVMKey(vmRef string) string {
@@ -558,6 +615,9 @@ func (a *App) normalizeVMKey(vmRef string) string {
 }
 
 func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
+	if pluginID == builtin.IDGuestTools && vmName != "" {
+		applyGuestChoice(a, driver.NormalizeVMKey(vmName))
+	}
 	a.syncInputFilters()
 	if pluginID == builtin.IDClipboard {
 		a.syncClipboardPolicies()
@@ -580,54 +640,7 @@ func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 			}
 		}
 	}
-	a.emitStateChanged()
-}
-
-func clipboardPolicyFromMap(vals map[string]any) guesttools.ClipboardPolicy {
-	p := guesttools.DefaultClipboardPolicy()
-	if v, ok := vals["enabled"].(bool); ok {
-		p.Enabled = v
-	}
-	if v, ok := vals["direction"].(string); ok && v != "" {
-		p.Direction = guesttools.ClipboardDirection(v)
-	}
-	if v, ok := vals["sync_images"].(bool); ok {
-		p.SyncImages = v
-	}
-	switch v := vals["max_image_mb"].(type) {
-	case float64:
-		if v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
-			mb := int(math.Round(v))
-			if mb < 1 {
-				mb = 1
-			}
-			if mb > 16 {
-				mb = 16
-			}
-			p.MaxImageBytes = mb << 20
-		}
-	case int:
-		if v > 0 {
-			if v > 16 {
-				v = 16
-			}
-			p.MaxImageBytes = v << 20
-		}
-	}
-	if v, ok := vals["sync_files"].(bool); ok {
-		p.SyncFiles = v
-	}
-	var fileMB float64
-	switch v := vals["max_file_mb"].(type) {
-	case int:
-		fileMB = float64(v)
-	case float64:
-		fileMB = v
-	}
-	if fileMB > 0 && !math.IsInf(fileMB, 0) {
-		p.MaxFileBytes = int(math.Round(min(max(fileMB, guesttools.MinClipboardMaxFileMB), guesttools.MaxClipboardMaxFileMB))) << 20
-	}
-	return p
+	a.emitStateChangedScope("plugins")
 }
 
 func (a *App) ListDrivers() []driver.DriverSummary {
@@ -689,7 +702,7 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 		return err
 	}
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }
 
@@ -709,7 +722,7 @@ func (a *App) restoreAppleVM(ctx context.Context, router *driver.Router, drv dri
 	a.selectionMu.Unlock()
 	defer func() {
 		a.wakePoll()
-		a.emitStateChanged()
+		a.emitStateChangedScope("vm")
 	}()
 	err := drv.Create(ctx, req, w, w)
 	a.tasks.mgr.finish(id, req.Name, err)

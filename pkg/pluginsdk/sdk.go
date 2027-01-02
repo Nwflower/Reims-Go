@@ -45,6 +45,7 @@ type Handler func(ctx context.Context, params json.RawMessage) (any, error)
 
 // InitInfo contains initialization data received from the host during handshake.
 type InitInfo struct {
+	Sandbox   string `json:"sandbox,omitempty"`
 	PluginID  string `json:"pluginId"`
 	PluginAPI string `json:"pluginApi"`
 	UIAPI     string `json:"uiApi,omitempty"`
@@ -94,13 +95,15 @@ type envelope struct {
 // Server runs inside a Sidecar executable, serving host requests over stdin/stdout
 // and issuing reverse Host API calls back to Reims-Go.
 type Server struct {
-	in  *bufio.Reader
-	out io.Writer
+	inbound pluginproto.Inflight
+	done    chan struct{}
+	in      *bufio.Reader
+	out     io.Writer
 
 	mu              sync.Mutex
 	handlers        map[string]Handler
 	pending         map[string]chan envelope
-	writeMu         sync.Mutex
+	writing         chan struct{}
 	nextID          atomic.Uint64
 	initInfo        InitInfo
 	caps            map[string]any
@@ -115,6 +118,8 @@ func New() *Server {
 // NewWithIO creates a Sidecar SDK server over custom streams (useful for tests).
 func NewWithIO(r io.Reader, w io.Writer) *Server {
 	s := &Server{
+		done:     make(chan struct{}),
+		writing:  make(chan struct{}, 1),
 		in:       bufio.NewReaderSize(r, 64*1024),
 		out:      w,
 		handlers: make(map[string]Handler),
@@ -339,6 +344,14 @@ func (s *Server) callFeature(ctx context.Context, method string, params, out any
 // CallHost invokes a reverse Host API method on Reims-Go (e.g. "host/notify",
 // "host/vm.spawn", "host/vm.stop", "host/audit").
 func (s *Server) CallHost(ctx context.Context, method string, params any, out any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-s.done:
+		return io.ErrClosedPipe
+	default:
+	}
 	idStr := strconv.FormatUint(s.nextID.Add(1), 10)
 	var rawParams json.RawMessage
 	if params != nil {
@@ -350,15 +363,16 @@ func (s *Server) CallHost(ctx context.Context, method string, params any, out an
 	}
 	ch := make(chan envelope, 1)
 	s.mu.Lock()
-	s.pending[idStr] = ch
+	key := pluginproto.RequestKey(json.RawMessage(idStr))
+	s.pending[key] = ch
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		delete(s.pending, idStr)
+		delete(s.pending, key)
 		s.mu.Unlock()
 	}()
 
-	if err := s.writeFrame(envelope{
+	if err := s.writeRequest(ctx, envelope{
 		JSONRPC: "2.0",
 		ID:      json.RawMessage(idStr),
 		Method:  method,
@@ -375,13 +389,22 @@ func (s *Server) CallHost(ctx context.Context, method string, params any, out an
 			return json.Unmarshal(resp.Result, out)
 		}
 		return nil
+	case <-s.done:
+		return io.ErrClosedPipe
 	case <-ctx.Done():
+		// The peer may have stopped reading. Do not hold the canceled caller.
+		go s.writeFrame(cancelFrame(json.RawMessage(idStr)))
 		return ctx.Err()
 	}
 }
 
 // Serve runs the JSON-RPC frame loop until EOF or `plugin/shutdown`.
 func (s *Server) Serve(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer close(s.done)
+	defer cancel()
+	// Bound outstanding protocol errors even if stdout stops draining.
+	invalid := make(chan struct{}, 8)
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -397,6 +420,21 @@ func (s *Server) Serve(ctx context.Context) error {
 		if err := json.Unmarshal(frame, &env); err != nil {
 			continue
 		}
+		if env.Method != "" && pluginproto.InvalidRequestID(env.ID) {
+			select {
+			case invalid <- struct{}{}:
+				go func() {
+					defer func() { <-invalid }()
+					_ = s.writePayload([]byte(pluginproto.InvalidIDResponse))
+				}()
+			default:
+			}
+			continue
+		}
+		if env.Method == pluginproto.CancelRequest {
+			s.inbound.Cancel(env.Params)
+			continue
+		}
 		if env.Method == "plugin/shutdown" {
 			return nil
 		}
@@ -406,11 +444,15 @@ func (s *Server) Serve(ctx context.Context) error {
 			continue
 		}
 		if env.Method != "" {
-			go s.dispatch(ctx, env)
+			call, done, ok := s.inbound.Start(ctx, env.ID)
+			if !ok {
+				return errors.New("duplicate in-flight RPC ID")
+			}
+			go func() { defer done(); s.dispatch(call, env) }()
 			continue
 		}
 		if len(env.ID) > 0 {
-			key := strings.TrimSpace(string(env.ID))
+			key := pluginproto.RequestKey(env.ID)
 			s.mu.Lock()
 			ch := s.pending[key]
 			s.mu.Unlock()
@@ -463,12 +505,70 @@ func (s *Server) dispatch(ctx context.Context, env envelope) {
 	})
 }
 
+func cancelFrame(id json.RawMessage) envelope {
+	p, _ := json.Marshal(pluginproto.CancelParams{ID: id})
+	return envelope{JSONRPC: "2.0", Method: pluginproto.CancelRequest, Params: p}
+}
+
+// Admit one writer before starting I/O. A canceled waiter never writes.
+// An io.Writer may block inside a frame. Leave that single writer responsible
+// for completing the frame and immediately following it with cancellation.
+func (s *Server) writeRequest(ctx context.Context, env envelope) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.done:
+		return io.ErrClosedPipe
+	case s.writing <- struct{}{}:
+	}
+	written := make(chan error)
+	go func() {
+		defer func() { <-s.writing }()
+		if ctx.Err() != nil {
+			return
+		}
+		err := s.writeLocked(env)
+		select {
+		case written <- err:
+		case <-ctx.Done():
+			if err == nil {
+				_ = s.writeLocked(cancelFrame(env.ID))
+			}
+		case <-s.done:
+		}
+	}()
+	select {
+	case err := <-written:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.done:
+		return io.ErrClosedPipe
+	}
+}
+
 func (s *Server) writeFrame(env envelope) error {
 	b, err := json.Marshal(env)
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	return s.writePayload(b)
+}
+
+func (s *Server) writePayload(payload []byte) error {
+	select {
+	case <-s.done:
+		return io.ErrClosedPipe
+	case s.writing <- struct{}{}:
+	}
+	defer func() { <-s.writing }()
+	return pluginproto.WriteFrame(s.out, payload)
+}
+
+func (s *Server) writeLocked(env envelope) error {
+	b, err := json.Marshal(env)
+	if err != nil {
+		return err
+	}
 	return pluginproto.WriteFrame(s.out, b)
 }

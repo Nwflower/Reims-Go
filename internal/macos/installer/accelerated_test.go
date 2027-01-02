@@ -42,7 +42,7 @@ func TestVerifyRecoveryPartitionRealImage(t *testing.T) {
 	if p == "" {
 		t.Skip("set REIMS_GO_TEST_OFFLINE_IMG to verify a real offline installer image")
 	}
-	if !verifyRecoveryPartition(p) {
+	if !verifyRecoveryPartition(t.Context(), p) {
 		t.Fatalf("verifyRecoveryPartition(%s) = false, want true", p)
 	}
 }

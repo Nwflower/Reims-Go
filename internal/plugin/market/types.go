@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/fetch"
@@ -100,18 +101,18 @@ type MarketIndex struct {
 	Withdrawn []MarketWithdrawal `json:"withdrawn,omitempty"`
 }
 
-// EmbeddedFallbackMarketIndex is shipped as a zero-network fallback (§9).
-var EmbeddedFallbackMarketIndex MarketIndex
-
-func init() {
-	if err := json.Unmarshal(embeddedMarketFallbackJSON, &EmbeddedFallbackMarketIndex); err != nil {
-		EmbeddedFallbackMarketIndex = MarketIndex{
+// Decode the bundled index only if the market needs its offline fallback.
+var embeddedFallback = sync.OnceValue(func() MarketIndex {
+	var index MarketIndex
+	if err := json.Unmarshal(embeddedMarketFallbackJSON, &index); err != nil {
+		return MarketIndex{
 			Schema:    1,
 			UpdatedAt: "2026-11-30T00:00:00Z",
 			Plugins:   []MarketEntry{},
 		}
 	}
-}
+	return index
+})
 
 // MarketCatalogItem pairs a MarketEntry with local install/compatibility state.
 type MarketCatalogItem struct {

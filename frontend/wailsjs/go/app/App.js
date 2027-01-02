@@ -670,6 +670,10 @@ export function StartVM(arg1, arg2) {
   return window['go']['app']['App']['StartVM'](arg1, arg2);
 }
 
+export function StartVMNativeMode(arg1, arg2) {
+  return window['go']['app']['App']['StartVMNativeMode'](arg1, arg2);
+}
+
 export function StopAgentSession(arg1, arg2) {
   return window['go']['app']['App']['StopAgentSession'](arg1, arg2);
 }

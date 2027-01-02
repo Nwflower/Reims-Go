@@ -128,7 +128,7 @@ func (s *Server) handleFolderWebDAV(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-func (s *Server) folderDAVHandler(vm *registeredVM, folder ResolvedSharedFolder, prefix string) (*webdav.Handler, error) {
+func (s *Server) folderDAVHandler(vm *vmSnapshot, folder ResolvedSharedFolder, prefix string) (*webdav.Handler, error) {
 	current := func() *registeredVM {
 		live := s.vms[vm.key]
 		if live == nil || live.token != vm.token || live.resolvedFolders[folder.ID] != folder {

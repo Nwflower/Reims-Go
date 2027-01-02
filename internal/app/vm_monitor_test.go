@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
 func TestLogTailDiscardsOversizeLinesAndResumes(t *testing.T) {

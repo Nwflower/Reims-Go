@@ -105,14 +105,14 @@ func TestCloneSecretFallsBackToAuthorizedSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := app.computerUseSecretSetting(mgr, cloneSourceSettingPlugin, cloneVM, "login_password")
+	got, err := app.computerUseSecretSetting(t.Context(), mgr, cloneSourceSettingPlugin, cloneVM, "login_password")
 	if err != nil {
 		t.Fatalf("clone should borrow the source password: %v", err)
 	}
 	if got != "secret-from-source" {
 		t.Fatal("clone did not receive the source secret")
 	}
-	if user := app.computerUseSSHUser(mgr, cloneSourceSettingPlugin, cloneVM); user != "macuser" {
+	if user := app.computerUseSSHUser(t.Context(), mgr, cloneSourceSettingPlugin, cloneVM); user != "macuser" {
 		t.Fatalf("clone SSH user = %q, want the source user", user)
 	}
 
@@ -124,11 +124,11 @@ func TestCloneSecretFallsBackToAuthorizedSource(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, err = app.computerUseSecretSetting(mgr, cloneSourceSettingPlugin, cloneVM, "login_password")
+	got, err = app.computerUseSecretSetting(t.Context(), mgr, cloneSourceSettingPlugin, cloneVM, "login_password")
 	if err != nil || got != "clone-own-password" {
 		t.Fatalf("clone did not receive its own secret: %v", err)
 	}
-	if user := app.computerUseSSHUser(mgr, cloneSourceSettingPlugin, cloneVM); user != "cloneuser" {
+	if user := app.computerUseSSHUser(t.Context(), mgr, cloneSourceSettingPlugin, cloneVM); user != "cloneuser" {
 		t.Fatalf("clone SSH user = %q, want its own value", user)
 	}
 
@@ -140,10 +140,10 @@ func TestCloneSecretFallsBackToAuthorizedSource(t *testing.T) {
 	if err := mgr.SetSettings(cloneSourceSettingPlugin, sourceKey, map[string]any{"allow_ai_access": false}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.computerUseSecretSetting(mgr, cloneSourceSettingPlugin, cloneVM, "login_password"); !errors.Is(err, plugin.ErrSecretEmpty) {
+	if _, err := app.computerUseSecretSetting(t.Context(), mgr, cloneSourceSettingPlugin, cloneVM, "login_password"); !errors.Is(err, plugin.ErrSecretEmpty) {
 		t.Fatalf("revoked source should leave no fallback, got %v", err)
 	}
-	if user := app.computerUseSSHUser(mgr, cloneSourceSettingPlugin, cloneVM); user != "cloneuser" {
+	if user := app.computerUseSSHUser(t.Context(), mgr, cloneSourceSettingPlugin, cloneVM); user != "cloneuser" {
 		t.Fatalf("clone keeps its own SSH user after source revoke, got %q", user)
 	}
 }
@@ -159,7 +159,7 @@ func TestCloneSecretWithoutSourceStaysEmpty(t *testing.T) {
 	if err := writeComputerUseOwnership(cloneVM.Directory, cloneSourceSettingPlugin, cloneVM.Ref().Key(), ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.computerUseSecretSetting(mgr, cloneSourceSettingPlugin, cloneVM, "login_password"); !errors.Is(err, plugin.ErrSecretEmpty) {
+	if _, err := app.computerUseSecretSetting(t.Context(), mgr, cloneSourceSettingPlugin, cloneVM, "login_password"); !errors.Is(err, plugin.ErrSecretEmpty) {
 		t.Fatalf("clone without a source should have no fallback, got %v", err)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 func TestStopListedVMs(t *testing.T) {
@@ -36,7 +37,9 @@ func TestStopListedVMs(t *testing.T) {
 					{Name: "two", State: "running"}, {Name: "saved", State: "suspended"}, {Name: "three", State: "running"},
 				}
 				var calls []string
-				err := stopListedVMs(t.Context(), i18n.ZhCN, func(context.Context) ([]driver.VMListItem, error) {
+				lists := 0
+				err := vmsvc.StopListedVMs(t.Context(), i18n.ZhCN, func(context.Context) ([]driver.VMListItem, error) {
+					lists++
 					return vms, nil
 				}, func(ctx context.Context, vm driver.VMListItem) error {
 					name := vm.Name
@@ -65,12 +68,17 @@ func TestStopListedVMs(t *testing.T) {
 				})
 				want := []string{"one", "two", "three"}
 				if tc.wantErr != "" {
-					want = want[:2]
+					if tc.name != "still running" {
+						want = want[:2]
+					}
 					if err == nil || err.Error() != tc.wantErr {
 						t.Fatalf("error = %v, want %q", err, tc.wantErr)
 					}
 				} else if err != nil {
 					t.Fatal(err)
+				}
+				if (tc.name == "all stopped" || tc.name == "still running") && lists != 2 {
+					t.Fatalf("got %d enumerations, want 2", lists)
 				}
 				if !slices.Equal(calls, want) {
 					t.Fatalf("stop calls = %v, want %v", calls, want)
@@ -158,7 +166,7 @@ func TestForceQuitCancelsDriverCreateBeforeWaiting(t *testing.T) {
 
 func TestForceQuitCancelsCreateWaitingForInstaller(t *testing.T) {
 	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(t.TempDir(), "location.json"))
-	a, _ := newDisplayCtlApp(t, displayCtlFixture{}, false)
+	a, _ := newDisplayCtlApp(t, displayCtlFixture{}, true)
 	const version = "26.7.3"
 	run, _ := a.tasks.installers.acquireOrJoin("offline", version, "existing-download", "installer-download")
 	defer a.tasks.installers.complete(run, nil, context.Canceled)

@@ -220,7 +220,8 @@ func TestSuspendResumeDiscardRouting(t *testing.T) {
 	}
 	obsCh := make(chan obs, 4)
 	if err := reg.Register(plugin.PluginDef{
-		Manifest: plugin.Manifest{ID: "vendor.observer", Version: "1.0.0"}, Desired: true,
+		Manifest:            plugin.Manifest{ID: "vendor.observer", Version: "1.0.0", Permissions: []string{"qmp:write"}},
+		ApprovedPermissions: []string{"qmp:write"}, Desired: true,
 		Activate: func(_ context.Context, sc *plugin.Scope) error {
 			for _, ev := range []string{plugin.EventVMBeforeStop, plugin.EventVMAfterStop, plugin.EventVMAfterStart} {
 				evName := ev
@@ -283,8 +284,8 @@ func TestSuspendResumeDiscardRouting(t *testing.T) {
 
 type testPostDeleteCleanupError struct{ err error }
 
-func (e *testPostDeleteCleanupError) Error() string      { return e.err.Error() }
-func (e *testPostDeleteCleanupError) Unwrap() error      { return e.err }
+func (e *testPostDeleteCleanupError) Error() string        { return e.err.Error() }
+func (e *testPostDeleteCleanupError) Unwrap() error        { return e.err }
 func (e *testPostDeleteCleanupError) VMUnregistered() bool { return true }
 
 func TestDeleteResolvedEmitsDeletedOnPostUnregisterCleanupError(t *testing.T) {

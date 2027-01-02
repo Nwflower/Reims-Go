@@ -74,6 +74,13 @@ func FreeDiskBytesAt(_ string) (uint64, bool) { return 0, false }
 // CommitAvailGB is unknown on dev/preview hosts.
 func CommitAvailGB() (float64, bool) { return 0, false }
 
+// DefaultMemoryGB is RecommendedMemoryGB for this host as it is now.
+func DefaultMemoryGB() float64 {
+	var rep Report
+	inspectPlatformResources(&rep)
+	return RecommendedMemoryGB(rep)
+}
+
 func probeHostMemorySpec() *HostMemorySpec { return nil }
 
 func CheckMissingLocaleFontsForUI(targetLocale string, uiLocale i18n.Locale) string { return "" }

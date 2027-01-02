@@ -16,11 +16,11 @@ func WrapLines(uintptr, uintptr, string, int32, WrapOptions) []string { return n
 
 type DIBSurface struct{}
 
-func (*DIBSurface) HDC() uintptr                     { return 0 }
-func (*DIBSurface) Width() int32                     { return 0 }
-func (*DIBSurface) Height() int32                    { return 0 }
-func (*DIBSurface) Bits() []byte                     { return nil }
-func (*DIBSurface) Ensure(uintptr, int32, int32) bool { return false }
-func (*DIBSurface) Clear()                           {}
-func (*DIBSurface) Release()                         {}
+func (*DIBSurface) HDC() uintptr                        { return 0 }
+func (*DIBSurface) Width() int32                        { return 0 }
+func (*DIBSurface) Height() int32                       { return 0 }
+func (*DIBSurface) Bits() []byte                        { return nil }
+func (*DIBSurface) Ensure(uintptr, int32, int32) bool   { return false }
+func (*DIBSurface) Clear()                              {}
+func (*DIBSurface) Release()                            {}
 func (*DIBSurface) BlendPixel(int, int, Color, float64) {}

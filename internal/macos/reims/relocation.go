@@ -14,6 +14,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/registry"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/pkg/atomicfile"
 	"github.com/pelletier/go-toml/v2"
@@ -162,6 +163,16 @@ func (tools *relocationTools) prepareVM(ctx context.Context, name, oldDir, dir s
 	if !copied {
 		return fmt.Errorf("this external VM still uses files in the old data folder")
 	}
+	state, err := registry.InspectLegacyState(dir)
+	if err != nil {
+		return err
+	}
+	if state.Suspended() {
+		return registry.ErrSuspended
+	}
+	if state.ActivePID {
+		return registry.ErrActiveVM
+	}
 	active, err := tools.activeReims()
 	if err != nil {
 		return err
@@ -175,11 +186,8 @@ func (tools *relocationTools) prepareVM(ctx context.Context, name, oldDir, dir s
 	// The ctl normally upgrades every registered VM before running a command.
 	// Scope it to this copy and suppress those upgrades in this disposable
 	// registry. The real registry keeps its migration version and pending work.
-	registry, err := toml.Marshal(registeredVMRegistry{VMs: []registeredVMEntry{{Name: name, Dir: dir}}})
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(private, "vms.toml"), registry, 0o600); err != nil {
+	store := registry.Store{Dir: private}
+	if err := store.RegisterVM(ctx, name, dir); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(private, "migrations.toml"), []byte("done = 4294967295\n"), 0o600); err != nil {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
+	"github.com/Nwflower/reims-go/pkg/pluginsdk"
 )
 
 // SidecarConfig describes a Sidecar plugin executable that serves one guest
@@ -29,6 +31,9 @@ type SidecarConfig struct {
 	Env []string
 	// PluginID is sent in the handshake (default "drivertest.plugin").
 	PluginID string
+	// Permissions models explicitly granted host calls. Nil keeps legacy suites
+	// compatible, while an empty list denies every permission-gated call.
+	Permissions []string
 	// DriverID and Capabilities are the manifest's declaration of the driver.
 	DriverID     string
 	Capabilities []string
@@ -118,11 +123,14 @@ func startSidecar(t *testing.T, sc SidecarConfig) *sidecarHost {
 		PluginAPI string `json:"pluginApi"`
 	}
 	if err := h.call(ctx, "plugin/initialize", map[string]any{
-		"pluginId": sc.PluginID, "pluginApi": "1.2.0", "uiApi": "2.1.0", "bridgeApi": "1.0.0",
+		"pluginId": sc.PluginID, "pluginApi": pluginsdk.PluginAPIVersion, "uiApi": "2.2.0", "bridgeApi": "1.0.0",
 		"features": []string{"driver.snapshot", "driver.clone", "driver.disk", "driver.logs", "driver.phase", "driver.hosted", "driver.createPlan", "driver.console", "host.vm.spawn.ref", "host.vm.reportState"},
 		"dataDir":  t.TempDir(),
 	}, &init); err != nil {
 		t.Fatalf("sidecar handshake: %v", err)
+	}
+	if err := pluginproto.CheckPluginAPI(pluginsdk.PluginAPIVersion, init.PluginAPI); err != nil {
+		t.Fatal(err)
 	}
 	return h
 }
@@ -277,6 +285,17 @@ func (h *sidecarHost) checkRef(method string, ref *VMRef) error {
 
 // hostAPI answers the reverse calls a driver may make.
 func (h *sidecarHost) hostAPI(method string, raw json.RawMessage) (any, error) {
+	if h.cfg.Permissions != nil {
+		spec, known := pluginproto.Lookup(method)
+		if !known {
+			return nil, fmt.Errorf("method not found: %s", method)
+		}
+		for _, perm := range spec.Permissions {
+			if !slices.Contains(h.cfg.Permissions, perm) {
+				return nil, fmt.Errorf("permission denied: %s requires %s", method, perm)
+			}
+		}
+	}
 	switch method {
 	case "host/notify", "host/audit":
 		return map[string]any{"ok": true}, nil

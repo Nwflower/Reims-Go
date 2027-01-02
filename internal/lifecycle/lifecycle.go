@@ -14,9 +14,10 @@ import (
 type PayloadFn func(context.Context, driver.Driver, driver.VMInfo, plugin.BeforeStartPayload) (plugin.BeforeStartPayload, error)
 
 type Service struct {
-	reg       *plugin.Registry
-	router    *driver.Router
-	payloadFn PayloadFn
+	sidecarCall func(context.Context, string, string, any, any) error
+	reg         *plugin.Registry
+	router      *driver.Router
+	payloadFn   PayloadFn
 }
 
 func New(reg *plugin.Registry, router *driver.Router, payloadFn PayloadFn) *Service {

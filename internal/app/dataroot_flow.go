@@ -11,10 +11,12 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/dataroot"
+	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
+	"github.com/Nwflower/reims-go/internal/service/vmuse"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
@@ -48,7 +50,7 @@ func (a *App) openDataRoot() dataroot.Status {
 	prevRoot := a.shell.launchPrevDataRoot
 	a.shell.launchPrevDataRoot = ""
 	a.mu.Unlock()
-	st := dataroot.Open(dir, version.Version)
+	st := dataroot.OpenContext(a.baseCtx(), dir, version.Version)
 	a.mu.Lock()
 	a.root = st
 	a.syncClipboardStagingLocked()
@@ -57,7 +59,10 @@ func (a *App) openDataRoot() dataroot.Status {
 	// Older clients could save the new data folder while leaving its registry stale.
 	// A registry explicitly shared outside the data folder still requires an explicit launch.
 	if st.Writable() && (explicitLaunch || strings.TrimSpace(os.Getenv("REIMS_CTL_CONFIG_DIR")) == "") {
-		a.relocateRegisteredVMs(dir, prevRoot)
+		if release, err := config.HoldRootSwitch("", dir); err == nil {
+			a.relocateRegisteredVMs(dir, prevRoot)
+			release()
+		}
 	}
 	return st
 }
@@ -81,7 +86,11 @@ func (a *App) logDataRoot(st dataroot.Status) {
 func (a *App) dataRootUsable() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return !a.needsSetup && !a.root.ReadOnly && !a.shell.migratingData
+	return a.dataRootUsableLocked()
+}
+
+func (a *App) dataRootUsableLocked() bool {
+	return a.shell.startup.RootReady() && !a.needsSetup && !a.root.ReadOnly && !a.shell.migratingData
 }
 
 // requireWritableDataRoot is the guard for bindings that change the data
@@ -94,7 +103,7 @@ func (a *App) requireWritableDataRoot() error {
 }
 
 func (a *App) requireWritableDataRootLocked() error {
-	if a.shell.migratingData {
+	if !a.shell.startup.RootReady() || a.shell.migratingData {
 		return config.MigrationBusy(a.cfg.Locale)
 	}
 	if a.needsSetup {
@@ -103,7 +112,41 @@ func (a *App) requireWritableDataRootLocked() error {
 	return dataroot.Error(i18n.EffectiveLocale(a.cfg.Locale), a.root)
 }
 
-func (a *App) publishDataRoot(cfg *config.Config, st dataroot.Status) error {
+// Fence the old plugins and detach their registry, including the manager-less fallback.
+func advanceDataRootLocked(a *App, changed bool) *guesttools.Server {
+	if !changed {
+		return nil
+	}
+	a.shell.dataRootGen++
+	a.hostAPI.traceRoot = vmuse.Default.AdvanceRoot(a.shell.dataRootGen)
+	a.vm.lastVMsAt = time.Time{}
+	a.vm.live = nil
+	a.vm.details = nil
+	a.beginPluginReloadLocked()
+	old := a.guestTools
+	a.guestTools = nil
+	return old
+}
+
+func (a *App) publishDataRoot(cfg *config.Config, st dataroot.Status, relocate func()) error {
+	a.mu.Lock()
+	if a.shell.allowQuit || a.shell.quitMode != "" || a.vm.mutations != 0 {
+		a.mu.Unlock()
+		return config.ErrVMAdmissionFrozen
+	}
+	source, moving := a.cfg.DataRoot, a.shell.migratingData
+	if a.needsSetup || a.root.ReadOnly {
+		source = ""
+	}
+	a.shell.migratingData = true
+	a.mu.Unlock()
+	a.vm.dirs.Pause()
+	defer func() { a.mu.Lock(); a.shell.migratingData = moving; a.mu.Unlock() }()
+	release, err := config.HoldRootSwitch(source, cfg.DataRoot)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := rt.SavePreferences(cfg); err != nil {
 		return err
 	}
@@ -111,22 +154,22 @@ func (a *App) publishDataRoot(cfg *config.Config, st dataroot.Status) error {
 		return err
 	}
 	a.mu.Lock()
-	rootSwitched := a.cfg == nil || !dataroot.SamePath(a.cfg.DataRoot, cfg.DataRoot) || (a.root.ReadOnly && st.Writable())
+	rootSwitched := a.needsSetup || a.cfg == nil || !dataroot.SamePath(a.cfg.DataRoot, cfg.DataRoot) || (a.root.ReadOnly && st.Writable())
 	a.cfg = cfg
+	a.needsSetup = false
 	a.root = st
-	if rootSwitched {
-		// Atomically fence the outgoing plugin generation before callers can
-		// observe the new DataRoot while the old pluginMgr is still tearing down.
-		a.shell.dataRootGen++
-		a.beginPluginReloadLocked()
-	}
+	old := advanceDataRootLocked(a, rootSwitched)
 	a.syncGitHubMirrorLocked()
 	if a.guestTools != nil {
 		a.guestTools.SetHostDNSConfig(a.hostDNSConfigLocked())
 	}
 	a.syncClipboardStagingLocked()
 	a.mu.Unlock()
+	closeGuestTools(old)
 	a.logDataRoot(st)
+	if relocate != nil && st.Writable() {
+		relocate()
+	}
 	return nil
 }
 
@@ -186,7 +229,7 @@ func (a *App) runtimeConfig() config.Config {
 		return config.Config{}
 	}
 	cfg := *a.cfg
-	usable := !a.needsSetup && !a.root.ReadOnly
+	usable := a.dataRootUsableLocked()
 	a.mu.Unlock()
 	if usable {
 		if err := rt.RefreshSelection(&cfg); err != nil {
@@ -201,16 +244,20 @@ func (a *App) runtimeConfig() config.Config {
 // a damaged version record on the user's request. When the folder becomes
 // writable, the parts that were held back start.
 func (a *App) ReopenDataRoot(repair bool) (dataroot.Status, error) {
-	st, needReload := func() (dataroot.Status, bool) {
+	st, needReload, err := func() (dataroot.Status, bool, error) {
 		a.selectionMu.Lock()
 		defer a.selectionMu.Unlock()
 		a.configMu.Lock()
 		defer a.configMu.Unlock()
 		a.mu.Lock()
+		if !a.shell.startup.RootReady() || a.shell.migratingData {
+			defer a.mu.Unlock()
+			return dataroot.Status{ReadOnly: true, Reason: dataroot.ReasonBusy}, false, config.MigrationBusy(a.cfg.Locale)
+		}
 		if a.needsSetup {
 			st := a.root
 			a.mu.Unlock()
-			return st, false
+			return st, false, nil
 		}
 		dir := a.cfg.DataRoot
 		wasReadOnly := a.root.ReadOnly
@@ -224,20 +271,21 @@ func (a *App) ReopenDataRoot(repair bool) (dataroot.Status, error) {
 		}
 		a.mu.Lock()
 		a.root = st
-		if wasReadOnly && st.Writable() {
-			a.shell.dataRootGen++
-			a.beginPluginReloadLocked()
-		}
+		old := advanceDataRootLocked(a, wasReadOnly && st.Writable())
 		a.syncClipboardStagingLocked()
 		a.mu.Unlock()
+		closeGuestTools(old)
 		a.logDataRoot(st)
 
 		if wasReadOnly && st.Writable() {
 			a.resetDataRootCaches()
-			return st, true
+			return st, true, nil
 		}
-		return st, false
+		return st, false, nil
 	}()
+	if err != nil {
+		return st, err
+	}
 
 	// Reload plugins and notify listeners only after selectionMu and configMu
 	// are released so plugin activation callbacks can never deadlock on them.
@@ -262,6 +310,9 @@ func dataRootMessage(loc i18n.Locale, st dataroot.Status) string {
 func (a *App) resetDataRootCaches() {
 	a.mu.Lock()
 	a.vm.lastVMs = nil
+	a.vm.live = nil
+	a.vm.details = nil
+	a.vm.revision++
 	a.display.nativeAspectLocks = nil
 	a.display.aspectLockResolutions = nil
 	a.vm.lastVMsAt = time.Time{}
@@ -293,6 +344,11 @@ func (a *App) SetDataRoot(dir string) error {
 
 func (a *App) checkDataRootSwitch(loc i18n.Locale, ignoreTaskID string) error {
 	a.mu.Lock()
+	if a.shell.allowQuit || a.shell.quitMode != "" || a.vm.mutations != 0 {
+		a.mu.Unlock()
+		return config.ErrVMAdmissionFrozen
+	}
+	source := a.cfg.DataRoot
 	for _, v := range a.vm.lastVMs {
 		if v.State == "running" || v.State == "starting" || v.State == "stopping" || v.State == "suspending" || v.State == "resuming" {
 			a.mu.Unlock()
@@ -306,6 +362,9 @@ func (a *App) checkDataRootSwitch(loc i18n.Locale, ignoreTaskID string) error {
 		}
 	}
 	a.mu.Unlock()
+	if err := config.CheckRootSwitch(source); err != nil {
+		return err
+	}
 	if a.hostTaskRunning(ignoreTaskID) {
 		return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
 	}
@@ -313,13 +372,24 @@ func (a *App) checkDataRootSwitch(loc i18n.Locale, ignoreTaskID string) error {
 }
 
 func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, string) error) error {
+	return selectDataRoot(a, dir, syncPolicy, false)
+}
+
+func selectDataRoot(a *App, dir string, syncPolicy func(context.Context, string, string) error, initial bool) error {
+	defer a.vm.dirs.Refresh(a.dataRootUsable, a.currentDataRoot)
 	rootChanged, err := func() (rootChanged bool, err error) {
 		a.selectionMu.Lock()
 		defer a.selectionMu.Unlock()
 		a.mu.Lock()
 		prev := *a.cfg
-		wasReadOnly, setup := a.root.ReadOnly, a.needsSetup
+		wasReadOnly, setup, moving := a.root.ReadOnly, a.needsSetup, !a.shell.startup.RootReady() || a.shell.migratingData
 		a.mu.Unlock()
+		if moving {
+			return false, config.MigrationBusy(prev.Locale)
+		}
+		if initial && !setup {
+			return false, errors.New("initial setup is already complete")
+		}
 		loc := i18n.EffectiveLocale(prev.Locale)
 		if err := a.checkDataRootSwitch(loc, ""); err != nil {
 			return false, err
@@ -332,6 +402,9 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 			return false, err
 		}
 		// Check (and if needed upgrade) the target before writing anything into it.
+		if err := config.CheckRootSwitch(dir); err != nil {
+			return false, err
+		}
 		if st := dataroot.Open(dir, version.Version); st.ReadOnly {
 			return false, dataroot.Error(loc, st)
 		}
@@ -381,7 +454,7 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 		} else {
 			recordedOldRoot = nextCfg.DataRoot
 		}
-		if recordedOldRoot == "" || dataroot.SamePath(recordedOldRoot, dir) {
+		if !setup && (recordedOldRoot == "" || dataroot.SamePath(recordedOldRoot, dir)) {
 			recordedOldRoot = prev.DataRoot
 		}
 		nextCfg.DataRoot = dir
@@ -406,7 +479,11 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 			a.mu.Lock()
 			cur := *a.cfg
 			a.mu.Unlock()
-			copyUserPreferences(nextCfg, cur)
+			if setup {
+				nextCfg.Locale = cur.Locale
+			} else {
+				copyUserPreferences(nextCfg, cur)
+			}
 		} else {
 			// Preserve independent preference saves in the destination during UAC.
 			nextCfg, err = config.LoadExisting(cfgPath)
@@ -415,16 +492,13 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 			}
 			nextCfg.DataRoot = dir
 		}
-		if err := a.publishDataRoot(nextCfg, st); err != nil {
+		if err := a.publishDataRoot(nextCfg, st, func() { a.relocateRegisteredVMs(dir, recordedOldRoot) }); err != nil {
 			return false, err
-		}
-		if st.Writable() {
-			a.relocateRegisteredVMs(dir, recordedOldRoot)
 		}
 
 		// Leaving a read-only folder starts the plugins and polling it held back,
 		// even when the user picked the same folder again after fixing it.
-		rootChanged = changed || wasReadOnly
+		rootChanged = setup || changed || wasReadOnly
 		if rootChanged {
 			a.resetDataRootCaches()
 		}

@@ -17,10 +17,11 @@ import (
 // HFSFile describes one root-level file placed into a minimal GPT + HFS Plus
 // disk image (compatible with macOS Recovery 11–26 auto-mount).
 type HFSFile struct {
-	Name string
-	Mode uint16 // POSIX mode, e.g. 0o100644 or 0o100755
-	Size int64
-	Open func() (io.ReadCloser, error)
+	Name    string
+	Mode    uint16 // POSIX mode, e.g. 0o100644 or 0o100755
+	Size    int64
+	Open    func() (io.ReadCloser, error)
+	reserve bool // Allocate the fork for a subsequent verified range transfer.
 }
 
 const (
@@ -39,6 +40,10 @@ const (
 // containing files in its root directory (Apple TN1150 layout, matching
 // reims-util's src/image/hfsplus.rs & gpt.rs).
 func BuildHFSPlusDiskImage(destPath, label string, files []HFSFile) error {
+	return buildDiskImage(destPath, label, files, nil)
+}
+
+func buildDiskImage(destPath, label string, files []HFSFile, recovery *recoveryVolume) error {
 	if len(files) == 0 {
 		return fmt.Errorf("HFS+ image requires at least one file")
 	}
@@ -68,14 +73,17 @@ func BuildHFSPlusDiskImage(destPath, label string, files []HFSFile) error {
 	partSectors := partBytes / hfsSector
 	// GPT needs backup entries (32 sectors) + backup header (1 sector) at disk end; align to 1 MiB.
 	totalSectors := hfsFirstLBA + partSectors + 33
+	if recovery != nil {
+		totalSectors += recovery.sectors()
+	}
 	totalSectors = ((totalSectors + 2047) / 2048) * 2048
 	diskBytes := int64(totalSectors * hfsSector)
 
-	tmpPath := destPath + ".tmp"
-	out, err := os.Create(tmpPath)
+	out, err := os.CreateTemp(filepath.Dir(destPath), ".image-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmpPath := out.Name()
 	cleanup := func() {
 		_ = out.Close()
 		_ = os.Remove(tmpPath)
@@ -100,7 +108,7 @@ func BuildHFSPlusDiskImage(destPath, label string, files []HFSFile) error {
 	partGUID[7] = (partGUID[7] & 0x0f) | 0x40
 	partGUID[8] = (partGUID[8] & 0x3f) | 0x80
 
-	if err := writeGPT(out, totalSectors, diskGUID, partGUID, hfsFirstLBA, hfsFirstLBA+partSectors-1, label); err != nil {
+	if err := writeGPT(out, totalSectors, diskGUID, partGUID, hfsFirstLBA, hfsFirstLBA+partSectors-1, label, recovery); err != nil {
 		cleanup()
 		return err
 	}
@@ -112,6 +120,12 @@ func BuildHFSPlusDiskImage(destPath, label string, files []HFSFile) error {
 		cleanup()
 		return err
 	}
+	if recovery != nil {
+		if err := recovery.write(out, hfsFirstLBA+partSectors); err != nil {
+			cleanup()
+			return err
+		}
+	}
 	if err := out.Sync(); err != nil {
 		cleanup()
 		return err
@@ -120,7 +134,6 @@ func BuildHFSPlusDiskImage(destPath, label string, files []HFSFile) error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	_ = os.Remove(destPath)
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
@@ -128,7 +141,7 @@ func BuildHFSPlusDiskImage(destPath, label string, files []HFSFile) error {
 	return nil
 }
 
-func writeGPT(out *os.File, sectors uint64, diskGUID, partGUID [16]byte, firstLBA, lastLBA uint64, name string) error {
+func writeGPT(out *os.File, sectors uint64, diskGUID, partGUID [16]byte, firstLBA, lastLBA uint64, name string, recovery *recoveryVolume) error {
 	last := sectors - 1
 	const entrySectors = 32
 	lastUsable := sectors - 1 - entrySectors - 1
@@ -160,6 +173,18 @@ func writeGPT(out *os.File, sectors uint64, diskGUID, partGUID [16]byte, firstLB
 	}
 	for i, c := range u16 {
 		binary.LittleEndian.PutUint16(entries[56+2*i:58+2*i], c)
+	}
+	if recovery != nil {
+		entry := entries[128:256]
+		// Microsoft basic data (FAT32), distinct from the OpenCore EFI partition.
+		copy(entry, []byte{0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7})
+		copy(entry[16:32], partGUID[:])
+		entry[16] ^= 1
+		binary.LittleEndian.PutUint64(entry[32:], lastLBA+1)
+		binary.LittleEndian.PutUint64(entry[40:], lastLBA+recovery.sectors())
+		for j, ch := range "RECOVERY" {
+			entry[56+2*j] = byte(ch)
+		}
 	}
 	entriesCRC := crc32.ChecksumIEEE(entries)
 
@@ -265,6 +290,8 @@ func writeHFSPlusVolume(out *os.File, partOff int64, totalBlocks uint32, label s
 			if err != nil {
 				return err
 			}
+		}
+		if f.Size > 0 && !f.reserve {
 			rc, err := f.Open()
 			if err != nil {
 				return err

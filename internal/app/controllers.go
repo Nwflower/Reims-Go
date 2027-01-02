@@ -16,6 +16,7 @@ import (
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/tray"
 )
 
@@ -33,6 +34,7 @@ type updateCacheController struct {
 	ready     appUpdateReadyState
 	appUpdate appUpdateCacheState
 	remote    runtimesvc.Service
+	fyRun     *runtimesvc.Service
 }
 
 // vmInventoryController owns per-VM runtime state, polling cache, lifecycle
@@ -41,20 +43,30 @@ type updateCacheController struct {
 type vmInventoryController struct {
 	transitions                map[string]string
 	stoppingVMs                map[string]int
+	shutdowns                  vmsvc.ShutdownWaits
 	pendingChanges             map[string][]PendingChange
 	rebootWatchers             map[string]rebootWatcherEntry
 	installClock               func() time.Time
 	installSupervisors         map[string]rebootWatcherEntry
-	installSupervisedElsewhere map[string]time.Time
+	installSupervisorNotBefore map[string]time.Time
 	nextWatcherID              uint64
 	deleteEpochs               map[string]uint64
-	starts                     sync.WaitGroup
+	mutations                  int
+	drained                    chan struct{}
 	createCtx                  context.Context
 	cancelCreates              context.CancelFunc
+	live                       map[string]driver.VMListItem
+	details                    vmsvc.DetailCache
+	scanner                    vmsvc.Scanner
+	revision                   uint64
+	preview                    vmsvc.Scan
+	observed                   vmsvc.Observation
 	lastVMs                    []driver.VMListItem
 	lastVMsAt                  time.Time // when pollVMs last refreshed lastVMs; zero = stale
+	pollInterval               time.Duration
 	lastVMListErr              error
 	stopPoll                   context.CancelFunc
+	dirs                       vmsvc.DirWatcher
 	procSamples                map[string]host.ProcessSample
 	guideRecheckVMs            map[string]bool
 	pendingGuideHandoffs       map[string]string
@@ -146,6 +158,12 @@ type ephemeralAccessGrant struct {
 	controlGen uint64
 }
 
+type sessionOverlay interface {
+	Upsert(sessionoverlay.State)
+	Remove(string)
+	Close()
+}
+
 // agentSessionController owns active AI agent sessions, physical input takeover
 // monitoring, and the Win32 session overlay (agent_session_flow.go).
 // Zero-value safe.
@@ -156,9 +174,14 @@ type agentSessionController struct {
 	nextWatchID       uint64
 	ephemeralSeq      uint64
 	ephemeralVMAccess map[string]map[string]ephemeralAccessGrant
-	takeoverMon       *host.TakeoverMonitor
-	overlay           *sessionoverlay.Manager
-	shuttingDown      bool
+	publishMu         sync.Mutex
+	rulesOrder        uint64
+	takeoverMon       interface {
+		SetTargetRules(map[uint32]host.TakeoverTarget)
+		Close()
+	}
+	overlay      sessionOverlay
+	shuttingDown bool
 }
 
 // observabilityController owns read-only VM telemetry snapshots, background VM
@@ -222,6 +245,7 @@ func (s *desktopShellController) finishReloadLocked() {
 // bridge, UI health watchdog, theme/close-prompt state, plugin market/control
 // server handles, and host capability probes. Zero-value safe.
 type desktopShellController struct {
+	core               CoreCallbacks
 	pluginLifecycleMu  sync.Mutex
 	shuttingDown       bool
 	startup            *hostsvc.Startup
@@ -235,6 +259,8 @@ type desktopShellController struct {
 	trayMgr            *tray.Manager
 	allowQuit          bool
 	quitMode           string
+	releaseUpdate      func()
+	nativeRuntime      vmsvc.NativeRuntimeResolver
 	imeBridge          *host.IMEBridge
 	uiHealth           uiHealthState
 	themeMode          string

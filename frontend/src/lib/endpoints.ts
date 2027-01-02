@@ -4,10 +4,22 @@ import type { InstalledRuntime, VMDetail, VMEndpoint, VMInfo, VMListItem } from 
 // Guest family, driver capabilities and endpoint ordering.
 // Everything here is pure so node:test can load it (scripts/test-endpoints.mjs).
 
+export const FYRUN_ARM64_DRIVER_ID = 'builtin.driver.macos-arm64-fyrun'
+
+export function arm64MacOSLabel(driverID?: string, version?: string): string {
+  if (driverID !== FYRUN_ARM64_DRIVER_ID) return ''
+  return version?.trim() ? `macOS ${version.trim()}` : 'macOS'
+}
+
 const APPLE_VZ_DRIVER = 'builtin.driver.apple-vz'
 const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
+const LINUX_FYRUN_DRIVER_ID = 'reims.driver.linux-fyrun'
 export const STAMBHA_DRIVER_ID = 'builtin.driver.stambha'
 export const STAMBHA_RUNTIME_KIND = 'stambha-hosted'
+export const FYRUN_RUNTIME_KIND = 'fyrun'
+export const FYRUN_MACOS_CAPABILITY = 'x86-macos-q35'
+
+export type VMLogMode = 'app' | 'serial' | 'fyrun' | 'driver'
 
 export function hasStambhaRuntime(runtimes?: InstalledRuntime[] | null): boolean {
   return runtimes?.some((rt) => rt.kind === STAMBHA_RUNTIME_KIND && rt.manifest.runtime_api === '0.1.0') ?? false
@@ -24,7 +36,7 @@ export function isMacOSDriver(driverID?: string | null): boolean {
 
 export function canShowMacOSRestorePoints(detail: Pick<VMDetail, 'disk' | 'has_installer' | 'recovery_mode'> | null): boolean {
   if (!detail || detail.has_installer || detail.recovery_mode) return false
-  // reims-ctl appends the format and controller to the disk path for display.
+  // Backend detail formatting may append format/controller metadata in parentheses.
   const diskPath = (detail.disk ?? '').trim().replace(/ \([^()]*\)$/, '').trim()
   return /\.qcow2$/i.test(diskPath)
 }
@@ -42,7 +54,7 @@ export function guestFamilyOf(vm?: GuestRef | null): GuestFamily {
   if (!vm) return ''
   const family = vm.guest_os?.family
   if (family && GUEST_FAMILIES.includes(family)) return family as GuestFamily
-  return isMacOSDriver(vm.driver_id) ? 'macos' : ''
+  return isMacOSDriver(vm.driver_id) || vm.driver_id === FYRUN_ARM64_DRIVER_ID ? 'macos' : ''
 }
 
 export function hasCap(caps: readonly string[] | null | undefined, capability: string): boolean {
@@ -62,6 +74,38 @@ export function driverRunnerReady(driverID?: string, host?: HostPlatform): boole
   return true
 }
 
+function isFyRunDriver(driverID?: string | null): boolean {
+  return !!driverID && (driverID === LINUX_FYRUN_DRIVER_ID || driverID.endsWith('-fyrun'))
+}
+
+/** Picks the log tab presentation for the selected VM (FyRun, legacy QEMU, or hosted driver). */
+export function resolveVMLogMode(opts: {
+  selectedVM?: Pick<VMListItem, 'driver_id' | 'state' | 'capabilities'> | null
+  selectedIsMacOS: boolean
+  driverLogMode: 'app' | 'serial' | 'driver'
+  fyrunMacOSActive: boolean
+}): VMLogMode {
+  const { selectedVM, selectedIsMacOS, driverLogMode, fyrunMacOSActive } = opts
+  if (!selectedVM || selectedVM.state === 'driver_unavailable') return 'app'
+  if (selectedIsMacOS) {
+    return fyrunMacOSActive || hasCap(selectedVM.capabilities, FYRUN_RUNTIME_KIND) ? 'fyrun' : 'serial'
+  }
+  if (driverLogMode === 'serial' && isFyRunDriver(selectedVM.driver_id)) {
+    return 'fyrun'
+  }
+  return driverLogMode
+}
+
+/** The desktop agent currently accepts the Linux FyRun configuration format. */
+export function canStartNativeMode(
+  vm: Pick<VMListItem, 'driver_id' | 'state' | 'headless' | 'capabilities'> | VMInfo | null | undefined,
+  state: string | undefined,
+  features: Pick<VMFeatures, 'runnerReady' | 'window'>,
+): boolean {
+  return vm?.driver_id === LINUX_FYRUN_DRIVER_ID && vm.state === 'stopped' && state === 'stopped'
+    && !vm.headless && features.runnerReady && features.window && hasCap(vm.capabilities, 'native_display')
+}
+
 export interface VMFeatures {
   runnerReady: boolean
   macos: boolean
@@ -78,16 +122,17 @@ export interface VMFeatures {
   window: boolean
 }
 
-/**
- * What the UI may offer for a VM. macOS VMs keep every action they always had;
- * every other VM is gated strictly by its driver capabilities.
- */
+/** A saved VM can remain resumable after new saves have been disabled. */
+export function canSuspendOrResume(vm?: Pick<VMListItem, 'capabilities' | 'state'>): boolean {
+  return hasCap(vm?.capabilities, 'suspend') || (vm?.state === 'suspended' && hasCap(vm.capabilities, 'resume'))
+}
+
 export function vmFeatures(vm?: { driver_id?: string; capabilities?: readonly string[] | null; driver_data?: Record<string, unknown> } | null, host?: HostPlatform): VMFeatures {
   const caps = vm?.capabilities
   if (isMacOSDriver(vm?.driver_id)) {
     return {
       runnerReady: true, macos: true, hosted: false, snapshot: true, clone: true, resize: true, affinity: true,
-      fullscreen: true, screenshot: true, sendText: true, suspend: true, window: true,
+      fullscreen: true, screenshot: true, sendText: true, suspend: hasCap(caps, 'suspend'), window: true,
     }
   }
   const hosted = isHosted(caps)
@@ -100,11 +145,11 @@ export function vmFeatures(vm?: { driver_id?: string; capabilities?: readonly st
     clone: hasCap(caps, 'cow_clone'),
     resize: hasCap(caps, 'resize'),
     affinity: hasCap(caps, 'affinity') && !hosted,
-    fullscreen: !headless && !hosted,
+    fullscreen: !headless && (!hosted || hasCap(caps, 'native_display')),
     screenshot: !headless && (hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted)),
     sendText: hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted),
     suspend: hasCap(caps, 'suspend'),
-    window: runnerReady && !headless && (!hosted || hasCap(caps, 'window')),
+    window: runnerReady && !headless && (!hosted || hasCap(caps, 'window') || hasCap(caps, 'native_display')),
   }
 }
 

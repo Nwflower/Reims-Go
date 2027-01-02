@@ -52,28 +52,25 @@ func (e *ServiceUnavailableError) Is(target error) bool {
 
 func (a *App) requireLifecycleService() (*vmlifecycle.Service, error) {
 	a.mu.Lock()
-	svc := a.lifecycleSvc
-	shuttingDown := a.shell.shuttingDown
-	migrating := a.shell.migratingData
-	needsSetup := a.needsSetup
-	readOnly := a.root.ReadOnly
-	reloading := a.shell.reloadDone != nil
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	return lifecycleLocked(a)
+}
 
+func lifecycleLocked(a *App) (*vmlifecycle.Service, error) {
 	switch {
-	case shuttingDown:
+	case a.shell.shuttingDown:
 		return nil, &ServiceUnavailableError{Service: "driver lifecycle", Reason: "shutting_down"}
-	case migrating:
+	case a.shell.migratingData:
 		return nil, &ServiceUnavailableError{Service: "driver lifecycle", Reason: "migrating"}
-	case needsSetup:
+	case a.needsSetup:
 		return nil, &ServiceUnavailableError{Service: "driver lifecycle", Reason: "setup_required"}
-	case readOnly:
+	case a.root.ReadOnly:
 		return nil, &ServiceUnavailableError{Service: "driver lifecycle", Reason: "read_only"}
-	case reloading:
+	case a.shell.reloadDone != nil:
 		return nil, &ServiceUnavailableError{Service: "driver lifecycle", Reason: "reloading"}
-	case svc == nil:
+	case a.lifecycleSvc == nil:
 		return nil, &ServiceUnavailableError{Service: "driver lifecycle", Reason: "not_initialized"}
 	default:
-		return svc, nil
+		return a.lifecycleSvc, nil
 	}
 }

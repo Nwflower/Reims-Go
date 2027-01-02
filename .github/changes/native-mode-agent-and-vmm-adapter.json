@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "新增独立原生模式代理二进制 reims-native-agent（含零 WebView2 软件遮罩、进程隔离、看门狗自愈、版本化 v1.5 控制面事件语料校验与 reims-vmm 能力探测降级适配），并修复侧车活跃会话枚举错误被折算为非活跃状态的缺陷。",
+  "en": "Add the standalone zero-WebView2 native-mode agent binary reims-native-agent (software overlay, process isolation, watchdog self-healing, versioned v1.5 control-plane event corpus validation, and capability-probed reims-vmm adapter with clean legacy downgrade), and preserve driver enumeration errors in sidecar active-session probes."
+}

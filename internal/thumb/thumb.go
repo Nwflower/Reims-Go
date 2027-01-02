@@ -4,6 +4,7 @@ package thumb
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -45,10 +46,10 @@ func Size(path, format string) (image.Point, error) {
 	if format != "ppm" {
 		return image.Point{}, fmt.Errorf("unsupported screendump format %q", format)
 	}
-	return ppmSize(bufio.NewReader(f))
+	return ppmFileSize(f, bufio.NewReader(f))
 }
 
-// decodePPM reads a binary PPM (P6, maxval ≤ 255), the format QEMU's
+// decodePPM reads a binary PPM (P6, maxval 255), the format QEMU's
 // screendump writes when no format is given.
 func decodePPM(r *bufio.Reader) (image.Image, error) {
 	size, err := ppmSize(r)
@@ -84,6 +85,9 @@ func ppmSize(r *bufio.Reader) (image.Point, error) {
 				if _, err := r.ReadString('\n'); err != nil {
 					return "", err
 				}
+				if len(b) > 0 {
+					return string(b), nil
+				}
 			case c == ' ' || c == '\t' || c == '\n' || c == '\r':
 				if len(b) > 0 {
 					return string(b), nil
@@ -111,7 +115,7 @@ func ppmSize(r *bufio.Reader) (image.Point, error) {
 		}
 	}
 	w, h, maxv := dims[0], dims[1], dims[2]
-	if w <= 0 || h <= 0 || w > 16384 || h > 16384 || maxv <= 0 || maxv > 255 {
+	if w <= 0 || h <= 0 || w > 16384 || h > 16384 || maxv != 255 {
 		return image.Point{}, errors.New("ppm: unsupported size or depth")
 	}
 	return image.Pt(w, h), nil
@@ -220,20 +224,83 @@ func absDiff(a, b uint8) int {
 	return int(b - a)
 }
 
-// JPEG encodes img at the given quality.
-func JPEG(img image.Image, quality int) ([]byte, error) {
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+// EncodeLimit bounds compressed bytes while the encoder is still writing.
+type EncodeLimit struct {
+	Context context.Context
+	Bytes   int
+	fast    bool
 }
 
-// PNG encodes img losslessly as PNG.
-func PNG(img image.Image) ([]byte, error) {
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+var ErrImageBudget = errors.New("console image budget exceeded")
+
+type output struct {
+	buf    bytes.Buffer
+	limits []EncodeLimit
+}
+
+func (o *output) Write(data []byte) (int, error) {
+	if len(o.limits) != 0 {
+		limit := o.limits[0]
+		if limit.Context != nil {
+			if err := limit.Context.Err(); err != nil {
+				return 0, err
+			}
+		}
+		if len(data) > limit.Bytes-o.buf.Len() {
+			return 0, ErrImageBudget
+		}
+	}
+	return o.buf.Write(data)
+}
+
+// JPEG encodes img at the given quality.
+func JPEG(img image.Image, quality int, limits ...EncodeLimit) ([]byte, error) {
+	out := output{limits: limits}
+	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	return out.buf.Bytes(), nil
+}
+
+func PNG(img image.Image, limits ...EncodeLimit) ([]byte, error) {
+	level := png.DefaultCompression
+	if len(limits) > 0 && limits[0].fast {
+		level = png.BestSpeed
+	}
+	out := output{limits: limits}
+	encoder := png.Encoder{CompressionLevel: level}
+	if err := encoder.Encode(&out, img); err != nil {
+		return nil, err
+	}
+	return out.buf.Bytes(), nil
+}
+
+// PNGFast encodes lossless PNGs at the fastest compressed setting.
+func PNGFast(img image.Image, limits ...EncodeLimit) ([]byte, error) {
+	limit := EncodeLimit{Bytes: int(^uint(0) >> 1)}
+	if len(limits) > 0 {
+		limit = limits[0]
+	}
+	limit.fast = true
+	return PNG(img, limit)
+}
+
+func ppmFileSize(f *os.File, r *bufio.Reader) (image.Point, error) {
+	size, err := ppmSize(r)
+	if err != nil {
+		return image.Point{}, err
+	}
+	pos, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return image.Point{}, err
+	}
+	stat, err := f.Stat()
+	if err != nil {
+		return image.Point{}, err
+	}
+	offset := pos - int64(r.Buffered())
+	if stat.Size()-offset < int64(size.X)*int64(size.Y)*3 {
+		return image.Point{}, io.ErrUnexpectedEOF
+	}
+	return size, nil
 }

@@ -64,8 +64,8 @@ func IsBreakawayDenied(err error) bool {
 }
 
 type SidecarJob struct {
-	handle    windows.Handle
-	closeOnce sync.Once
+	mu     sync.Mutex
+	handle windows.Handle
 }
 
 // NewSidecarJob creates a Windows Job Object with KILL_ON_JOB_CLOSE so that
@@ -95,7 +95,12 @@ func NewSidecarJob(memLimitBytes uintptr) (*SidecarJob, error) {
 }
 
 func (j *SidecarJob) Assign(pid int) error {
-	if j == nil || j.handle == 0 || pid <= 0 {
+	if j == nil || pid <= 0 {
+		return nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.handle == 0 {
 		return nil
 	}
 	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid))
@@ -106,16 +111,35 @@ func (j *SidecarJob) Assign(pid int) error {
 	return windows.AssignProcessToJobObject(j.handle, proc)
 }
 
+// ContainsPID reports whether pid is currently a kernel-verified member of j.
+func (j *SidecarJob) ContainsPID(pid uint32) bool {
+	if j == nil || pid == 0 {
+		return false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.handle == 0 {
+		return false
+	}
+	for _, member := range queryJobPIDs(j.handle) {
+		if member == pid {
+			return true
+		}
+	}
+	return false
+}
+
 func (j *SidecarJob) Close() {
 	if j == nil {
 		return
 	}
-	j.closeOnce.Do(func() {
-		if j.handle == 0 {
-			return
-		}
-		_ = windows.TerminateJobObject(j.handle, 1)
-		_ = windows.CloseHandle(j.handle)
-		j.handle = 0
-	})
+	j.mu.Lock()
+	h := j.handle
+	j.handle = 0
+	j.mu.Unlock()
+	if h == 0 {
+		return
+	}
+	_ = windows.TerminateJobObject(h, 1)
+	_ = windows.CloseHandle(h)
 }

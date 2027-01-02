@@ -4,7 +4,7 @@ import (
 	"runtime"
 
 	"github.com/Nwflower/reims-go/internal/secretstore"
-	"github.com/Nwflower/reims-go/internal/selfupdate"
+	"github.com/Nwflower/reims-go/internal/updatesupport"
 )
 
 const (
@@ -50,7 +50,7 @@ func Platform() Capabilities {
 	// Updates target the running client, even under emulation.
 	if runtime.GOOS == "windows" {
 		c.Update = "unavailable"
-		if selfupdate.Supported() == nil {
+		if updatesupport.Supported() == nil {
 			c.Update = "automatic"
 		}
 	}

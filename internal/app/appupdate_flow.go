@@ -16,13 +16,12 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/appwindow"
+	"github.com/Nwflower/reims-go/internal/corectl"
 	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/netproxy"
 	"github.com/Nwflower/reims-go/internal/selfupdate"
 	"github.com/Nwflower/reims-go/internal/version"
-	"github.com/Nwflower/reims-go/pkg/archive"
 )
 
 // appUpdateTaskKind is the task kind the frontend watches for update host.
@@ -99,7 +98,7 @@ func (a *App) DownloadAppUpdate() (string, error) {
 	id := a.tasks.mgr.start(appUpdateTaskKind, info.Latest, "", cancel)
 	go func() {
 		defer cancel()
-		path, sum, err := downloadAppUpdate(ctx, info, appUpdateDir(dataRoot), func(done, total int64) {
+		path, sum, err := selfupdate.Download(ctx, info, appUpdateDir(dataRoot), func(done, total int64) {
 			a.tasks.mgr.update(id, host.Update{
 				Kind: host.KindProgress, Step: "downloading " + info.AssetName,
 				Done: done, Total: total, Percent: percent(done, total),
@@ -122,87 +121,6 @@ func (a *App) DownloadAppUpdate() (string, error) {
 	return id, nil
 }
 
-// downloadAppUpdate fetches info's release asset (.zip or .exe) into dir,
-// checks it against GitHub's assets[].digest SHA-256, extracts the executable
-// when a .zip archive was downloaded, and returns the executable path and its
-// SHA-256 hash.
-func downloadAppUpdate(ctx context.Context, info version.UpdateInfo, dir string, onProgress fetch.Progress) (string, string, error) {
-	want := strings.ToLower(strings.TrimSpace(info.AssetSHA256))
-	if len(want) != 64 {
-		return "", "", errors.New("missing or invalid release asset SHA-256 digest")
-	}
-	client := netproxy.NewClient()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", "", err
-	}
-	path, err := fetch.Resume(ctx, client, info.DownloadURL, filepath.Join(dir, info.AssetName), info.AssetSize, want, onProgress)
-	if err != nil {
-		return "", "", err
-	}
-	if strings.HasSuffix(strings.ToLower(path), ".zip") {
-		exePath, exeSum, err := extractAppUpdateZip(path, dir)
-		if err != nil {
-			return "", "", err
-		}
-		return exePath, exeSum, nil
-	}
-	return path, want, nil
-}
-
-// extractAppUpdateZip extracts the single Windows executable from a verified
-// release .zip into an exclusive staging directory and moves it into dir only
-// after extraction succeeds, returning its path and SHA-256 digest.
-func extractAppUpdateZip(zipPath, dir string) (string, string, error) {
-	const maxUpdateExeBytes = 256 << 20 // 256 MiB safety cap against zip bombs
-	stageDir, err := os.MkdirTemp(dir, ".update-extract-*")
-	if err != nil {
-		return "", "", fmt.Errorf("create update staging dir: %w", err)
-	}
-	defer os.RemoveAll(stageDir)
-
-	var (
-		picked   bool
-		staged   string
-		baseName string
-		destHash string
-	)
-	err = archive.ExtractZip(zipPath, stageDir, archive.Options{
-		MaxEntries:    256,
-		MaxFiles:      1,
-		MaxFileBytes:  maxUpdateExeBytes,
-		MaxTotalBytes: maxUpdateExeBytes,
-		FileMode:      0o755,
-		Filter: func(cleanName string, _ os.FileInfo) (string, bool, error) {
-			if picked || strings.Contains(cleanName, "/") {
-				return "", false, nil
-			}
-			lower := strings.ToLower(cleanName)
-			if !strings.HasSuffix(lower, ".exe") || strings.Contains(lower, "-cli-") {
-				return "", false, nil
-			}
-			picked = true
-			return cleanName, true, nil
-		},
-		OnFile: func(relPath string, absPath string, _ int64, sha256Hex string) error {
-			baseName = relPath
-			staged = absPath
-			destHash = sha256Hex
-			return nil
-		},
-	})
-	if err != nil {
-		return "", "", fmt.Errorf("extract update archive: %w", err)
-	}
-	if staged == "" {
-		return "", "", errors.New("update archive does not contain a Windows executable")
-	}
-	destPath := filepath.Join(dir, baseName)
-	if err := os.Rename(staged, destPath); err != nil {
-		return "", "", fmt.Errorf("publish extracted update %s: %w", baseName, err)
-	}
-	return destPath, destHash, nil
-}
-
 // InstallAppUpdate swaps the downloaded update in for the running executable,
 // starts it, and quits this window. The new window waits for this process to
 // exit before it opens. Running VMs are not touched.
@@ -213,23 +131,38 @@ func (a *App) InstallAppUpdate() error {
 	return a.installAppUpdate(selfupdate.Install)
 }
 
-func (a *App) installAppUpdate(install func(exe, target, newExe string, keepOld bool, args []string) (bool, error)) error {
+func (a *App) drainForUpdate() (<-chan struct{}, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.requireWritableDataRootLocked(); err != nil {
+		return nil, err
+	}
+	if a.shell.allowQuit || a.shell.quitMode != "" || a.shell.shuttingDown {
+		return nil, errors.New(i18n.T(a.cfg.Locale, "quitInProgress"))
+	}
+	a.shell.quitMode = "update"
+	return a.vm.drained, nil
+}
 
+func (a *App) resumeAfterUpdate() {
+	a.mu.Lock()
+	if a.shell.quitMode == "update" {
+		a.shell.quitMode = ""
+	}
+	a.mu.Unlock()
+}
+
+func (a *App) installAppUpdate(install func(exe, target, newExe string, keepOld bool, args []string) (bool, error)) error {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
-	a.updates.ready.Lock()
-	defer a.updates.ready.Unlock()
-	ver, path, want := a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256
+	r := &a.updates.ready
+	r.Lock()
+	ver, path, want := r.version, r.path, r.sha256
+	r.Unlock()
 	if path == "" {
 		return a.updateErr("err.update_not_ready")
 	}
-	// The file sat in the data folder since the download: check it again.
-	if got, err := fetch.FileSHA256(path); err != nil || !strings.EqualFold(got, want) {
-		a.updates.ready.path = ""
-		return a.updateErr("err.update_changed")
-	}
-
 	exe, err := selfupdate.Executable()
 	if err != nil {
 		return err
@@ -237,44 +170,52 @@ func (a *App) installAppUpdate(install func(exe, target, newExe string, keepOld 
 	if err := selfupdate.Writable(filepath.Dir(exe)); err != nil {
 		return a.updateErr("err.update_not_writable", filepath.Dir(exe))
 	}
-	// A file still named after a release takes the new release's name.
-	a.mu.Lock()
-	if a.shell.migratingData {
-		err := a.requireWritableDataRootLocked()
-		a.mu.Unlock()
+	drained, err := a.drainForUpdate()
+	if err != nil {
 		return err
 	}
-	if a.shell.allowQuit || a.shell.quitMode != "" {
-		loc := i18n.EnUS
-		if a.cfg != nil && a.cfg.Locale != "" {
-			loc = a.cfg.Locale
+	committed := false
+	defer func() {
+		if !committed {
+			a.resumeAfterUpdate()
 		}
-		a.mu.Unlock()
-		return errors.New(i18n.T(loc, "quitInProgress"))
+	}()
+	release, err := corectl.WaitAndHoldUpdate(a.baseCtx(), a.currentDataRoot(), drained)
+	if err != nil {
+		return err
 	}
-	a.shell.quitMode = "update"
-	channel := version.ChannelStable
-	if a.cfg != nil {
-		channel = version.NormalizeChannel(a.cfg.AppUpdateChannel)
+	defer func() {
+		if !committed {
+			release()
+		}
+	}()
+
+	r.Lock()
+	defer r.Unlock()
+	if r.path != path || r.sha256 != want || r.version != ver {
+		return a.updateErr("err.update_changed")
 	}
+	if got, err := fetch.FileSHA256(path); err != nil || !strings.EqualFold(got, want) {
+		r.path = ""
+		return a.updateErr("err.update_changed")
+	}
+	a.mu.Lock()
+	channel := version.NormalizeChannel(a.cfg.AppUpdateChannel)
 	a.mu.Unlock()
 	target := selfupdate.Target(exe, filepath.Base(path))
-	a.shell.uiHealth.mu.Lock()
-	hidden := a.shell.uiHealth.windowHidden
-	a.shell.uiHealth.mu.Unlock()
+	hidden := a.shell.uiHealth.hidden()
 	args := appwindow.WindowArgs{Background: hidden, WaitPID: uint32(os.Getpid())}.Args()
 	started, err := install(exe, target, path, version.KeepsPreviousInstall(channel), args)
 	if err != nil {
 		a.emitLog("app", "Update: "+err.Error())
 	}
 	if !started {
-		a.mu.Lock()
-		if a.shell.quitMode == "update" {
-			a.shell.quitMode = ""
-		}
-		a.mu.Unlock()
 		return err
 	}
+	committed = true
+	a.mu.Lock()
+	a.shell.releaseUpdate = release
+	a.mu.Unlock()
 	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "", "", ""
 	a.emitLog("app", fmt.Sprintf("Started update %s at %s", ver, target))
 	// Return to the frontend first, then quit for real (not to the tray).

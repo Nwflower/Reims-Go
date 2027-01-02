@@ -120,7 +120,7 @@ func davTransferPath(requestPath, prefix string, driveShare bool) (string, int) 
 	return name, http.StatusOK
 }
 
-func (s *Server) handleDriveWebDAV(w http.ResponseWriter, r *http.Request, vm *registeredVM, drivePath string) {
+func (s *Server) handleDriveWebDAV(w http.ResponseWriter, r *http.Request, vm *vmSnapshot, drivePath string) {
 	if !vm.driveSharingEnabled {
 		http.Error(w, "drive sharing disabled", http.StatusForbidden)
 		return
@@ -155,13 +155,7 @@ func (s *Server) handleDriveWebDAV(w http.ResponseWriter, r *http.Request, vm *r
 	handler.ServeHTTP(w, r)
 }
 
-func (s *Server) getOrCreateDAVHandler(vm *registeredVM, drive string) (*webdav.Handler, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	live := s.vms[vm.key]
-	if live == nil || live.token != vm.token {
-		return nil, errors.New("VM registration changed")
-	}
+func (s *Server) getOrCreateDAVHandler(vm *vmSnapshot, drive string) (*webdav.Handler, error) {
 	cacheKey, prefix, root := vm.key, "/dav/"+vm.name, vm.sharedDir
 	readOnly := drive != ""
 	guid := vm.driveVolumeGUIDs[drive]
@@ -169,15 +163,32 @@ func (s *Server) getOrCreateDAVHandler(vm *registeredVM, drive string) (*webdav.
 		cacheKey += "/drives/" + drive
 		prefix += "/drives/" + drive
 		root = vm.sharedDriveRoots[drive]
-		if root == "" || !live.driveSharingEnabled || root != live.sharedDriveRoots[drive] ||
-			!strings.EqualFold(guid, live.driveVolumeGUIDs[drive]) {
-			return nil, errors.New("drive registration changed")
-		}
-	} else if root != live.sharedDir {
-		return nil, errors.New("shared directory registration changed")
 	}
-	if entry, ok := s.davCache[cacheKey]; ok && entry.root == root && entry.readOnly == readOnly {
-		return entry.handler, nil
+	// Validate both sides of the unlocked filesystem probe. A competing
+	// request may have populated the cache while we were opening the root.
+	lookup := func() (*webdav.Handler, error) {
+		live := s.vms[vm.key]
+		if live == nil || live.token != vm.token {
+			return nil, errors.New("VM registration changed")
+		}
+		if readOnly {
+			if root == "" || !live.driveSharingEnabled || root != live.sharedDriveRoots[drive] ||
+				!strings.EqualFold(guid, live.driveVolumeGUIDs[drive]) {
+				return nil, errors.New("drive registration changed")
+			}
+		} else if root != live.sharedDir || vm.sharedRoot.Canonical != live.sharedRoot.Canonical {
+			return nil, errors.New("shared directory registration changed")
+		}
+		if entry, ok := s.davCache[cacheKey]; ok && entry.root == root && entry.readOnly == readOnly {
+			return entry.handler, nil
+		}
+		return nil, nil
+	}
+	s.mu.RLock()
+	cached, err := lookup()
+	s.mu.RUnlock()
+	if cached != nil || err != nil {
+		return cached, err
 	}
 	share := vm.sharedRoot
 	if readOnly {
@@ -207,6 +218,11 @@ func (s *Server) getOrCreateDAVHandler(vm *registeredVM, drive string) (*webdav.
 			}
 			return nil
 		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cached, err := lookup(); cached != nil || err != nil {
+		return cached, err
 	}
 	handler := &webdav.Handler{
 		Prefix:     prefix,

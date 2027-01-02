@@ -44,6 +44,10 @@ func (a *App) SetHypervisorBoot(enable bool) (bool, error) {
 	dataRoot := a.cfg.DataRoot
 	needsSetup := a.needsSetup
 	rootStatus := a.root
+	if !a.shell.startup.RootReady() || a.shell.migratingData {
+		a.mu.Unlock()
+		return false, config.MigrationBusy(loc)
+	}
 	if rootStatus.ReadOnly {
 		a.mu.Unlock()
 		return false, dataroot.Error(loc, rootStatus)

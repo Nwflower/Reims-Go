@@ -8,6 +8,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 func TestFormatSessionStageAndOverlayStep(t *testing.T) {
@@ -37,7 +38,7 @@ func TestFormatSessionStageAndOverlayStep(t *testing.T) {
 		{i18n.EnUS, "Step 2/5: Formatting volume", "Step 2/5: Formatting volume"},
 	}
 	for _, tc := range cases {
-		if got := formatSessionStage(tc.loc, tc.raw); got != tc.want {
+		if got := vmsvc.FormatSessionStage(tc.loc, tc.raw); got != tc.want {
 			t.Errorf("formatSessionStage(%s, %q) = %q, want %q", tc.loc, tc.raw, got, tc.want)
 		}
 	}
@@ -48,11 +49,11 @@ func TestFormatSessionStageAndOverlayStep(t *testing.T) {
 		Message:     "正在抹掉磁盘",
 		InputLocked: true,
 	}
-	step := a.sessionOverlayStep(i18n.ZhCN, view)
+	step := vmsvc.SessionView(view).Step(i18n.ZhCN)
 	if step != "步骤 2 · 磁盘工具抹盘" {
 		t.Fatalf("sessionOverlayStep = %q, want 步骤 2 · 磁盘工具抹盘", step)
 	}
-	status := a.sessionOverlayStatusLine(i18n.ZhCN, view, step)
+	status := vmsvc.SessionView(view).StatusLine(i18n.ZhCN, step)
 	if status != "画面已锁定防干扰 · 正在抹掉磁盘" {
 		t.Fatalf("sessionOverlayStatusLine = %q, want 画面已锁定防干扰 · 正在抹掉磁盘", status)
 	}
@@ -146,7 +147,7 @@ func TestAgentSessionUnboundDiscoveryAndImmediatePIDBind(t *testing.T) {
 	}
 
 	// Binding a freshly observed live PID (e.g., from first screenshot/write or VM start) resolves it immediately.
-	a.bindAgentSessionPID(vmKey, 42424)
+	a.bindAgentSessionPID(vmKey, 42424, vmsvc.Observation{Key: inventoryKeyLocked(a), Order: a.vm.scanner.Next()})
 	if a.hasUnboundAgentSession() {
 		t.Fatal("bindAgentSessionPID should clear unbound state immediately")
 	}
@@ -198,7 +199,7 @@ func TestCompletedSessionRetainsCompletedOverlayAndUnlocksInput(t *testing.T) {
 	a.grantEphemeralVMAccess(pluginID, vmKey)
 	a.grantProtectedPhase(pluginID, vmKey, driver.PhaseInstaller, 0, true)
 	a.beginAgentSession(nil, pluginID, vm, "macOS Auto-Install", "stage3_install_wait", "lock", true)
-	a.bindAgentSessionPID(vmKey, 31337)
+	a.bindAgentSessionPID(vmKey, 31337, vmsvc.Observation{Key: inventoryKeyLocked(a), Order: a.vm.scanner.Next()})
 
 	// Mark completed (as runner.completeRecoveryOnly does right before EndSession).
 	a.sessions.mu.Lock()
@@ -208,7 +209,7 @@ func TestCompletedSessionRetainsCompletedOverlayAndUnlocksInput(t *testing.T) {
 	sess.message = "已完成恢复模式安装并进入 macOS，画面输入已解锁"
 	a.sessions.mu.Unlock()
 
-	if step := a.sessionOverlayStep(i18n.ZhCN, a.activeAgentSessions()[0]); step != "已完成" {
+	if step := vmsvc.SessionView(a.activeAgentSessions()[0]).Step(i18n.ZhCN); step != "已完成" {
 		t.Fatalf("sessionOverlayStep for completed = %q, want 已完成", step)
 	}
 	st := a.completedSessionOverlayState(i18n.ZhCN, sess, 31337, true)
@@ -235,11 +236,8 @@ func TestCompletedSessionRetainsCompletedOverlayAndUnlocksInput(t *testing.T) {
 	}
 
 	// Polling while VM is stopped cleans up the completed overlay automatically.
-	a.mu.Lock()
-	a.vm.lastVMs = []driver.VMListItem{{DriverID: vm.DriverID, Name: vm.Name, State: "stopped"}}
-	a.vm.lastVMsAt = time.Now()
-	a.mu.Unlock()
-	a.cleanupStaleCompletedOverlays()
+	change := a.recordVMList([]driver.VMListItem{{DriverID: vm.DriverID, Name: vm.Name, State: "stopped"}})
+	a.cleanupStaleCompletedOverlays(change.live, time.Now().Add(time.Second))
 	if a.isCompletedOverlay(vmKey) {
 		t.Fatal("completed overlay marker should be cleared when VM stops")
 	}

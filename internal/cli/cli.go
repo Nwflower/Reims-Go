@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/Nwflower/reims-go/internal/android/androiddriver"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/host"
@@ -41,6 +43,9 @@ func IsCommand(args []string) bool {
 }
 
 func run(args []string) (i18n.Locale, error) {
+	if err := config.CheckFirstRunIsolation(); err != nil {
+		return i18n.Detect(), err
+	}
 	fs := flag.NewFlagSet("reims-go", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	langFlag := fs.String("lang", "", "UI/CLI language: auto | zh-CN | en-US | <BCP-47> | en-XA")
@@ -54,12 +59,21 @@ func run(args []string) (i18n.Locale, error) {
 	}
 
 	rest := fs.Args()
-	if *versionFlag {
-		rest = []string{"version"}
+	help := *helpFlag || *hFlag
+	usage := len(rest) == 0 || help
+	if !help && (*versionFlag || len(rest) > 0 && rest[0] == "version") {
+		fmt.Printf("reims-go %s\n", version.Version)
+		return "", nil
 	}
-	usage := len(rest) == 0 || *helpFlag || *hFlag
 	loc := i18n.EffectiveLocale(i18n.ParsePreference(*langFlag))
-	safeRead := usage || readOnlySafeCommand(rest[0]) && rest[0] != "doctor"
+	if !usage && rest[0] == "adb-shell" {
+		if len(rest) != 2 {
+			return loc, fmt.Errorf("usage: reims-go adb-shell 127.0.0.1:PORT")
+		}
+		return loc, (&androiddriver.ADBClient{}).InteractiveShell(context.Background(), rest[1], os.Stdin, os.Stdout)
+	}
+	safeRead := usage || readOnlySafeCommand(rest[0]) && rest[0] != "doctor" ||
+		len(rest) > 1 && rest[0] == "vm" && vmQuery(rest[1:])
 	var root dataroot.Status
 	var release func()
 	var err error
@@ -69,7 +83,7 @@ func run(args []string) (i18n.Locale, error) {
 		if !safeRead {
 			root, release, err = dataroot.OpenForUse(*dataRootFlag, version.Version, loc)
 		}
-	} else {
+	} else if !safeRead {
 		// Lock before reading the pointer so the command cannot write to a stale location.
 		release, err = config.LockForUse(loc)
 	}
@@ -133,9 +147,6 @@ func run(args []string) (i18n.Locale, error) {
 		return loc, cmdPlugin(cfg, loc, rest[1:])
 	case "host":
 		return loc, cmdHost(cfg, rest[1:])
-	case "version":
-		fmt.Printf("reims-go %s\n", version.Version)
-		return loc, nil
 	case "help", "-h", "--help":
 		printUsage(loc)
 		return loc, nil
@@ -170,6 +181,7 @@ func printUsage(loc i18n.Locale) {
 		"cli.usage.cmd_vm_resize",
 		"cli.usage.cmd_vm_compact",
 		"cli.usage.cmd_vm_start",
+		"cli.usage.cmd_vm_fyrun_probe",
 		"cli.usage.cmd_vm_stop",
 		"cli.usage.cmd_vm_suspend",
 		"cli.usage.cmd_vm_resume",
@@ -183,6 +195,13 @@ func printUsage(loc i18n.Locale) {
 		"cli.usage.cmd_version",
 	} {
 		fmt.Println(i18n.T(loc, k))
+		if k == "cli.usage.cmd_vm_fyrun_probe" {
+			if loc == i18n.ZhCN {
+				fmt.Println("  vm migrate [选项] <名称>      检查、迁移或回滚 x86 macOS 虚拟机到 FyRun")
+			} else {
+				fmt.Println("  vm migrate [options] <name> Check, migrate, or roll back an x86 macOS VM for FyRun")
+			}
+		}
 	}
 }
 

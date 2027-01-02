@@ -58,7 +58,10 @@ func parseApplicationMenu(raw string) (applicationMenuSnapshot, error) {
 // SyncApplicationMenu publishes the renderer's localized menu and current
 // action availability to the host's native menu bar.
 func (a *App) SyncApplicationMenu(raw string) error {
-	if a.ctx == nil {
+	a.mu.Lock()
+	bound := a.ctx != nil
+	a.mu.Unlock()
+	if !bound {
 		return errors.New("application menu is not ready")
 	}
 	if len(raw) > 32<<10 {

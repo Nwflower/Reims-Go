@@ -45,7 +45,7 @@ func (s *Server) SetWindowReporting(vmKey string, enabled bool) bool {
 	if (vm.windowReportGen != 0) == enabled {
 		return true
 	}
-	vm.windowReportGen = 0
+	vm.updateSnapshot().windowReportGen = 0
 	vm.windowReport = windowReport{}
 	if enabled {
 		s.nextWindowGen++

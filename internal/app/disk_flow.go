@@ -10,10 +10,11 @@ import (
 
 // ResizeVMDisk expands a stopped VM's virtual disk through its owning driver.
 func (a *App) ResizeVMDisk(driverID, name, newSize string) (driver.DiskResizeResult, error) {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return driver.DiskResizeResult{}, err
 	}
+	defer release()
 	ref := driver.VMRef{DriverID: driverID, Name: name}
 	taskCtx, cancel := context.WithCancel(a.baseCtx())
 	defer cancel()
@@ -28,7 +29,7 @@ func (a *App) ResizeVMDisk(driverID, name, newSize string) (driver.DiskResizeRes
 	finishTask(nil)
 	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Expanded disk for %s: %.0f GB -> %.0f GB", name, float64(res.OldVirtualBytes)/float64(1<<30), float64(res.NewVirtualBytes)/float64(1<<30)))
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return res, nil
 }
 
@@ -43,10 +44,11 @@ func (a *App) OptimizeVMDisk(driverID, name string) (driver.DiskCompactResult, e
 }
 
 func (a *App) runCompactVMDisk(driverID, name string, optimize bool) (driver.DiskCompactResult, error) {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return driver.DiskCompactResult{}, err
 	}
+	defer release()
 	ref := driver.VMRef{DriverID: driverID, Name: name}
 	taskCtx, cancel := context.WithCancel(a.baseCtx())
 	defer cancel()
@@ -72,6 +74,6 @@ func (a *App) runCompactVMDisk(driverID, name string, optimize bool) (driver.Dis
 	finishTask(nil)
 	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Rewrote disk for %s: %.2f GB -> %.2f GB (reclaimed %.2f GB, extended L2: %t)", name, float64(res.BeforeBytes)/float64(1<<30), float64(res.AfterBytes)/float64(1<<30), float64(res.ReclaimedBytes)/float64(1<<30), res.ExtendedL2Enabled))
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return res, nil
 }

@@ -7,17 +7,22 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 )
 
 var (
-	ReTokenKey       = regexp.MustCompile(`^--[a-z0-9][a-z0-9-]*$`)
-	ReSafeFontFamily = regexp.MustCompile(`^[\p{L}\p{N} _-]{1,80}$`)
-	ReFontWeight     = regexp.MustCompile(`^[0-9a-zA-Z\s-]+$`)
-	ReFontStyle      = regexp.MustCompile(`^(normal|italic|oblique(\s+-?[0-9]+(\.[0-9]+)?deg)?)$`)
-	ReUnicodeRange   = regexp.MustCompile(`^[U+0-9a-fA-F?,\s-]+$`)
-	ReSafeAssetRel   = regexp.MustCompile(`^[a-zA-Z0-9._/@ -]+$`)
-	ReSchemePrefix   = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
+	ReTokenKey = regexp.MustCompile(`^--[a-z0-9][a-z0-9-]*$`)
+	// Expanding the repeated Unicode classes allocates several MiB. Only
+	// plugins declaring fonts need this expression.
+	ReSafeFontFamily = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`^[\p{L}\p{N} _-]{1,80}$`)
+	})
+	ReFontWeight   = regexp.MustCompile(`^[0-9a-zA-Z\s-]+$`)
+	ReFontStyle    = regexp.MustCompile(`^(normal|italic|oblique(\s+-?[0-9]+(\.[0-9]+)?deg)?)$`)
+	ReUnicodeRange = regexp.MustCompile(`^[U+0-9a-fA-F?,\s-]+$`)
+	ReSafeAssetRel = regexp.MustCompile(`^[a-zA-Z0-9._/@ -]+$`)
+	ReSchemePrefix = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 )
 
 // ValidateThemeCSSSafety rejects unbalanced braces, unclosed strings/comments,

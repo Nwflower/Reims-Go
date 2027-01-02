@@ -49,13 +49,24 @@ func TestRecommendedMemoryFollowsCommitMemory(t *testing.T) {
 	if got := RecommendedMemoryGB(Report{TotalRAMGB: 31.8, CommitAvailGB: 14.7}); got != 8 {
 		t.Fatalf("got %v, want 8", got)
 	}
-	if got := RecommendedMemoryGB(Report{TotalRAMGB: 64, CommitAvailGB: 60}); got != 32 {
-		t.Fatalf("got %v, want 32", got)
+	if got := RecommendedMemoryGB(Report{TotalRAMGB: 64, CommitAvailGB: 60}); got != 16 {
+		t.Fatalf("got %v, want 16", got)
 	}
 	if got := RecommendedMemoryGB(Report{TotalRAMGB: 8, CommitAvailGB: 3}); got != 4 {
 		t.Fatalf("got %v, want the 4 GB floor", got)
 	}
-	if got := RecommendedMemoryGB(Report{TotalRAMGB: 32}); got != 16 {
-		t.Fatalf("unknown commit: got %v, want 16", got)
+	if got := RecommendedMemoryGB(Report{TotalRAMGB: 32}); got != 12 {
+		t.Fatalf("unknown commit: got %v, want 12", got)
+	}
+}
+
+func TestRecommendedMemoryScalesWithHostRAM(t *testing.T) {
+	// Windows reports a little less than the installed size.
+	for _, tc := range []struct{ total, want float64 }{
+		{0, 4}, {7.8, 4}, {11.8, 4}, {15.7, 6}, {23.7, 8}, {31.8, 12}, {47.7, 16}, {63.7, 16}, {127.7, 16},
+	} {
+		if got := RecommendedMemoryGB(Report{TotalRAMGB: tc.total}); got != tc.want {
+			t.Errorf("%.1f GB host: got %v, want %v", tc.total, got, tc.want)
+		}
 	}
 }

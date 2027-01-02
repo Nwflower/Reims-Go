@@ -52,7 +52,7 @@ func TestUnixControlListenDialRoundTrip(t *testing.T) {
 			t.Errorf("unexpected target %s/%s", pluginID, channel)
 		}
 		return json.RawMessage(`{"ok":true}`), nil
-	}, Options{})
+	}, Options{InitialGeneration: 1, CheckRoot: func(string, uint64) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +75,13 @@ func TestUnixControlListenDialRoundTrip(t *testing.T) {
 	}
 	defer conn.Close()
 	enc := json.NewEncoder(conn)
+	if err := enc.Encode(Request{Hello: &ConnectHello{Version: ConnectVersion, DataRoot: t.TempDir()}, PluginID: "p", Channel: "mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	var hello Response
+	if err := json.NewDecoder(conn).Decode(&hello); err != nil || hello.Ack == nil {
+		t.Fatal("missing session handshake", err)
+	}
 	if err := enc.Encode(Request{PluginID: "p", Channel: "mcp", Message: json.RawMessage(`{"id":1}`), RequestID: json.RawMessage(`1`)}); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +140,7 @@ func TestUnixControlCallUsesPipeName(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var out map[string]int
-	if err := Call(ctx, "host", "status", map[string]string{"q": "1"}, &out); err != nil {
+	if err := Call(ctx, HostPluginID, ChannelAutoInstall, map[string]string{"q": "1"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out["n"] != 1 {
@@ -165,7 +172,7 @@ func TestUnixControlDialFallsBackAcrossSessionDirs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var out map[string]bool
-	if err := Call(ctx, "host", "status", map[string]string{"q": "1"}, &out); err != nil {
+	if err := Call(ctx, HostPluginID, ChannelAutoInstall, map[string]string{"q": "1"}, &out); err != nil {
 		t.Fatalf("Call fallback across session dirs failed: %v", err)
 	}
 	if !out["ok"] {

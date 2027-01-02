@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -102,7 +103,11 @@ func requestedSelection(next config.Config, commit string, aslr *bool, verifyByt
 		if target == nil || target.runtimeSpec().perKindOnly {
 			return next, fmt.Errorf("%w: %s", ErrNotFound, commit)
 		}
-		if target.BundledWith != "" {
+		if target.Kind == FyRunKind {
+			// Fetch callers can pass a bare commit. Keep the resolved kind
+			// until saveSelection dispatches it to per-kind storage.
+			next.ActiveRuntime = FyRunKind + "/" + target.Commit
+		} else if target.BundledWith != "" {
 			next.ActiveRuntime = target.Commit
 		} else {
 			next.ActiveRuntime = commit
@@ -139,6 +144,9 @@ func saveSelection(ctx context.Context, cfg *config.Config, commit string, aslr 
 		return err
 	}
 	selection := next.ActiveRuntime
+	if version, ok := strings.CutPrefix(selection, FyRunKind+"/"); aslr == nil && ok {
+		return activateKindLocked(ctx, cfg, FyRunKind, version)
+	}
 	managePolicy := aslr != nil || next.QEMUASLR
 	var warning error
 	var target string

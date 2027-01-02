@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 100,
+  "authors": ["Nwflower"],
+  "zh": "修复原生模式下遮罩绘制失败后仍可能强停虚拟机的问题。此时会话锁会保留到虚拟机确认退出，只有明确未送达的 ACPI 关机请求才允许重试。",
+  "en": "Prevent forced stops when the native-mode overlay fails to render. Keep the session locked until the VM is confirmed to have exited and allow an ACPI shutdown retry only when the previous request was confirmed unsent."
+}

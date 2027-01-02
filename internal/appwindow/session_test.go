@@ -157,7 +157,7 @@ func TestCaptureTracksDisplayedGeometry(t *testing.T) {
 		},
 		path: filepath.Join(t.TempDir(), "test.ppm"), id: 1,
 	}
-	frame, err := s.capture(context.Background())
+	frame, err := s.capture(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestCaptureTracksDisplayedGeometry(t *testing.T) {
 	if _, ok := s.eventMapping(event); ok {
 		t.Fatal("accepted input against a stale window position")
 	}
-	next, err := s.capture(context.Background())
+	next, err := s.capture(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestCaptureTracksDisplayedGeometry(t *testing.T) {
 		t.Fatal("changed window position retained the previous frame tag")
 	}
 	current.ID++
-	if _, err := s.capture(context.Background()); err != ErrNoWindow {
+	if _, err := s.capture(context.Background(), nil); err != ErrNoWindow {
 		t.Fatalf("capture after guest changed windows = %v", err)
 	}
 }
@@ -206,7 +206,7 @@ func TestCaptureDiscardsFrameWhenDelayedReportShowsMovement(t *testing.T) {
 		},
 		path: filepath.Join(t.TempDir(), "test.ppm"), id: 1,
 	}
-	if frame, err := s.capture(context.Background()); err != errFrameUnconfirmed || frame.Image != nil || s.tag != 0 {
+	if frame, err := s.capture(context.Background(), nil); err != errFrameUnconfirmed || frame.Image != nil || s.tag != 0 {
 		t.Fatalf("capture published a stale crop: frame=%+v, tag=%d, error=%v", frame, s.tag, err)
 	}
 }

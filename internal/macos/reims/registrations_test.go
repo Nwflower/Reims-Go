@@ -187,3 +187,34 @@ func TestRelocateRegisteredVMs_PreservesUnmountedExternalVM(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeStoppedInventoryAndLogs(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "external")
+	if err := os.MkdirAll(filepath.Join(dir, "logs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for file, data := range map[string]string{"vm.toml": "name='dev'\nprofile='q35-x86_64'\ndisk='disk.img'\n[q35]\nopencore='oc.img'", "oc.img": "oc", "disk.img": "disk", "logs/qemu.log": "qemu", "logs/serial.log": "serial"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := Client{registryDir: filepath.Dir(writeTestRegistry(t, root, []registeredVMEntry{{Name: "dev", Dir: dir}}))}
+	if rows, err := c.List(t.Context()); err != nil || len(rows) != 1 || rows[0].State != "stopped" {
+		t.Fatal(rows, err)
+	}
+	if rows, err := c.ListRaw(t.Context()); err != nil || len(rows) != 1 || rows[0]["dir"] != dir {
+		t.Fatal(rows, err)
+	}
+	for serial, want := range map[bool]string{false: "qemu", true: "serial"} {
+		if got, err := c.ReadLogs(t.Context(), "dev", serial); err != nil || got != want {
+			t.Fatal(got, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "qemu.pid"), []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.List(t.Context()); err == nil {
+		t.Fatal("guessed state of runtime-owned VM")
+	}
+}

@@ -146,10 +146,18 @@ func ReleaseInputs(q Executor, keys, buttons []string) error {
 // waiting gap before the next, so the guest's USB keyboard queue never fills.
 // On any error or cancel it releases Shift so no modifier is left held down.
 func TypeStrokes(ctx context.Context, q Executor, strokes []Stroke, hold, gap time.Duration, progress func(done int)) (err error) {
+	return TypeStrokesWithSender(ctx, strokes, hold, gap, progress, func(key string, down bool) error { return SendKey(q, key, down) })
+}
+
+// TypeStrokesWithSender lets the host track each press until the corresponding
+// release is acknowledged, even if canceling an in-flight command closes QMP.
+func TypeStrokesWithSender(ctx context.Context, strokes []Stroke, hold, gap time.Duration, progress func(int), send func(string, bool) error) (err error) {
 	shiftDown := false
 	defer func() {
 		if shiftDown {
-			_ = sendKeys(q, false, "shift")
+			if upErr := send("shift", false); upErr != nil {
+				err = errors.Join(err, upErr)
+			}
 		}
 	}()
 	for i, s := range strokes {
@@ -157,16 +165,16 @@ func TypeStrokes(ctx context.Context, q Executor, strokes []Stroke, hold, gap ti
 			return err
 		}
 		if s.Shift != shiftDown {
-			if err := sendKeys(q, s.Shift, "shift"); err != nil {
+			if err := send("shift", s.Shift); err != nil {
 				return err
 			}
 			shiftDown = s.Shift
 		}
-		if err := sendKeys(q, true, s.Key); err != nil {
+		if err := send(s.Key, true); err != nil {
 			return err
 		}
 		sleep(ctx, hold)
-		if err := sendKeys(q, false, s.Key); err != nil {
+		if err := send(s.Key, false); err != nil {
 			return err
 		}
 		sleep(ctx, gap)
@@ -180,47 +188,54 @@ func TypeStrokes(ctx context.Context, q Executor, strokes []Stroke, hold, gap ti
 // PressCombo holds modifiers, presses and releases key, then releases modifiers
 // in reverse order. Any error or cancellation releases every key still down.
 func PressCombo(ctx context.Context, q Executor, hold time.Duration, key string, modifiers ...string) error {
-	var downMods []string
-	keyDown := false
+	var held []string
 	defer func() {
-		if keyDown {
-			_ = sendKeys(q, false, key)
-		}
-		for i := len(downMods) - 1; i >= 0; i-- {
-			_ = sendKeys(q, false, downMods[i])
+		for i := len(held) - 1; i >= 0; i-- {
+			_ = sendKeys(q, false, held[i])
 		}
 	}()
-	for _, m := range modifiers {
+	return PressComboWithSender(ctx, hold, key, modifiers, func(k string, down bool) error {
+		if down {
+			held = append(held, k)
+		}
+		if err := sendKeys(q, down, k); err != nil {
+			return err
+		}
+		if !down {
+			held = held[:len(held)-1]
+		}
+		return nil
+	})
+}
+
+// PressComboWithSender lets the owner of a bound connection recover on a
+// separate release-only stream if any command loses its acknowledgment.
+func PressComboWithSender(ctx context.Context, hold time.Duration, key string, modifiers []string, send func(string, bool) error) error {
+	for _, k := range append(append([]string{}, modifiers...), key) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := sendKeys(q, true, m); err != nil {
+		if err := send(k, true); err != nil {
 			return err
 		}
-		downMods = append(downMods, m)
 		sleep(ctx, hold)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := sendKeys(q, true, key); err != nil {
+	if err := send(key, false); err != nil {
 		return err
 	}
-	keyDown = true
 	sleep(ctx, hold)
-	if err := sendKeys(q, false, key); err != nil {
-		return err
-	}
-	keyDown = false
-	sleep(ctx, hold)
-	for i := len(downMods) - 1; i >= 0; i-- {
-		m := downMods[i]
-		downMods = downMods[:i]
-		if err := sendKeys(q, false, m); err != nil {
+	for i := len(modifiers) - 1; i >= 0; i-- {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := send(modifiers[i], false); err != nil {
 			return err
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 // DefaultPasteCombo is the paste shortcut of a macOS guest.

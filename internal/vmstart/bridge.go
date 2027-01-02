@@ -3,12 +3,14 @@ package vmstart
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,7 +26,45 @@ const BridgeWorkerArg = "--packet-bridge-worker"
 // BridgeRequest pins the VM and uplink, never an interface index that Windows can reassign.
 type BridgeRequest struct {
 	VMDir, QEMUPath, SocketPath, AdapterGUID, GuestMAC string
+	FyRunPath                                          string
 	PID                                                uint32
+}
+
+// PrepareFyRun opens the listener before launch. Pass "switch:"+endpoint
+// to --net-mode, publish fyrun.state.json immediately after Start, then
+// WaitConnected. The caller owns the bridge until the supervised VM exits.
+func (req BridgeRequest) PrepareFyRun(ctx context.Context) (*packetbridge.Bridge, string, error) {
+	if req.VMDir == "" || req.FyRunPath == "" || req.QEMUPath != "" || req.SocketPath != "" {
+		return nil, "", networkmsg.Error("packet_peer", nil)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	req.SocketPath = "reims-switch-" + rand.Text()
+	if runtime.GOOS != "windows" {
+		req.SocketPath = filepath.Join(req.VMDir, req.SocketPath+".sock")
+	}
+	release, err := packetbridge.AcquireBridgeStart()
+	if err != nil {
+		return nil, "", err
+	}
+	defer release()
+	bridge, err := req.open(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return bridge, req.SocketPath, nil
+}
+
+func (req BridgeRequest) open(ctx context.Context) (*packetbridge.Bridge, error) {
+	adapter, err := CheckBridge(ctx, true, req.AdapterGUID)
+	if err != nil {
+		return nil, err
+	}
+	return packetbridge.Open(packetbridge.Config{
+		AdapterGUID: adapter.GUID, AdapterIndex: adapter.Index, GuestMAC: req.GuestMAC,
+		SocketPath: req.SocketPath, VMDir: req.VMDir, QEMUPath: req.QEMUPath, FyRunPath: req.FyRunPath,
+	})
 }
 
 // CheckBridge resolves the selected physical interface again after hotplug or reboot.
@@ -91,7 +131,7 @@ func RunBridgeWorker(input io.Reader, output io.Writer) error {
 	if err := json.NewDecoder(io.LimitReader(input, 64<<10)).Decode(&req); err != nil {
 		return err
 	}
-	if req.PID == 0 || !filepath.IsAbs(req.SocketPath) || filepath.Ext(req.SocketPath) != ".net" {
+	if req.FyRunPath != "" || req.PID == 0 || !filepath.IsAbs(req.SocketPath) || filepath.Ext(req.SocketPath) != ".net" {
 		return networkmsg.Error("packet_peer", nil)
 	}
 	if _, err := os.Lstat(req.SocketPath); !errors.Is(err, os.ErrNotExist) {
@@ -104,14 +144,7 @@ func RunBridgeWorker(input io.Reader, output io.Writer) error {
 		return err
 	}
 	defer release()
-	adapter, err := CheckBridge(ctx, true, req.AdapterGUID)
-	if err != nil {
-		return err
-	}
-	bridge, err := packetbridge.Open(packetbridge.Config{
-		AdapterGUID: adapter.GUID, AdapterIndex: adapter.Index, GuestMAC: req.GuestMAC,
-		SocketPath: req.SocketPath, VMDir: req.VMDir, QEMUPath: req.QEMUPath,
-	})
+	bridge, err := req.open(ctx)
 	if err != nil {
 		return err
 	}

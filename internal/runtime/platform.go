@@ -20,6 +20,15 @@ func HostRuntimeArchiveName(commit string) string {
 	return prefix + commit + ".tar.zst"
 }
 
+func isFyRunArchive(name, commit string) bool {
+	platform := HostRuntimePlatform()
+	if platform == "" || !isSafeRuntimeSegment(commit) {
+		return false
+	}
+	base := "fyrun-runtime-" + platform + "-" + commit
+	return name == base+".zip" || name == base+".tar.zst"
+}
+
 func hostRuntimeArchivePrefix() string {
 	switch runtime.GOOS {
 	case "windows":

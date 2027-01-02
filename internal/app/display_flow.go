@@ -83,9 +83,11 @@ func (a *App) GetVMDisplay(driverID, name string) (VMDisplayStatus, error) {
 }
 
 func (a *App) SetVMDisplay(driverID, name, targetDisplay string) (VMDisplayStatus, error) {
-	if err := a.requireWritableDataRoot(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		return VMDisplayStatus{}, err
 	}
+	defer release()
 	vm, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return VMDisplayStatus{}, err
@@ -98,7 +100,7 @@ func (a *App) SetVMDisplay(driverID, name, targetDisplay string) (VMDisplayStatu
 	if err != nil {
 		return VMDisplayStatus{}, err
 	}
-	defer a.emitStateChanged()
+	defer a.emitStateChangedScope("vm")
 	if !status.Running || len(status.Displays) == 0 {
 		return status, nil
 	}
@@ -118,7 +120,8 @@ func (a *App) SetVMDisplay(driverID, name, targetDisplay string) (VMDisplayStatu
 	if vm.PID != nil {
 		pid = *vm.PID
 	}
-	managed := a.brokerRunsVM(vm.DriverID, vm.Name)
+	processes := a.vmProcesses()
+	managed := processes.Managed(vm.DriverID, vm.Name)
 	if pid <= 0 && !managed {
 		ctx := a.baseCtx()
 		pid, err = a.displayVMPID(ctx, vm.Ref())
@@ -137,7 +140,7 @@ func (a *App) SetVMDisplay(driverID, name, targetDisplay string) (VMDisplayStatu
 	}
 	// Use the window's current mode, which the user may have toggled since startup.
 	var moved bool
-	if pids := a.vmProcessPIDs(vm.Ref(), pid); managed || len(pids) > 1 {
+	if pids := processes.PIDs(vm.Ref(), pid); managed || len(pids) > 1 {
 		moved, err = a.display.displayHost.moveProcessTree(pids, status.EffectiveDisplay, false)
 	} else {
 		moved, err = a.display.displayHost.move(uint32(pid), status.EffectiveDisplay, false)
@@ -204,7 +207,7 @@ func (a *App) liveDisplayVMPID(ctx context.Context, ref driver.VMRef) (int, erro
 	router := a.driverRouter
 	a.mu.Unlock()
 	if router == nil {
-		vms, err := a.listVMsInternal(ctx)
+		vms, err := recheckVMs(a, ctx)
 		return runningDisplayPID(vms, ref), err
 	}
 	d, err := router.DriverByID(ref.DriverID)

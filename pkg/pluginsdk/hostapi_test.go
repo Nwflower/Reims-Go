@@ -76,10 +76,13 @@ func answerHostCalls(out *io.PipeReader, in *io.PipeWriter, replies []any, got c
 		}
 		result := queue[0]
 		queue = queue[1:]
-		raw, _ := json.Marshal(result)
-		if err := writeRPCFrame(in, map[string]any{
-			"jsonrpc": "2.0", "id": json.RawMessage(req.ID), "result": json.RawMessage(raw),
-		}); err != nil {
+		reply := map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID)}
+		if e, ok := result.(rpcError); ok {
+			reply["error"] = e
+		} else {
+			reply["result"] = result
+		}
+		if err := writeRPCFrame(in, reply); err != nil {
 			return
 		}
 	}
@@ -201,5 +204,41 @@ func TestHostErrorCodeReachesTheCaller(t *testing.T) {
 	var sdkErr *Error
 	if !errors.As(err, &sdkErr) || sdkErr.Code != InvalidParams {
 		t.Fatalf("err = %v, want code %d", err, InvalidParams)
+	}
+}
+
+func TestVMUseDiagnostics(t *testing.T) {
+	srv, ctx, out, in := newFeatureServer(t, pluginproto.Features())
+	got := make(chan envelope, 3)
+	go answerHostCalls(out, in, []any{
+		map[string]any{"host_version": "v1", "plugin_api_version": "1.3.0", "protocol_version": 1, "capabilities": []string{"vmuse_trace_v1"}, "control_gen": 4, "guest_tools_bridge_active": true, "trace_enabled": true, "recent_summary": map[string]any{"total": map[string]int{"p95_us": 42}}},
+		rpcError{Code: -32601, Message: "method not found"},
+		map[string]any{"vm": "d:dev"},
+	}, got)
+	d, err := srv.VMUseDiagnostics(ctx)
+	if err != nil || d.HostVersion != "v1" || d.ProtocolVersion != 1 || len(d.Capabilities) != 1 || d.Capabilities[0] != "vmuse_trace_v1" || d.ControlGen != 4 || !d.GuestToolsBridgeActive || !d.TraceEnabled || d.RecentSummary.Total.P95US != 42 {
+		t.Fatalf("%+v %v", d, err)
+	}
+	if req := <-got; req.Method != "host/vmuse.diagnostics" || string(req.Params) != "{}" {
+		t.Fatal(req)
+	}
+	var missing *Error
+	if _, err := srv.VMUseDiagnostics(ctx); !errors.As(err, &missing) || missing.Code != MethodNotFound {
+		t.Fatalf("wire error: %v", err)
+	}
+	if view, err := srv.GetVM(ctx, "d:dev"); err != nil || view.VM != "d:dev" {
+		t.Fatalf("fallback: %+v %v", view, err)
+	}
+
+	old, ctx, out, in := newFeatureServer(t, []string{"host.vm.get"})
+	sent := make(chan envelope, 1)
+	go answerHostCalls(out, in, nil, sent)
+	if _, err := old.VMUseDiagnostics(ctx); !errors.As(err, &missing) || missing.Code != MethodNotFound {
+		t.Fatalf("handshake: %v", err)
+	}
+	select {
+	case req := <-sent:
+		t.Fatalf("sent unadvertised method %s", req.Method)
+	default:
 	}
 }

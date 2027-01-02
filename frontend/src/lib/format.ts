@@ -13,12 +13,13 @@ function currentDocLocale(): string {
 const MEMORY_CHOICES = [4, 6, 8, 12, 16, 24, 32, 48, 64]
 
 /**
- * Largest offered memory size that fits in 60% of physical RAM and in the
- * commit memory free now, minus 1 GB for QEMU and 2 GB for the host. Mirrors
- * host.RecommendedMemoryGB (internal/host/memory.go).
+ * Default memory of a new VM: the largest offered size that fits in 40% of
+ * physical RAM, in 16 GB, and in the commit memory free now, minus 1 GB for
+ * the engine and 2 GB for the host. Mirrors host.RecommendedMemoryGB
+ * (internal/host/memory.go).
  */
 export function recommendedMemoryGB(host: HostReport): number {
-  let limit = host.total_ram_gb * 0.6
+  let limit = Math.min(host.total_ram_gb * 0.4, 16)
   if (host.commit_avail_gb > 0) limit = Math.min(limit, host.commit_avail_gb - 3)
   return MEMORY_CHOICES.reduce((best, m) => (m <= limit ? m : best), MEMORY_CHOICES[0])
 }
@@ -27,8 +28,8 @@ export function recommendedMemoryGB(host: HostReport): number {
 export const MEMORY_MARKS = MEMORY_CHOICES
 
 /**
- * Largest memory size in GB that still fits the same limits
- * recommendedMemoryGB applies; above it the settings slider turns amber.
+ * Largest memory size in GB that fits in 60% of physical RAM and in the commit
+ * memory free now; above it the settings slider turns amber.
  */
 export function memorySafeLimitGB(host: HostReport): number {
   let limit = host.total_ram_gb * 0.6

@@ -14,14 +14,14 @@ import (
 const AppleNVRAMGUID = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
 
 type xmlElem struct {
-	name          string
-	start         int // byte offset of '<name...>'
-	contentStart  int // byte offset right after '>'
-	contentEnd    int // byte offset of '</name>' (or end of self-closing tag)
-	end           int // byte offset right after closing '>'
-	selfClosing   bool
-	text          string
-	children      []*xmlElem
+	name         string
+	start        int // byte offset of '<name...>'
+	contentStart int // byte offset right after '>'
+	contentEnd   int // byte offset of '</name>' (or end of self-closing tag)
+	end          int // byte offset right after closing '>'
+	selfClosing  bool
+	text         string
+	children     []*xmlElem
 }
 
 // parsePlistTree builds a lightweight byte-offset-preserving tree of XML plist

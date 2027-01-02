@@ -39,9 +39,11 @@ func (a *App) GetVMTimezone(driverID, name string) (VMTimezoneStatus, error) {
 }
 
 func (a *App) SetVMTimezone(driverID, name, setting string) (VMTimezoneStatus, error) {
-	if err := a.requireWritableDataRoot(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		return VMTimezoneStatus{}, err
 	}
+	defer release()
 	switch setting {
 	case "", "host", "off":
 	default:
@@ -70,7 +72,7 @@ func (a *App) SetVMTimezone(driverID, name, setting string) (VMTimezoneStatus, e
 	a.mu.Lock()
 	srv := a.guestTools
 	a.mu.Unlock()
-	cfg, err := guesttools.LoadOrCreateVMConfig(vm.Directory, vm.Name, "", 0)
+	cfg, err := guesttools.Preferences(vm.Directory, vm.Name)
 	if err != nil {
 		return VMTimezoneStatus{}, err
 	}
@@ -79,10 +81,10 @@ func (a *App) SetVMTimezone(driverID, name, setting string) (VMTimezoneStatus, e
 	if err := guesttools.SaveVMConfig(vm.Directory, cfg); err != nil {
 		return VMTimezoneStatus{}, err
 	}
-	if srv != nil {
+	if srv != nil && cfg.IntegrationAllowed() {
 		srv.SetTimezone(vm.Ref().Key(), cfg.Token, setting)
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return a.timezoneStatus(vm, setting), nil
 }
 

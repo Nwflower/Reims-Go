@@ -10,11 +10,14 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/control"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 )
 
 func pluginConnect(args []string, dataRoot string) error {
@@ -24,14 +27,84 @@ func pluginConnect(args []string, dataRoot string) error {
 	pluginID, channel := strings.TrimSpace(args[0]), strings.TrimSpace(args[1])
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	conn, err := dialPluginControl(ctx, dataRoot)
+	root, err := filepath.Abs(strings.TrimSpace(dataRoot))
+	if err != nil || strings.TrimSpace(dataRoot) == "" {
+		return control.ErrDataRootMismatch
+	}
+	// cmdPlugin passes the resolved config. Treat every override of the
+	// location pointer as explicit, including programmatic CLI invocations.
+	explicit := !dataroot.SamePath(root, config.CurrentDataRoot())
+	for _, arg := range os.Args[1:] {
+		if arg == "plugin" {
+			break
+		}
+		flag, _, _ := strings.Cut(arg, "=")
+		if flag == "--data-root" || flag == "-data-root" {
+			explicit = true
+			break
+		}
+	}
+	hello := control.ConnectHello{Version: control.ConnectVersion, DataRoot: root, Explicit: explicit}
+	conn, err := dialPluginControl(ctx, root)
 	if err != nil {
 		return err
 	}
-	return runPluginConnect(ctx, conn, os.Stdin, os.Stdout, os.Stderr, pluginID, channel)
+	reader, err := verifyPluginHost(ctx, conn, hello, pluginID, channel)
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	return runPluginConnect(ctx, conn, reader, os.Stdin, os.Stdout, os.Stderr, pluginID, channel)
 }
 
-func runPluginConnect(ctx context.Context, conn net.Conn, input io.Reader, output, errorOutput io.Writer, pluginID, channel string) error {
+// Verify the same connection that will carry stdin. Never retry a failed
+// handshake on another endpoint, and never consume stdin before acceptance.
+func verifyPluginHost(ctx context.Context, conn net.Conn, hello control.ConnectHello, pluginID, channel string) (*bufio.Reader, error) {
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return nil, err
+	}
+	defer conn.SetDeadline(time.Time{})
+	req := control.Request{Hello: &hello, PluginID: pluginID, Channel: channel}
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		return nil, err
+	}
+	reader := bufio.NewReader(conn)
+	line, err := reader.ReadString('\n')
+	if err != nil && (err != io.EOF || len(line) == 0) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, control.ErrHostUpgrade
+	}
+	var reply control.Response
+	decoder := json.NewDecoder(strings.NewReader(strings.TrimRight(line, "\r\n")))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&reply) != nil || decoder.Decode(new(any)) != io.EOF || len(reply.Message) != 0 || len(reply.RequestID) != 0 || reply.Ack != nil && reply.Error != "" {
+		return nil, control.ErrHostUpgrade
+	}
+	switch reply.Error {
+	case control.LegacyMissingMessage:
+		if !hello.Explicit && dataroot.SamePath(hello.DataRoot, config.CurrentDataRoot()) {
+			return reader, nil
+		}
+		return nil, control.ErrHostUpgrade
+	case control.ErrDataRootMismatch.Error():
+		return nil, control.ErrDataRootMismatch
+	case control.ErrHostUpgrade.Error():
+		return nil, control.ErrHostUpgrade
+	case "":
+		if reply.Ack == nil || reply.Ack.ControlGen == 0 || reply.Ack.Version != control.ConnectVersion {
+			return nil, control.ErrHostUpgrade
+		}
+		return reader, nil
+	default:
+		return nil, errors.New(reply.Error)
+	}
+}
+
+func runPluginConnect(ctx context.Context, conn net.Conn, connReader io.Reader, input io.Reader, output, errorOutput io.Writer, pluginID, channel string) error {
 	finished := make(chan struct{})
 	defer close(finished)
 	defer conn.Close()
@@ -78,7 +151,7 @@ func runPluginConnect(ctx context.Context, conn net.Conn, input io.Reader, outpu
 		stdinDone <- nil
 	}()
 
-	responseScanner := bufio.NewScanner(conn)
+	responseScanner := bufio.NewScanner(connReader)
 	responseScanner.Buffer(make([]byte, 64*1024), control.MaxFrameBytes)
 	for responseScanner.Scan() {
 		var response control.Response

@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "可单独关闭每台虚拟机的 Guest Tools 互联，立即吊销令牌并停止共享、剪贴板、DNS 代理和管理通道，保留共享设置。弹出工具盘只卸载介质。最后一台互联虚拟机退出后宿主停止监听。plugin connect 会核对桌面端的数据目录，避免连到其他虚拟机库。离线装机请求未指定安装工具时默认跳过，命令行可用 --install-guest-tools 启用。原端口不可用时吊销旧凭据并提示重装，已失效的预装盘需重新生成。默认 NAT 网络不变。",
+  "en": "Guest Tools integration can now be disabled per VM. Disabling revokes its token and stops sharing, clipboard, DNS forwarding and management channels while preserving share settings. Ejecting the installer only removes the media. The host stops listening when the last connected VM exits. Plugin connect checks the desktop data directory to avoid connecting to another VM library. Offline provisioning skips Guest Tools when the choice is omitted. The CLI accepts --install-guest-tools to opt in. An unavailable installed port revokes the old credential and requires reinstallation. Rebuild stale provisioning media before starting. Default NAT behavior is unchanged."
+}

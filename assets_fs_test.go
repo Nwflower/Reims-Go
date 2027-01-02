@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 
@@ -27,15 +29,57 @@ func gzipBytes(t *testing.T, raw []byte) []byte {
 	return buf.Bytes()
 }
 
+type countingAssets struct {
+	fs.FS
+	opens atomic.Int32
+}
+
+func (f *countingAssets) Open(name string) (fs.File, error) {
+	if name == "frontend/dist/app.js.gz" {
+		f.opens.Add(1)
+	}
+	return f.FS.Open(name)
+}
+
+func TestCompressedAssetsShareInflationAcrossConcurrentReaders(t *testing.T) {
+	const name = "frontend/dist/app.js"
+	raw := bytes.Repeat([]byte("console.log(42);"), 8192)
+	base := &countingAssets{FS: fstest.MapFS{name + ".gz": {Data: gzipBytes(t, raw)}}}
+	assets := newCompressedAssetsFS(base)
+	entries, err := fs.ReadDir(assets, "frontend/dist")
+	if err != nil || len(entries) != 1 || base.opens.Load() != 0 {
+		t.Fatalf("expected lazy directory listing, got %v, %v", entries, err)
+	}
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Go(func() {
+			if i%2 == 0 {
+				info, err := entries[0].Info()
+				if err != nil || info.Size() != int64(len(raw)) {
+					t.Errorf("Info: %v, %v", info, err)
+				}
+			}
+			got, err := fs.ReadFile(assets, name)
+			if err != nil || !bytes.Equal(got, raw) {
+				t.Errorf("read %d bytes: %v", len(got), err)
+			}
+		})
+	}
+	wg.Wait()
+	if info, err := fs.Stat(assets, name); err != nil || info.Size() != int64(len(raw)) || base.opens.Load() != 1 {
+		t.Fatalf("Stat: %v, %v, gzip opens = %d", info, err, base.opens.Load())
+	}
+}
+
 func TestCompressedAssetsFSServesWailsAssetHandler(t *testing.T) {
 	indexHTML := []byte("<!doctype html><html><body>reims-go</body></html>")
 	appJS := []byte("console.log('reims-go');")
 	fontBytes := []byte("wOF2-binary-font")
 
 	rawFS := fstest.MapFS{
-		"frontend/dist/index.html.gz":       {Data: gzipBytes(t, indexHTML)},
-		"frontend/dist/assets/index.js.gz":  {Data: gzipBytes(t, appJS)},
-		"frontend/dist/assets/inter.woff2":  {Data: fontBytes},
+		"frontend/dist/index.html.gz":      {Data: gzipBytes(t, indexHTML)},
+		"frontend/dist/assets/index.js.gz": {Data: gzipBytes(t, appJS)},
+		"frontend/dist/assets/inter.woff2": {Data: fontBytes},
 	}
 
 	vfs := newCompressedAssetsFS(rawFS)

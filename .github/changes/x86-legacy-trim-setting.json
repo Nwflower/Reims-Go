@@ -1,0 +1,7 @@
+{
+  "authors": ["Nwflower"],
+  "group": "fixes",
+  "order": 100,
+  "zh": "修复旧版创建的 x86 macOS 虚拟机从未改过 OpenCore，迁移时仍提示自定义 EFI（SetApfsTrimTimeout）的问题 (#491)",
+  "en": "Fix migration of older x86 macOS VMs being blocked as custom OpenCore (SetApfsTrimTimeout) although it was never edited (#491)"
+}

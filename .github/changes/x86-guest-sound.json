@@ -1,7 +1,9 @@
 {
-  "authors": ["Nwflower"],
+  "authors": [
+    "Nwflower"
+  ],
   "group": "fixes",
   "order": 100,
-  "zh": "修复 x86 macOS 虚拟机使用 FyRun 时进入系统后没有声音的问题。需要同时更新 FyRun 运行时。",
-  "en": "Fix missing sound inside x86 macOS VMs running on FyRun. Requires updating the FyRun runtime as well."
+  "zh": "修复 x86 macOS 虚拟机使用 FyRun 时进入系统后没有声音的问题，并补上苹果标界面的启动声。需要同时更新 FyRun 运行时。",
+  "en": "Fix missing sound inside x86 macOS VMs running on FyRun and add the startup chime. Requires updating the FyRun runtime as well."
 }

@@ -1,6 +1,7 @@
 {
   "restoreStepPrepareFirmware": "Preparing ARM64 boot firmware",
   "restoreStepRestoreDisk": "Restoring macOS system disk",
+  "restoreStepSaveFirstBoot": "Backing up the system disk for the first boot (takes about a minute)",
   "restoreStepFinalizeBoot": "Finalizing ARM64 boot configuration",
   "restoreStepReadIPSW": "Reading the IPSW",
   "restoreStepCheckRestore": "Checking macOS restore image",

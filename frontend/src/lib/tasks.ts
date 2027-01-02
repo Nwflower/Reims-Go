@@ -106,6 +106,7 @@ export function taskStep(locale: Locale, task: Task): string {
   switch (step) {
     case 'Preparing ARM64 boot firmware': return t(locale, 'restoreStepPrepareFirmware')
     case 'Restoring macOS system disk': return t(locale, 'restoreStepRestoreDisk')
+    case 'Saving a temporary sparse copy for first-boot recovery': return t(locale, 'restoreStepSaveFirstBoot')
     case 'Finalizing ARM64 boot configuration': return t(locale, 'restoreStepFinalizeBoot')
     case 'Reading the IPSW': return t(locale, 'restoreStepReadIPSW')
     case 'Checking the restore image':

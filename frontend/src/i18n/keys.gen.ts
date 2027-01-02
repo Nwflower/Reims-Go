@@ -1211,6 +1211,7 @@ export type I18nKey =
   | "restoreStepReadIPSW"
   | "restoreStepReadSystem"
   | "restoreStepRestoreDisk"
+  | "restoreStepSaveFirstBoot"
   | "restoreStepSealSystem"
   | "restoreStepSignPolicies"
   | "restoreStepSignTickets"

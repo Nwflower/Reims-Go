@@ -1,13 +1,14 @@
 package macosdriver
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -15,11 +16,13 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
-	"github.com/Nwflower/reims-go/internal/macos/opencore"
+	"github.com/Nwflower/reims-go/internal/macos/registry"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
@@ -41,6 +44,8 @@ var ReimsMacOSCapabilities = []string{
 // ReimsMacOSDriver adapts internal/macos/reims into the generic driver.Driver interface
 // as the compiled-in `builtin.driver.reims-macos` extension (§3.2, §5.3).
 type Options struct {
+	LegacyRuntime          bool // Explicit legacy protocol selection for compatibility fixtures.
+	FyRunAdapter           *builtin.FyRunAdapter
 	OwnerID                string
 	ManagedByDesktop       bool
 	WHPXFallbackEnabled    func() bool
@@ -51,10 +56,12 @@ type Options struct {
 }
 
 type ReimsMacOSDriver struct {
-	getConfig  func() config.Config
-	opts       Options
-	phaseMu    sync.Mutex
-	phaseCache map[string]cachedMacOSPhase
+	fyRun        bool
+	getConfig    func() config.Config
+	opts         Options
+	phaseMu      sync.Mutex
+	phaseCache   map[string]cachedMacOSPhase
+	suspendProbe suspendCache
 }
 
 var _ driver.Driver = (*ReimsMacOSDriver)(nil)
@@ -65,7 +72,15 @@ func NewReimsMacOSDriver(getConfig func() config.Config, options ...Options) *Re
 	if len(options) > 0 {
 		opts = options[0]
 	}
-	return &ReimsMacOSDriver{getConfig: getConfig, opts: opts}
+	return &ReimsMacOSDriver{getConfig: getConfig, opts: opts, fyRun: useFyRunMacOS() && !opts.LegacyRuntime}
+}
+
+// OrNew returns drv when non-nil, otherwise a default macOS driver adapter.
+func OrNew(drv driver.Driver, getConfig func() config.Config) driver.Driver {
+	if drv != nil {
+		return drv
+	}
+	return NewReimsMacOSDriver(getConfig)
 }
 
 func (d *ReimsMacOSDriver) ID() string { return driver.BuiltinReimsMacOSDriverID }
@@ -74,7 +89,43 @@ func (d *ReimsMacOSDriver) DisplayName() plugin.LocalizedText {
 	return plugin.LocalizedText{ZhCN: "macOS (Reims vGPU)", EnUS: "macOS (Reims vGPU)"}
 }
 
-func (d *ReimsMacOSDriver) RuntimeKind() string     { return rt.DefaultKind }
+func useFyRunMacOS() bool { return runtime.GOOS == "windows" && runtime.GOARCH == "amd64" }
+
+func (d *ReimsMacOSDriver) RuntimeKind() string {
+	if d.fyRun {
+		return rt.FyRunKind
+	}
+	return rt.DefaultKind
+}
+
+func (d *ReimsMacOSDriver) fyRuntime() (rt.Installed, error) {
+	cfg := d.getConfig()
+	active, err := rt.ResolveForKind(&cfg, rt.FyRunKind)
+	if err != nil {
+		return rt.Installed{}, fmt.Errorf("install the FyRun macOS runtime: %w", err)
+	}
+	if err := active.CheckFyRunMacOS(); err != nil {
+		return rt.Installed{}, err
+	}
+	return *active, nil
+}
+
+func (d *ReimsMacOSDriver) store() registry.Store {
+	return registry.Store{Dir: registry.Dir(d.getConfig().DataRoot)}
+}
+
+func (d *ReimsMacOSDriver) vmDir(name string) (string, error) {
+	entries, err := d.store().ListRegistered()
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if e.Name == name && filepath.IsAbs(e.Dir) {
+			return e.Dir, nil
+		}
+	}
+	return "", fmt.Errorf("VM %q: %w", name, os.ErrNotExist)
+}
 func (d *ReimsMacOSDriver) RuntimeAPIRange() string { return "^1.0.0" }
 func (d *ReimsMacOSDriver) Capabilities() []string {
 	return append([]string(nil), ReimsMacOSCapabilities...)
@@ -139,6 +190,9 @@ func (d *ReimsMacOSDriver) startClient() (*reims.Client, rt.Installed, error) {
 }
 
 func (d *ReimsMacOSDriver) runtimeClient(inspect bool) (*reims.Client, rt.Installed, error) {
+	if d.fyRun {
+		return nil, rt.Installed{}, errors.New("legacy runtime client unavailable for FyRun")
+	}
 	cfg := d.getConfig()
 	active, err := rt.ResolveForKind(&cfg, d.RuntimeKind())
 	if err != nil {
@@ -157,6 +211,27 @@ func (d *ReimsMacOSDriver) runtimeClient(inspect bool) (*reims.Client, rt.Instal
 }
 
 func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
+	if d.fyRun {
+		entries, err := d.store().ListRegistered()
+		if err != nil {
+			return nil, err
+		}
+		out := make([]driver.VMInfo, 0, len(entries))
+		active, _ := d.fyRuntime()
+		for _, e := range entries {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			info, err := d.fyInfo(e.Name, e.Dir, active)
+			if errors.Is(err, os.ErrNotExist) {
+				info = driver.VMInfo{Name: e.Name, Directory: e.Dir, State: "unavailable", DriverID: d.ID(), GuestOS: macOSGuestOS()}
+			} else if err != nil {
+				return nil, err
+			}
+			out = append(out, info)
+		}
+		return out, nil
+	}
 	c, active, err := d.runtimeClient(plugin.IsReadOnlyQuery(ctx))
 	if err != nil {
 		if errors.Is(err, rt.ErrNoActiveRuntime) {
@@ -172,7 +247,7 @@ func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	caps := d.vmCapabilities(active, "", false)
+	caps := d.vmCapabilities(active, reims.VMDetail{}, nil)
 	out := make([]driver.VMInfo, 0, len(items))
 	var runningDirs map[string]struct{}
 	for _, it := range items {
@@ -214,8 +289,13 @@ func macOSGuestOS() *driver.GuestOSInfo {
 // PasteCombo is the key combination that pastes inside a macOS guest.
 func (d *ReimsMacOSDriver) PasteCombo() string { return "meta_l+v" }
 
-// ConsoleEndpoint tells the host to reach the console through its QMP proxy.
-func (d *ReimsMacOSDriver) ConsoleEndpoint() string { return "qmp" }
+// ConsoleEndpoint selects the transport. Show supplies the per-VM address.
+func (d *ReimsMacOSDriver) ConsoleEndpoint() string {
+	if d.fyRun {
+		return "fyrun"
+	}
+	return "qmp"
+}
 
 // Keymap is empty: the macOS guest uses the host's default US layout mapping.
 func (d *ReimsMacOSDriver) Keymap() string { return "" }
@@ -227,6 +307,10 @@ var (
 
 // Phase reports recovery or installer when the VM boots from them.
 func (d *ReimsMacOSDriver) Phase(ctx context.Context, name string) (string, error) {
+	if d.fyRun {
+		info, err := d.Show(ctx, name)
+		return info.Phase, err
+	}
 	c, err := d.client()
 	if err != nil {
 		return "", err
@@ -251,6 +335,14 @@ func macOSPhase(det reims.VMDetail) string {
 }
 
 func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo, error) {
+	if d.fyRun {
+		dir, err := d.vmDir(name)
+		if err != nil {
+			return driver.VMInfo{}, err
+		}
+		active, _ := d.fyRuntime()
+		return d.fyInfo(name, dir, active)
+	}
 	c, active, err := d.startClient()
 	if err != nil {
 		return driver.VMInfo{}, err
@@ -260,6 +352,9 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 		return driver.VMInfo{}, err
 	}
 	enrichSuspendDetail(&det)
+	return d.detailInfo(det, active, nil)
+}
+func (d *ReimsMacOSDriver) detailInfo(det reims.VMDetail, active rt.Installed, live *fyrun.RuntimeState) (driver.VMInfo, error) {
 	display := vmstart.ReadVMDisplay(det.Directory)
 	det.AutoResolution = vmstart.SupportsAutoResolution(det.Graphics) && display.AutoResolution
 	det.LockAspectRatio = vmstart.SupportsAspectLock(det.Graphics) && display.LockAspectRatio
@@ -286,10 +381,14 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 		Directory:    det.Directory,
 		Network:      det.Network,
 		SSHPort:      det.SSHPort,
-		Capabilities: d.vmCapabilities(active, det.Kind, reims.IsWindowsRawDevicePath(det.DiskPath())),
+		Capabilities: d.vmCapabilities(active, det, live),
 		DriverData:   data,
 		GuestOS:      macOSGuestOS(),
 		Phase:        macOSPhase(det),
+	}
+	if d.fyRun {
+		data["console_endpoint"] = fyrun.ControlEndpoint(det.Directory)
+		data["fyrun_q35"] = true
 	}
 	driver.SyncSSHEndpoint(&info)
 	return info, nil
@@ -313,9 +412,9 @@ func (d *ReimsMacOSDriver) ValidateCreate(_ context.Context, req driver.CreateRe
 	xdgDataDir := ""
 	if strings.TrimSpace(cfg.DataRoot) != "" {
 		xdgDataDir = cfg.XDGDataDir()
-		if regVMs, err := reims.ListRegisteredVMs(cfg.DataRoot); err == nil {
+		if regVMs, err := d.store().ListRegistered(); err == nil {
 			for _, vm := range regVMs {
-				registered = append(registered, reims.VMListItem{Name: vm.Name, Dir: vm.Directory})
+				registered = append(registered, reims.VMListItem{Name: vm.Name, Dir: vm.Dir})
 			}
 		}
 	}
@@ -330,6 +429,9 @@ func (d *ReimsMacOSDriver) ValidateCreate(_ context.Context, req driver.CreateRe
 }
 
 func (d *ReimsMacOSDriver) Create(ctx context.Context, req driver.CreateRequest, stdout, stderr io.Writer) error {
+	if d.fyRun {
+		return d.createFyRun(ctx, req, stdout, stderr)
+	}
 	c, active, err := d.startClient()
 	if err != nil {
 		return err
@@ -397,7 +499,17 @@ func (d *ReimsMacOSDriver) ValidateSet(ctx context.Context, req driver.SetReques
 	}
 	opts.Name = req.Name
 	var cur reims.VMDetail
-	if c, err := d.client(); err == nil {
+	if d.fyRun {
+		dir, err := d.vmDir(req.Name)
+		if err != nil {
+			return []driver.ValidationIssue{{Field: "name", Message: err.Error()}}
+		}
+		det, _, err := d.fyDetail(req.Name, dir)
+		if err != nil {
+			return []driver.ValidationIssue{{Field: "name", Message: err.Error()}}
+		}
+		cur = det
+	} else if c, err := d.client(); err == nil {
 		if det, err := c.Show(ctx, req.Name); err == nil {
 			cur = det
 		}
@@ -413,6 +525,9 @@ func (d *ReimsMacOSDriver) ValidateSet(ctx context.Context, req driver.SetReques
 }
 
 func (d *ReimsMacOSDriver) Set(ctx context.Context, req driver.SetRequest, stdout, stderr io.Writer) error {
+	if d.fyRun {
+		return d.setFyRun(ctx, req)
+	}
 	c, active, err := d.startClient()
 	if err != nil {
 		return err
@@ -461,193 +576,10 @@ func (d *ReimsMacOSDriver) Set(ctx context.Context, req driver.SetRequest, stdou
 	})
 }
 
-func autoResolutionAfterSet(cur reims.VMDetail, opts reims.SetOpts) bool {
-	if !vmstart.SupportsAutoResolution(cmp.Or(opts.Graphics, cur.Graphics)) {
-		return false
-	}
-	if opts.AutoResolution != nil {
-		return *opts.AutoResolution
-	}
-	return cur.AutoResolution && vmstart.SupportsAutoResolution(cur.Graphics) && strings.TrimSpace(opts.Resolution) == ""
-}
-
-type SettingsState struct {
-	CPUs, Displays                                                              int
-	Memory, Resolution, GPU, DiskController, DiskCache, AudioBackend, GuestLang string
-	AutoResolution, LockAspectRatio, Borderless, NestedVirt, Audio              bool
-}
-
-type SettingsOutcome struct {
-	Valid, Running bool
-	Before, After  SettingsState
-}
-
-type settingsOutcomeKey struct{}
-
-func WithSettingsOutcome(ctx context.Context, outcome *SettingsOutcome) context.Context {
-	return context.WithValue(ctx, settingsOutcomeKey{}, outcome)
-}
-
-func configuredResolution(cur reims.VMDetail) string {
-	if raw, ok := reims.ReadConfiguredResolution(cur.Directory); ok {
-		return raw
-	}
-	return cur.Resolution
-}
-
-func needsAutoResolutionSync(cur reims.VMDetail, configured, resolution string) bool {
-	return !vmstart.SupportsAutoResolution(cur.Graphics) || !strings.EqualFold(strings.TrimSpace(configured), resolution)
-}
-
-// ApplyVMOptions saves the settings batch while the caller holds the VM operation lock.
-func ApplyVMOptions(ctx context.Context, c *reims.Client, cur reims.VMDetail, opts reims.SetOpts, stdout, stderr io.Writer, applyGuestLang func(reims.VMDetail) error) (err error) {
-	live := cur.State == "running" || cur.State == "paused"
-	prevDisplay := vmstart.ReadVMDisplay(cur.Directory)
-	cur.AutoResolution = prevDisplay.AutoResolution
-	cur.LockAspectRatio = prevDisplay.LockAspectRatio
-	nextDisplay := prevDisplay
-	nextDisplay.AutoResolution = autoResolutionAfterSet(cur, opts)
-	if !vmstart.SupportsAspectLock(cmp.Or(opts.Graphics, cur.Graphics)) {
-		nextDisplay.LockAspectRatio = false
-	} else if opts.LockAspectRatio != nil {
-		nextDisplay.LockAspectRatio = *opts.LockAspectRatio
-	}
-	cur.Resolution = configuredResolution(cur)
-	syncAutoResolution := nextDisplay.AutoResolution && opts.AutoResolution != nil
-	if syncAutoResolution {
-		opts.Resolution = ""
-		if !live {
-			borderless := cur.Borderless
-			if opts.Borderless != nil {
-				borderless = *opts.Borderless
-			}
-			target, _ := vmstart.ResolveTargetDisplay(prevDisplay, host.ConnectedDisplays())
-			resolution, _ := host.RecommendAutoResolution(target, borderless, c.DisplayFixedMode)
-			if needsAutoResolutionSync(cur, cur.Resolution, resolution) {
-				opts.Resolution = resolution
-			}
-		}
-	}
-	outcome, _ := ctx.Value(settingsOutcomeKey{}).(*SettingsOutcome)
-	if strings.TrimSpace(opts.GuestLang) != "" {
-		cur.GuestLang = opencore.ReadSavedGuestLang(cur.Directory)
-		if cur.GuestLang == "" {
-			if path := opencore.ResolveOpenCorePath(cur.Directory); path != "" {
-				cur.GuestLang, _ = opencore.ReadImagePrevLang(path)
-			}
-		}
-	}
-	ctlCommitted := false
-	if nextDisplay != prevDisplay {
-		var saveErr error
-		if nextDisplay.AutoResolution == prevDisplay.AutoResolution {
-			_, saveErr = vmstart.SaveVMLockAspectRatio(cur.Directory, nextDisplay.LockAspectRatio)
-		} else {
-			_, saveErr = vmstart.SaveVMDisplay(cur.Directory, nextDisplay)
-		}
-		if saveErr != nil {
-			return saveErr
-		}
-		defer func() {
-			if err != nil && !ctlCommitted {
-				if _, rollbackErr := vmstart.SaveVMDisplay(cur.Directory, prevDisplay); rollbackErr != nil {
-					err = errors.Join(err, rollbackErr)
-				}
-			}
-		}()
-	}
-	if opts.NestedVirt != nil {
-		prevNestedVirt, readErr := vmstart.ReadVMNestedVirt(cur.Directory)
-		if readErr != nil {
-			return readErr
-		}
-		cur.NestedVirt = prevNestedVirt.Enabled
-		if err := vmstart.SaveVMNestedVirt(cur.Directory, vmstart.VMNestedVirtConfig{Enabled: *opts.NestedVirt}); err != nil {
-			return err
-		}
-		defer func() {
-			if err != nil && !ctlCommitted {
-				if rollbackErr := vmstart.SaveVMNestedVirt(cur.Directory, prevNestedVirt); rollbackErr != nil {
-					err = errors.Join(err, rollbackErr)
-				}
-			}
-		}()
-	}
-	guestLangAfterSet := !live && opts.Graphics != "" && opts.Graphics != cur.Graphics
-	if !guestLangAfterSet {
-		if err := applyGuestLang(cur); err != nil {
-			return err
-		}
-	}
-	if reims.HasCtlSetChanges(opts) {
-		if err := c.Set(ctx, opts, stdout, stderr); err != nil {
-			return err
-		}
-		ctlCommitted = true
-	}
-	if guestLangAfterSet {
-		if err := applyGuestLang(cur); err != nil {
-			if outcome != nil {
-				*outcome = settingsOutcome(cur, opts, nextDisplay, live)
-			}
-			return err
-		}
-	}
-	if outcome != nil {
-		*outcome = settingsOutcome(cur, opts, nextDisplay, live)
-	}
-	return nil
-}
-
-func settingsOutcome(cur reims.VMDetail, applied reims.SetOpts, display vmstart.VMDisplayConfig, live bool) SettingsOutcome {
-	before := SettingsState{
-		CPUs: cur.CPUs, Displays: cur.Displays, Memory: cur.Memory, Resolution: cur.Resolution,
-		GPU: cur.GPU, DiskController: cur.DiskController, DiskCache: cmp.Or(cur.DiskCache, "default"),
-		AudioBackend: cmp.Or(cur.AudioBackend, "auto"), GuestLang: cmp.Or(cur.GuestLang, "en-US:0"),
-		AutoResolution:  vmstart.SupportsAutoResolution(cur.Graphics) && cur.AutoResolution,
-		LockAspectRatio: vmstart.SupportsAspectLock(cur.Graphics) && cur.LockAspectRatio,
-		Borderless:      cur.Borderless, NestedVirt: cur.NestedVirt, Audio: cur.Audio,
-	}
-	after := before
-	after.AutoResolution = display.AutoResolution
-	after.LockAspectRatio = display.LockAspectRatio
-	after.Memory = cmp.Or(applied.Memory, before.Memory)
-	after.GPU = cmp.Or(applied.GPU, before.GPU)
-	if dc := strings.ToLower(strings.TrimSpace(applied.DiskController)); dc != "" {
-		after.DiskController = dc
-	}
-	if dcache := strings.ToLower(strings.TrimSpace(applied.DiskCache)); dcache != "" {
-		after.DiskCache = dcache
-	}
-	after.AudioBackend = cmp.Or(applied.AudioBackend, before.AudioBackend)
-	if applied.Resolution != "" {
-		after.Resolution = applied.Resolution
-		if raw, found := reims.ReadConfiguredResolution(cur.Directory); found {
-			after.Resolution = raw
-		}
-	}
-	if applied.CPUs > 0 {
-		after.CPUs = applied.CPUs
-	}
-	if applied.Displays > 0 {
-		after.Displays = applied.Displays
-	}
-	if applied.Borderless != nil {
-		after.Borderless = *applied.Borderless
-	}
-	if applied.NestedVirt != nil {
-		after.NestedVirt = *applied.NestedVirt
-	}
-	if applied.Audio != nil {
-		after.Audio = *applied.Audio
-	}
-	if strings.TrimSpace(applied.GuestLang) != "" {
-		after.GuestLang = cmp.Or(opencore.ReadSavedGuestLang(cur.Directory), before.GuestLang)
-	}
-	return SettingsOutcome{Valid: true, Running: live, Before: before, After: after}
-}
-
 func (d *ReimsMacOSDriver) Stop(ctx context.Context, name string, force bool, stdout, stderr io.Writer) error {
+	if d.fyRun {
+		return d.stopFyRun(ctx, name, force)
+	}
 	c, err := d.client()
 	if err != nil {
 		return err
@@ -664,6 +596,9 @@ func (d *ReimsMacOSDriver) Stop(ctx context.Context, name string, force bool, st
 }
 
 func (d *ReimsMacOSDriver) Delete(ctx context.Context, name string, keepFiles bool, stdout, stderr io.Writer) error {
+	if d.fyRun {
+		return d.deleteFyRun(ctx, name, keepFiles)
+	}
 	c, err := d.client()
 	if err != nil {
 		return err
@@ -672,6 +607,9 @@ func (d *ReimsMacOSDriver) Delete(ctx context.Context, name string, keepFiles bo
 }
 
 func (d *ReimsMacOSDriver) InvokeAction(ctx context.Context, vmName, action string, params map[string]any) (any, error) {
+	if d.fyRun {
+		return d.fyAction(ctx, vmName, action, params)
+	}
 	c, err := d.client()
 	if err != nil {
 		return nil, err
@@ -715,6 +653,13 @@ func (d *ReimsMacOSDriver) InvokeAction(ctx context.Context, vmName, action stri
 }
 
 func (d *ReimsMacOSDriver) ReadLogs(ctx context.Context, name string, serial bool) (string, error) {
+	if d.fyRun {
+		dir, err := d.vmDir(name)
+		if err != nil {
+			return "", err
+		}
+		return (fyrun.Manager{}).ReadLogs(dir, serial)
+	}
 	c, err := d.client()
 	if err != nil {
 		return "", err

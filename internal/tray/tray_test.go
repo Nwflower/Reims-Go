@@ -20,11 +20,12 @@ func findEntry(entries []menuEntry, label string) *menuEntry {
 }
 
 func TestBuildMenuPerState(t *testing.T) {
-	menu := buildMenu(Snapshot{Locale: i18n.ZhCN, CanSuspend: true, VMs: []VMItem{
-		{Name: "macos-tahoe", Label: "日常", State: "running"},
+	menu := buildMenu(Snapshot{Locale: i18n.ZhCN, VMs: []VMItem{
+		{Name: "macos-tahoe", Label: "日常", State: "running", CanSuspend: true},
 		{Name: "macos-dev", State: "stopped"},
 		{Name: "macos-busy", State: "starting"},
-		{Name: "macos-sleep", State: "suspended"},
+		{Name: "macos-sleep", State: "suspended", CanResume: true},
+		{Name: "monitor", State: "running"},
 	}})
 	if !menu[0].Default || menu[0].ID != cmdShow {
 		t.Fatalf("first item should be the default Show, got %+v", menu[0])
@@ -53,6 +54,11 @@ func TestBuildMenuPerState(t *testing.T) {
 		t.Fatalf("running VM with CanSuspend should offer Suspend: %+v", run.Sub)
 	}
 
+	for _, e := range findEntry(menu, "monitor\t运行中").Sub {
+		if e.ID == vmCmd(4, ActSuspend) {
+			t.Fatal("suspend leaked from another VM")
+		}
+	}
 	stop := findEntry(menu, "macos-dev\t已停止")
 	if stop == nil || stop.Dot != dotStopped || stop.Sub[0].ID != vmCmd(1, ActStart) || !stop.Sub[0].Default {
 		t.Fatalf("stopped VM should default to Start: %+v", stop)
@@ -76,9 +82,8 @@ func TestBuildMenuPerState(t *testing.T) {
 
 func TestHeadlessRunningTrayMenuHidesWindowActions(t *testing.T) {
 	menu := buildMenu(Snapshot{
-		Locale:     i18n.ZhCN,
-		CanSuspend: true,
-		VMs:        []VMItem{{Name: "ci-mac", State: "running", Headless: true}},
+		Locale: i18n.ZhCN,
+		VMs:    []VMItem{{Name: "ci-mac", State: "running", Headless: true, CanSuspend: true}},
 	})
 	vm := findEntry(menu, "ci-mac\t运行中")
 	if vm == nil || vm.Dot != dotRunning {

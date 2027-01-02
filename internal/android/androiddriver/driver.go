@@ -27,7 +27,7 @@ const (
 
 	configFilename      = "reims-android.json"
 	serialLogFilename   = "serial.log"
-	vmmLogFilename      = "vmm.log"
+	vmmLogFilename      = "fyrun.log"
 	dataDiskFilename    = "data.img"
 	nvramVarsFilename   = "OVMF_VARS.fd"
 	defaultCPUs         = 4
@@ -61,7 +61,7 @@ type Options struct {
 	ForceShutdownTimeout time.Duration
 }
 
-// NewDriver constructs an Android guest driver backed by reims-vmm.
+// NewDriver constructs an Android guest driver backed by FyRun.
 func (o Options) NewDriver() *Driver {
 	return &Driver{opts: o}
 }
@@ -105,10 +105,10 @@ func (d *Driver) ID() string {
 }
 
 func (d *Driver) DisplayName() plugin.LocalizedText {
-	return plugin.LocalizedText{ZhCN: "Android (reims-vmm)", EnUS: "Android (reims-vmm)"}
+	return plugin.LocalizedText{ZhCN: "Android (FyRun)", EnUS: "Android (FyRun)"}
 }
 
-func (d *Driver) RuntimeKind() string     { return rt.ReimsVMMKind }
+func (d *Driver) RuntimeKind() string     { return rt.FyRunKind }
 func (d *Driver) RuntimeAPIRange() string { return "^1.0.0" }
 func (d *Driver) ConsoleEndpoint() string { return driver.ConsoleEndpointDriver }
 func (d *Driver) PasteCombo() string      { return "ctrl+v" }

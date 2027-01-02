@@ -14,7 +14,9 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
+	"github.com/Nwflower/reims-go/internal/macos/registry"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
@@ -90,6 +92,9 @@ func (d *ReimsMacOSDriver) cleanupFailedClone(ctx context.Context, cloneName str
 }
 
 func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) (resultErr error) {
+	if d.fyRun {
+		return d.cloneFyRun(ctx, sourceName, strings.TrimSpace(cloneName), stderr)
+	}
 	c, active, err := d.startClient()
 	if err != nil {
 		return err
@@ -228,4 +233,125 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 	}
 	_, _ = fmt.Fprintf(stdout, "CoW clone %s ready (backing image %s untouched)\n", cloneName, srcDisk)
 	return nil
+}
+
+func collectFyReservedSSHPorts(entries []registry.Entry) (map[int]bool, error) {
+	reserved := map[int]bool{}
+	for _, entry := range entries {
+		doc, err := registry.ReadVMConfig(entry.Dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect SSH port of registered VM %q: %w", entry.Name, err)
+		}
+		if p := fyInt(doc.Table("network")["ssh_port"]); p > 0 {
+			reserved[p] = true
+		}
+	}
+	return reserved, nil
+}
+
+func (d *ReimsMacOSDriver) cloneFyRun(ctx context.Context, source, name string, log io.Writer) error {
+	src, release, err := d.lockFyVM(ctx, source, true)
+	if err != nil {
+		return err
+	}
+	release()
+	if src.HasInstaller || src.RecoveryMode || startprep.IsRecoveryMarkerActive(src.Directory) {
+		return errors.New("finish installation or recovery before cloning")
+	}
+	if src.Disk == "" || host.IsWindowsRawDevicePath(src.DiskPath()) {
+		return errors.New("FyRun cloning requires a disk image")
+	}
+	entries, err := d.store().ListRegistered()
+	if err != nil {
+		return err
+	}
+	reserved, err := collectFyReservedSSHPorts(entries)
+	if err != nil {
+		return err
+	}
+	port, err := cloneSSHPort(src.SSHPort, reserved, portInUse)
+	if err != nil {
+		return err
+	}
+	network := src.Network || src.NetworkMode == "bridge"
+	options := reims.CreateOpts{Name: name, SourceMode: "disk", Disk: src.DiskPath(), CPUs: src.CPUs, Memory: src.Memory, DiskController: src.DiskController,
+		DiskCache: src.DiskCache, Graphics: src.Graphics, GPU: src.GPU, Resolution: src.Resolution, Displays: src.Displays, Borderless: &src.Borderless,
+		Audio: &src.Audio, Network: &network, Logs: &src.Logs, SSHPort: port, GuestLang: src.GuestLang}
+	return d.publishFyVM(ctx, options, source, log)
+}
+
+func (d *ReimsMacOSDriver) createFyOverlay(ctx context.Context, img fyrun.ImgClient, stage, source string, o reims.CreateOpts, reg *registry.Registry) (func(), error) {
+	src, release, err := d.lockFyVM(ctx, source, true)
+	if err != nil {
+		return nil, err
+	}
+	success := false
+	defer func() {
+		if !success {
+			release()
+		}
+	}()
+	if src.DiskPath() != o.Disk || src.HasInstaller || startprep.IsRecoveryMarkerActive(src.Directory) ||
+		src.CPUs != o.CPUs || src.Memory != o.Memory || src.DiskController != o.DiskController {
+		return nil, errors.New("clone source changed during preparation")
+	}
+	if o.SSHPort > 0 && reg != nil {
+		for _, entry := range reg.VMs {
+			if strings.EqualFold(entry.Name, o.Name) {
+				continue
+			}
+			doc, rerr := registry.ReadVMConfig(entry.Dir)
+			if errors.Is(rerr, os.ErrNotExist) {
+				continue
+			}
+			if rerr != nil {
+				return nil, fmt.Errorf("inspect SSH port of registered VM %q: %w", entry.Name, rerr)
+			}
+			if fyInt(doc.Table("network")["ssh_port"]) == o.SSHPort {
+				return nil, fmt.Errorf("allocated clone SSH port %d is already in use by %s", o.SSHPort, entry.Name)
+			}
+		}
+	}
+	cfg := d.getConfig()
+	root, err := filepath.Abs(cfg.DataRoot)
+	if err != nil {
+		return nil, err
+	}
+	if !insideVMDir(root, o.Disk) {
+		return nil, errors.New("FyRun backing disk must be inside the data root")
+	}
+	if err = d.checkFyDiskOwner(source, o.Disk); err != nil {
+		return nil, err
+	}
+	info, err := checkedFyDisk(ctx, img, o.Disk)
+	if err != nil {
+		return nil, err
+	}
+	dst := filepath.Join(stage, "disk.qcow2")
+	if err := img.Create(ctx, fyrun.ImgCreateOptions{Path: dst, Size: fmt.Sprint(info.VirtualSize), Format: "qcow2", Backing: o.Disk, BackingRoot: root}); err != nil {
+		return nil, err
+	}
+	overlay, err := checkedFyDisk(ctx, img, dst)
+	if err != nil {
+		return nil, err
+	}
+	if overlay.BackingFile == nil || overlay.VirtualSize != info.VirtualSize {
+		return nil, errors.New("invalid FyRun overlay")
+	}
+	if _, err = vmstart.SaveVMDisplay(stage, vmstart.ReadVMDisplay(src.Directory)); err != nil {
+		return nil, err
+	}
+	if err = reims.WriteReleaseRecord(stage, reims.ReadReleaseRecord(src.Directory)); err != nil {
+		return nil, err
+	}
+	if vmstart.HasSavedVMAffinity(src.Directory) {
+		if _, err = vmstart.SaveVMAffinity(stage, vmstart.ReadVMAffinity(src.Directory), host.Inspect(root).LogicalCPUs); err != nil {
+			return nil, err
+		}
+	}
+	success = true
+	return release, nil
 }

@@ -1,0 +1,9 @@
+{
+  "group": "fixes",
+  "order": 63,
+  "authors": [
+    "Nwflower"
+  ],
+  "zh": "关闭 FyRun 虚拟机窗口时，可以正常关机、强制断电或取消。正常关机没有响应时，可立即强制断电，虚拟机不会因之前的重启请求再次启动。",
+  "en": "Closing a FyRun VM window now offers Shut down, Force shut down, and Cancel. If shutdown stalls, you can force the VM off immediately. This also cancels any pending restart."
+}

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/app/diagnostics"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -30,12 +31,12 @@ import (
 )
 
 func TestAppleDiagnosticsSelectedRuntime(t *testing.T) {
-	b := diagnosticsBundle{HostReport: host.Report{AppleVirtualization: &host.AppleVirtualizationStatus{}}}
-	if strings.Contains(diagnosticsSummary(b, time.Time{}, DiagnosticsExportResult{}, nil), "Active runtime") {
+	b := diagnostics.Bundle{HostReport: host.Report{AppleVirtualization: &host.AppleVirtualizationStatus{}}}
+	if strings.Contains(diagnostics.Summary(b, time.Time{}, diagnostics.Result{}, nil), "Active runtime") {
 		t.Fatal("empty Windows runtime section on Mac")
 	}
 	b.Runtime = &rt.Installed{Manifest: rt.Manifest{Name: "Selected runtime"}}
-	summary := diagnosticsSummary(b, time.Time{}, DiagnosticsExportResult{}, nil)
+	summary := diagnostics.Summary(b, time.Time{}, diagnostics.Result{}, nil)
 	if !strings.Contains(summary, "Active runtime\nSelected runtime") || strings.Contains(summary, "WHPX") {
 		t.Fatal("selected runtime missing or unrelated WHPX diagnostic")
 	}
@@ -44,7 +45,7 @@ func TestAppleDiagnosticsSelectedRuntime(t *testing.T) {
 func TestWriteDiagnosticsZipRedactsSensitiveData(t *testing.T) {
 	dataRoot := t.TempDir()
 	generatedAt := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	result, err := writeDiagnosticsZip(filepath.Join(dataRoot, "reports"), "macos-tahoe", generatedAt, diagnosticsBundle{
+	result, err := diagnostics.WriteZip(filepath.Join(dataRoot, "reports"), "macos-tahoe", generatedAt, diagnostics.Bundle{
 		HostReport: host.Report{
 			OS: "windows", Arch: "amd64", LogicalCPUs: 16, TotalRAMGB: 32, AvailRAMGB: 12,
 			FreeDiskGB: 64, DataRoot: dataRoot, DataRootDriveType: "fixed",
@@ -62,7 +63,7 @@ func TestWriteDiagnosticsZipRedactsSensitiveData(t *testing.T) {
 		AppLogs:   []string{`REIMS_TOKEN="abcdef0123456789abcdef0123456789"`},
 	})
 	if err != nil {
-		t.Fatalf("writeDiagnosticsZip: %v", err)
+		t.Fatalf("diagnostics.WriteZip: %v", err)
 	}
 
 	zr, err := zip.OpenReader(result.Path)
@@ -134,7 +135,7 @@ func TestWriteDiagnosticsZipRedactsSensitiveData(t *testing.T) {
 func TestWriteDiagnosticsZipEmptyAndFailedExport(t *testing.T) {
 	reports := filepath.Join(t.TempDir(), "reports")
 	now := time.Now()
-	result, err := writeDiagnosticsZip(reports, "host", now, diagnosticsBundle{})
+	result, err := diagnostics.WriteZip(reports, "host", now, diagnostics.Bundle{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,10 +143,10 @@ func TestWriteDiagnosticsZipEmptyAndFailedExport(t *testing.T) {
 		result.Findings == nil || len(result.Findings) != 0 || !strings.Contains(result.SummaryText, "No known issues found") {
 		t.Fatalf("unexpected empty export: %+v", result)
 	}
-	if _, err := writeDiagnosticsZip(reports, "host", now, diagnosticsBundle{HostReport: host.Report{TotalRAMGB: math.NaN()}}); err == nil {
+	if _, err := diagnostics.WriteZip(reports, "host", now, diagnostics.Bundle{HostReport: host.Report{TotalRAMGB: math.NaN()}}); err == nil {
 		t.Fatal("expected the host report encoding to fail")
 	}
-	second, err := writeDiagnosticsZip(reports, "host", now, diagnosticsBundle{})
+	second, err := diagnostics.WriteZip(reports, "host", now, diagnostics.Bundle{})
 	if err != nil || second.Path == result.Path {
 		t.Fatalf("same-time export returned %q, %v after %q", second.Path, err, result.Path)
 	}
@@ -180,7 +181,7 @@ func TestWriteDiagnosticsZipRedactsWindowsPaths(t *testing.T) {
 		RecommendedGPU: &host.GPUInfo{VulkanICD: recommendedICD},
 	}
 	qemuLog := "ERROR_DEVICE_LOST " + otherDisk
-	result, err := writeDiagnosticsZip(filepath.Join(t.TempDir(), "reports"), "vm", time.Now(), diagnosticsBundle{
+	result, err := diagnostics.WriteZip(filepath.Join(t.TempDir(), "reports"), "vm", time.Now(), diagnostics.Bundle{
 		HostReport: report,
 		Runtime:    &rt.Installed{Dir: runtimeDir, Manifest: rt.Manifest{Name: pathVariant(runtimeDir)}},
 		VMInfo:     &driver.VMInfo{Name: "vm", Directory: vmDir, DiskPath: disk, DiskSummary: pathVariant(disk)},
@@ -248,7 +249,7 @@ func TestWriteDiagnosticsZipRedactsWindowsPaths(t *testing.T) {
 }
 
 func TestRedactDiagnosticsWindowsPathBoundaries(t *testing.T) {
-	redact := diagnosticsRedactor(diagnosticsBundle{})
+	redact := diagnostics.Redactor(diagnostics.Bundle{})
 	for _, tc := range []struct{ input, want string }{
 		{`open D:\VM Backups\boot.qcow2: access is denied (0x5)`, "open [redacted]: access is denied (0x5)"},
 		{`-L D:\Runtime Files -m 8G`, "-L [redacted] -m 8G"},
@@ -282,7 +283,7 @@ func TestRedactDiagnosticsKnownRootWithPunctuation(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		path = strings.ToUpper(filepath.ToSlash(path))
 	}
-	redact := diagnosticsRedactor(diagnosticsBundle{HostReport: host.Report{DataRoot: root}})
+	redact := diagnostics.Redactor(diagnostics.Bundle{HostReport: host.Report{DataRoot: root}})
 	if got, want := redact("open "+path+": access denied"), "open [redacted]: access denied"; got != want {
 		t.Errorf("redacted known root = %q, want %q", got, want)
 	}
@@ -293,7 +294,7 @@ func TestWriteDiagnosticsZipRedactsUNCPaths(t *testing.T) {
 	const serial = `VK_ERROR_INCOMPATIBLE_DRIVER opening "\\server\private share\boot.qcow2"`
 	const wantQEMU = "ERROR_DEVICE_LOST open [redacted]: access denied"
 	const wantSerial = `VK_ERROR_INCOMPATIBLE_DRIVER opening "[redacted]"`
-	result, err := writeDiagnosticsZip(t.TempDir(), "vm", time.Now(), diagnosticsBundle{
+	result, err := diagnostics.WriteZip(t.TempDir(), "vm", time.Now(), diagnostics.Bundle{
 		QEMULog: qemu, SerialLog: serial, AppLogs: []string{qemu, serial},
 	})
 	if err != nil {
@@ -330,7 +331,7 @@ func TestWriteDiagnosticsZipRedactsUNCPaths(t *testing.T) {
 }
 
 func TestWriteDiagnosticsZipRedactsStructuredJSON(t *testing.T) {
-	result, err := writeDiagnosticsZip(t.TempDir(), "vm", time.Now(), diagnosticsBundle{
+	result, err := diagnostics.WriteZip(t.TempDir(), "vm", time.Now(), diagnostics.Bundle{
 		PluginDiagnostics: []plugin.DiagnosticsEntry{{Data: map[string]any{
 			"disks": map[string]string{
 				`D:\test\disk-a`: "disk A", `D:\test\disk-b`: "disk B", `D:\test\disk-c`: "disk C", "[redacted] #2": "literal key",
@@ -647,8 +648,8 @@ func TestResolveDiagnosticsZipPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := resolveDiagnosticsZipPath(root, valid); err != nil || got != want {
-		t.Fatalf("resolveDiagnosticsZipPath(%q) = %q, %v, want %q", valid, got, err, want)
+	if got, err := diagnostics.ResolveZipPath(root, valid); err != nil || got != want {
+		t.Fatalf("diagnostics.ResolveZipPath(%q) = %q, %v, want %q", valid, got, err, want)
 	}
 	for name, path := range map[string]string{
 		"empty": "", "directory": dir, "missing": filepath.Join(reports, "missing.zip"),
@@ -657,7 +658,7 @@ func TestResolveDiagnosticsZipPath(t *testing.T) {
 		"traversal":   reports + string(os.PathSeparator) + "../reports-backup/export.zip",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got, err := resolveDiagnosticsZipPath(root, path); err == nil {
+			if got, err := diagnostics.ResolveZipPath(root, path); err == nil {
 				t.Errorf("accepted %q as %q", path, got)
 			}
 		})
@@ -687,10 +688,10 @@ func TestResolveDiagnosticsZipPathRejectsCaseSensitiveSibling(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := resolveDiagnosticsZipPath(root, filepath.Join(reports, "export.zip")); err != nil {
+	if _, err := diagnostics.ResolveZipPath(root, filepath.Join(reports, "export.zip")); err != nil {
 		t.Fatalf("authorized reports directory rejected: %v", err)
 	}
-	if path, err := resolveDiagnosticsZipPath(root, filepath.Join(sibling, "export.zip")); err == nil {
+	if path, err := diagnostics.ResolveZipPath(root, filepath.Join(sibling, "export.zip")); err == nil {
 		t.Fatalf("accepted export from case-sensitive sibling: %s", path)
 	}
 }
@@ -709,7 +710,7 @@ func TestResolveDiagnosticsZipPathRejectsDirectSymlinkEscape(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Skipf("cannot create a symbolic link: %v", err)
 	}
-	if path, err := resolveDiagnosticsZipPath(root, link); err == nil {
+	if path, err := diagnostics.ResolveZipPath(root, link); err == nil {
 		t.Fatalf("accepted symlink to outside of reports: %s", path)
 	}
 }

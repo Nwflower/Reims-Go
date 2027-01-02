@@ -114,6 +114,7 @@ interface MoreMenuProps {
   onStartRename: () => void
   onSettings?: () => void
   onOpenAffinity: () => void
+  onOpenFyRunMigrate?: () => void
   onViewLogs: () => void
   onDelete: () => void
   onAction: (action: VMAction) => void
@@ -143,6 +144,7 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
   onStartRename,
   onSettings,
   onOpenAffinity,
+  onOpenFyRunMigrate,
   onViewLogs,
   onDelete,
   onAction,
@@ -221,6 +223,11 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
       {features.affinity && (
         <Menu.Item className="menu-item rg-p-menu-item" onSelect={onOpenAffinity}>
           <Cpu size={14} /> {tr('affinityMenu')}
+        </Menu.Item>
+      )}
+      {isMacOSDriver && onOpenFyRunMigrate && (
+        <Menu.Item className="menu-item rg-p-menu-item" disabled={running || transitioning || busy} onSelect={onOpenFyRunMigrate}>
+          <RotateCw size={14} /> {tr('fyrunMigrateMenu')}
         </Menu.Item>
       )}
       <Menu.Item className="menu-item rg-p-menu-item" onSelect={onStartRename}>

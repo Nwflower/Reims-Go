@@ -48,6 +48,12 @@ func DriverOptimizations(rep host.Report, runtimeCapabilities []string) []host.O
 }
 
 func (d *ReimsMacOSDriver) EvaluateOptimizations(_ context.Context, rep host.Report) []host.Optimization {
+	if d.fyRun {
+		if _, err := d.fyRuntime(); err != nil {
+			return nil
+		}
+		return []host.Optimization{{ID: "cold_reboot", Status: "auto", Supported: true, Recommended: true}}
+	}
 	var capabilities []string
 	if _, active, err := d.startClient(); err == nil {
 		capabilities = active.Manifest.EffectiveCapabilities()

@@ -65,7 +65,7 @@ func TestMatchHotkeyTriggerIdentityAndPIDReuseGuards(t *testing.T) {
 	if !ok {
 		t.Skip("ProcessCreateTime unavailable on this platform")
 	}
-	const drvID = "reims.driver.linux-vmm"
+	const drvID = "reims.driver.linux-fyrun"
 	d := &stubDriver{
 		id:   drvID,
 		caps: []string{driver.CapHosted, driver.CapNativeDisplay},

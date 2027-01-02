@@ -1,0 +1,7 @@
+{
+  "authors": ["Nwflower"],
+  "group": "fixes",
+  "order": 60,
+  "zh": "修复 ARM64 虚拟机删除与后台重启监管之间的并发竞态、IPSW 恢复输出读取出错时误删目录、FyRun 暂停或崩溃无 QEMU 日志时诊断包缺日志、FyRun 按键释放遇不支持按键导致其余按键卡住、CLI 控制台缺少 FyRun 适配、并发解压 DMG 冲突、损坏 FAT32 目录成环、恢复配置补丁静默丢失、创建流程未注册驱动报错以及非 Windows 宿主将旧版运行时误判为 FyRun 更新。",
+  "en": "Fix ARM64 VM deletion races with background reboot supervision, IPSW restore stdout read errors deleting completed VM directories, missing FyRun logs in diagnostics for paused or crashed VMs without qemu.log, FyRun release reports aborting before releasing remaining held inputs, missing FyRun console wiring in the CLI plugin manager, concurrent DMG extraction races, infinite recursion on cyclic FAT32 directories, silently dropped malformed Kernel/Patch entries in restore configs, create flow failures when the macOS driver is unregistered, and non-FyRun remote releases being treated as FyRun updates on non-Windows hosts."
+}

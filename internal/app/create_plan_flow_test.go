@@ -27,7 +27,7 @@ func TestAppGetCreatePlanRejectsUnsupportedDriver(t *testing.T) {
 }
 
 func lookupPlanDriver(id string) (driver.Driver, bool) {
-	d := macosdriver.NewReimsMacOSDriver(nil)
+	d := macosdriver.NewReimsMacOSDriver(nil, macosdriver.Options{LegacyRuntime: true})
 	return d, id == d.ID()
 }
 

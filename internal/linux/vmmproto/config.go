@@ -1,4 +1,4 @@
-// Package vmmproto implements the reims-vmm launch and stdio control protocols.
+// Package vmmproto implements the FyRun launch and stdio control protocols.
 package vmmproto
 
 import (
@@ -8,13 +8,13 @@ import (
 )
 
 const (
-	DriverID         = "reims.driver.linux-vmm"
+	DriverID         = "reims.driver.linux-fyrun"
 	DefaultCPUs      = 2
 	DefaultMemoryMiB = 1024
 	DefaultSSHPort   = 22
 )
 
-// BootConfig defines direct Linux or UEFI firmware boot parameters for reims-vmm.
+// BootConfig defines direct Linux or UEFI firmware boot parameters for fyrun.
 type BootConfig struct {
 	Kernel       string `json:"kernel,omitempty"`
 	Initrd       string `json:"initrd,omitempty"`
@@ -31,7 +31,7 @@ type DisplayConfig struct {
 	Window  bool `json:"window,omitempty"`
 }
 
-// DiskConfig describes one virtio-blk disk image attached to a reims-vmm VM.
+// DiskConfig describes one virtio-blk disk image attached to a fyrun VM.
 type DiskConfig struct {
 	Path     string `json:"path"`
 	ReadOnly bool   `json:"readonly"`
@@ -50,7 +50,7 @@ type NetConfig struct {
 	ADBPort int  `json:"adb_port,omitempty"`
 }
 
-// VMConfig is the on-disk schema persisted in <vmDir>/reims-vmm.json (never vm.toml).
+// VMConfig is the on-disk schema persisted in <vmDir>/fyrun.json (never vm.toml).
 type VMConfig struct {
 	Schema    int              `json:"schema"`
 	Name      string           `json:"name,omitempty"`
@@ -68,7 +68,7 @@ type VMConfig struct {
 	Display   *DisplayConfig   `json:"display,omitempty"`
 }
 
-// BuildBootArgs constructs the canonical reims-vmm.exe CLI argument vector for
+// BuildBootArgs constructs the canonical fyrun.exe CLI argument vector for
 // Control Plane v1 stdio supervision.
 func BuildBootArgs(cfg VMConfig, serialLogPath string) []string {
 	cpus := cfg.CPUs

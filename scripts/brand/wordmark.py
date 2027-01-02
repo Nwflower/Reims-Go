@@ -1,20 +1,16 @@
-"""Draws the Reims-Go wordmark, the README banners and the frontend wordmark data.
+"""Draws the Reims-Go icon, wordmark, README banners and frontend wordmark data.
 
-The wordmark is monoline lettering: one stroke width, round caps, built
-from circles, ellipses and straight lines so it matches the rounded app
-icon. Run from the repository root:
+The icon is a geometric R whose counter is a window. The wordmark is monoline
+lettering: one stroke width, round caps, built from circles, ellipses and
+straight lines. Run from the repository root:
 
     python scripts/brand/wordmark.py
+    python scripts/brand/rasters.py
 
-It writes .github/readme/banner-{light,dark}.svg,
-frontend/src/components/wordmark.gen.ts and frontend/public/logo.svg, and
-needs only the standard library.
-
-build/assets/logo.svg is the source of the icon: this script copies it to
-frontend/public/logo.svg and embeds it in the banners. The raster icons
-build/assets/logo.png (embedded by main.go for the tray), build/appicon.png and
-build/windows/icon.ico are exported from the same artwork by hand, so
-re-export them whenever build/assets/logo.svg changes.
+This script needs only the standard library. It writes build/assets/logo.svg,
+its copy frontend/public/logo.svg, .github/readme/banner-{light,dark}.svg and
+frontend/src/components/wordmark.gen.ts. rasters.py exports the PNG and ICO
+files, with the pixel-fitted small icons defined here.
 """
 
 import math
@@ -24,22 +20,33 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 X = 72.0  # x-height, outer edge to outer edge
 
-INK = {"light": "#16182e", "dark": "#f4f5fa"}
-MUTED = {"light": "#a3a8bf", "dark": "#5d6382"}
-GRADIENT = ("#3b8cff", "#6d5dfc", "#ff7a9a")
-BOLT = ("#ffd43b", "#ff9f0a")
+INK = {"light": "#121a30", "dark": "#f5f7ff"}
+MUTED = {"light": "#a3abc0", "dark": "#68728c"}
+MARK = {"light": "#2462f5", "dark": "#3f78ff"}  # the R beside the wordmark
+GO = {"light": "#2462f5", "dark": "#5a8bff"}  # the "Go" lettering
+CORAL = "#ff6f91"
+TILE, TILE_CORAL = MARK["light"], "#ff8aa5"  # coral reads darker on the blue tile
+
+# The R on a 128 grid: stem, bowl and window counter, then the detached leg.
+R_BODY = ("M26 14H82a24 24 0 0 1 24 24V58a24 24 0 0 1-24 24H46V108a6 6 0 0 1-6 6H26a6 6 0 0 1-6-6V20"
+          "a6 6 0 0 1 6-6ZM51 36a5 5 0 0 0-5 5V55a5 5 0 0 0 5 5H77a5 5 0 0 0 5-5V41a5 5 0 0 0-5-5Z")
+R_LEG = [(53, 89), (85, 89), (110, 114), (78, 114)]
+
+# Small icons drawn on their own pixel grid: size -> (tile radius, body, leg).
+SMALL_ICONS = {
+    16: (3.5, "M4 3H10a2 2 0 0 1 2 2V7a2 2 0 0 1-2 2H6V13H4ZM6 5V7H10V5Z", "M7 10H10L13 13H10Z"),
+    24: (5.5, "M5 4H15a3 3 0 0 1 3 3V11a3 3 0 0 1-3 3H8V20H5ZM8 7V11H15V7Z", "M9 15H14L19 20H14Z"),
+    32: (7, "M7 6H21a4 4 0 0 1 4 4V15a4 4 0 0 1-4 4H11V26H7ZM11 10V15H21V10Z", "M13 20H19.5L25.5 26H19Z"),
+}
 
 PAD = 4  # margin around the wordmark frame
 
-# Roles the frontend loader can paint: CSS classes plus the brand gradient.
+# Roles the frontend loader can paint with CSS classes.
 TS_INK = {"ink": "ink", "muted": "dash", "go": "brand"}
 PATH_ELEMENT = re.compile(r'^<path d="([^"]+)"$')
 CIRCLE_ELEMENT = re.compile(r'^<circle cx="([^"]+)" cy="([^"]+)" r="([^"]+)"$')
 
-# The style the script writes. Variants used while choosing it:
-#   joiner: "dash" | "bolt" | "none";  go: "gradient" | "pill"
-#   dot: "accent" | "ink";  stroke: stroke width.
-STYLE = dict(stroke=15.0, joiner="dash", go="gradient", dot="accent")
+STROKE = 16.0
 
 
 def f(v):
@@ -61,9 +68,10 @@ class Geo:
 # (outer width, [(role, svg element without paint)]). Roles pick the paint.
 
 
-def g_r(g, x):
-    s, rx = x + g.H, 24
-    return g.W + rx, [("ink", f'<path d="M{f(s)} {f(g.BOT)}V{f(g.MID)}{arc(rx, g.MID - g.TOP, 0, 1, s + rx, g.TOP)}"')]
+def g_R(g, x):
+    s, top, mid, r = x + g.H, -92, -44, 24
+    return 69, [("ink", f'<path d="M{f(s)} {f(g.BOT)}V{top}H{f(s + 27)}{arc(r, r, 0, 1, s + 27, mid)}H{f(s)}'
+                        f'M{f(s + 26)} {mid}L{f(s + 53)} {f(g.BOT)}"')]
 
 
 def g_e(g, x):
@@ -75,7 +83,7 @@ def g_e(g, x):
 def g_i(g, x):
     s = x + g.H
     return g.W, [("ink", f'<path d="M{f(s)} {f(g.TOP)}V{f(g.BOT)}"'),
-                 ("dot", f'<circle cx="{f(s)}" cy="{f(-X - 22)}" r="{f(g.H + 1.5)}"')]
+                 ("dot", f'<circle cx="{f(s)}" cy="-91" r="10"')]
 
 
 def g_m(g, x):
@@ -97,19 +105,9 @@ def g_dash(g, x):
     return 18 + g.W, [("muted", f'<path d="M{f(x + g.H)} {f(g.MID)}H{f(x + g.H + 18)}"')]
 
 
-def g_bolt(g, x):
-    # The icon's bolt, scaled to the x-height and centred on it.
-    pts = [(800, 628), (708, 744), (768, 744), (748, 822), (846, 700), (784, 700)]
-    s = (X + 14) / 194
-    d = "M" + "L".join(f"{f(x + (px - 708) * s)} {f(g.MID + (py - 725) * s)}" for px, py in pts) + "Z"
-    return 138 * s, [("bolt", f'<path d="{d}"')]
-
-
-def g_g(g, x):
-    c, hook, a = x + g.H + g.R, 22.5, math.radians(150)
-    hx, hy = c + g.R * math.cos(a), hook * math.sin(a)
-    return 2 * g.R + g.W, [("go", f'<path d="M{f(c + g.R)} {f(g.MID)}{arc(g.R, g.R, 1, 1, c + g.R, g.MID - 0.01)}"'),
-                           ("go", f'<path d="M{f(c + g.R)} {f(g.TOP)}V0{arc(g.R, hook, 0, 1, hx, hy)}"')]
+def g_G(g, x):
+    c = x + g.H + 39
+    return 78 + g.W, [("go", f'<path d="M{f(c + 30)} -78.5{arc(39, 42, 1, 0, c + 39, -46)}H{f(c + 8)}"')]
 
 
 def g_o(g, x):
@@ -117,61 +115,70 @@ def g_o(g, x):
     return 2 * g.R + g.W, [("go", f'<path d="M{f(c + g.R)} {f(g.MID)}{arc(g.R, g.R, 1, 1, c + g.R, g.MID - 0.01)}"')]
 
 
-def wordmark(theme, style=STYLE, gid="wm"):
+def wordmark(theme):
     """Lays the wordmark out on the baseline y=0.
 
     Returns a dict with the painted svg body, the total width, the ascent and
-    descent, the unpainted (role, element) strokes in pen order, and the x where
-    the "go" gradient starts.
+    the unpainted (role, element) strokes in pen order.
     """
-    g = Geo(style["stroke"])
-    joiner = {"dash": [(g_dash, 10)], "bolt": [(g_bolt, 8)], "none": []}[style["joiner"]]
-    pill = style["go"] == "pill"
-    seq = [(g_r, 4), (g_e, 11), (g_i, 11), (g_m, 11), (g_s, 10 if joiner else 14)] + joiner + [(g_g, 11), (g_o, 0)]
+    g = Geo(STROKE)
+    seq = [(g_R, 7.5), (g_e, 11), (g_i, 11), (g_m, 11), (g_s, 16), (g_dash, 18), (g_G, 9.5), (g_o, 0)]
     paint = {
         "ink": f'stroke="{INK[theme]}"',
         "muted": f'stroke="{MUTED[theme]}"',
-        "dot": f'fill="{GRADIENT[2]}"' if style["dot"] == "accent" else f'fill="{INK[theme]}"',
-        "bolt": f'fill="url(#{gid}b)" stroke="none"',
-        "go": 'stroke="#ffffff"' if pill else f'stroke="url(#{gid})"',
+        "dot": f'fill="{CORAL}"',
+        "go": f'stroke="{GO[theme]}"',
     }
-    out, strokes, x, go0 = [], [], 0.0, None
+    out, strokes, x = [], [], 0.0
     for draw, gap in seq:
-        if draw is g_g:
-            go0 = x + (14 if pill else 0)
-            x = go0
         width, parts = draw(g, x)
         strokes += parts
         out += [f"{el} {paint[role]}/>" for role, el in parts]
         x += width + gap
-    asc, desc = X + 22 + g.H + 1.5, 22.5 + g.H
-    pill_el = ""
-    if pill:
-        top, bot = -X - 12, desc + 8
-        x += 14
-        pill_el = (f'<rect x="{f(go0 - 14)}" y="{f(top)}" width="{f(x - go0 + 14)}" '
-                   f'height="{f(bot - top)}" rx="{f((bot - top) * 0.36)}" fill="url(#{gid})"/>')
-        asc, desc = max(asc, -top), bot
-    stops = "".join(f'<stop offset="{i / 2:g}" stop-color="{c}"/>' for i, c in enumerate(GRADIENT))
-    bolt = "".join(f'<stop offset="{i}" stop-color="{c}"/>' for i, c in enumerate(BOLT))
-    defs = (f'<defs><linearGradient id="{gid}" gradientUnits="userSpaceOnUse" x1="{f(go0 - (14 if pill else 0))}" '
-            f'y1="0" x2="{f(x)}" y2="0">{stops}</linearGradient>'
-            f'<linearGradient id="{gid}b" x1="0" y1="0" x2="0" y2="1">{bolt}</linearGradient></defs>')
-    body = (f'{defs}{pill_el}<g fill="none" stroke-width="{f(g.W)}" stroke-linecap="round" '
+    body = (f'<g fill="none" stroke-width="{f(g.W)}" stroke-linecap="round" '
             f'stroke-linejoin="round">{"".join(out)}</g>')
-    return dict(body=body, width=x, ascent=asc, descent=desc, strokes=strokes, go_start=go0, pill=pill)
+    return dict(body=body, width=x, ascent=101, strokes=strokes)
 
 
-def banner(theme, style=STYLE):
-    logo = (ROOT / "build/assets/logo.svg").read_text(encoding="utf-8")
-    icon_body = re.sub(r"^.*?<svg[^>]*>", "", logo, flags=re.S).rsplit("</svg>", 1)[0]
-    wm = wordmark(theme, style)
-    icon, gap = 180, 26
-    w = icon + gap + wm["width"] + 6
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {f(w)} {icon}" width="{f(w)}" '
-            f'height="{icon}" role="img" aria-label="Reims-Go">'
-            f'<svg x="0" y="0" width="{icon}" height="{icon}" viewBox="0 0 1024 1024">{icon_body}</svg>'
-            f'<g transform="translate({icon + gap} {f(icon / 2 + X / 2)})">{wm["body"]}</g></svg>\n')
+def rounded(points, r):
+    """A closed polygon path with its corners eased by r."""
+    out = ""
+    for i, p in enumerate(points):
+        ends = []
+        for q in (points[i - 1], points[(i + 1) % len(points)]):
+            k = r / math.dist(p, q)
+            ends.append((p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k))
+        (ax, ay), (bx, by) = ends
+        out += f'{"L" if out else "M"}{f(ax)} {f(ay)}Q{p[0]} {p[1]} {f(bx)} {f(by)}'
+    return out + "Z"
+
+
+def mark(body, leg):
+    return (f'<path fill="{body}" fill-rule="evenodd" d="{R_BODY}"/>'
+            f'<path fill="{leg}" d="{rounded(R_LEG, 4)}"/>')
+
+
+def icon():
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" '
+            f'role="img" aria-label="Reims-Go"><rect x="64" y="64" width="896" height="896" rx="204" fill="{TILE}"/>'
+            f'<g transform="translate(138.25 140.8) scale(5.75 5.8)">{mark("#fff", TILE_CORAL)}</g></svg>\n')
+
+
+def small_icon(size):
+    rx, body, leg = SMALL_ICONS[size]
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" width="{size}" height="{size}">'
+            f'<rect width="{size}" height="{size}" rx="{rx}" fill="{TILE}"/>'
+            f'<path fill="#fff" fill-rule="evenodd" d="{body}"/><path fill="{TILE_CORAL}" d="{leg}"/></svg>\n')
+
+
+def banner(theme):
+    wm = wordmark(theme)
+    left, height = 174, 140
+    w = left + wm["width"] + 16
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {f(w)} {height}" width="{f(w)}" '
+            f'height="{height}" role="img" aria-label="Reims-Go">'
+            f'<g transform="translate(-8 -4.9) scale(1.17)">{mark(MARK[theme], CORAL)}</g>'
+            f'<g transform="translate({left} 120)">{wm["body"]}</g></svg>\n')
 
 
 def ts_strokes(strokes):
@@ -190,16 +197,13 @@ def ts_strokes(strokes):
     return "\n".join(lines)
 
 
-def ts_module(style=STYLE):
+def ts_module():
     """Writes the geometry the frontend WordmarkLoader animates.
 
-    The loader paints strokes with CSS classes and one gradient, so it needs
-    the geometry and the gradient extent, not the per-theme colours.
+    The loader paints strokes with CSS classes, so it needs the geometry only.
     """
-    wm = wordmark("light", style)
-    width, height = wm["width"] + 2 * PAD, wm["ascent"] + wm["descent"] + 2 * PAD
-    gradient_x1 = wm["go_start"] - (14 if wm["pill"] else 0)
-    stops = ", ".join(f"'{c}'" for c in GRADIENT)
+    wm = wordmark("light")
+    width, height = wm["width"] + 2 * PAD, wm["ascent"] + 2 * PAD
     return (
         "// Code generated by scripts/brand/wordmark.py; DO NOT EDIT.\n"
         "// Run \"python scripts/brand/wordmark.py\" after changing the wordmark.\n"
@@ -216,10 +220,7 @@ def ts_module(style=STYLE):
         "/** Translation that puts the generator's baseline frame into the viewBox. */\n"
         f"export const WORDMARK_ORIGIN = {{ x: {PAD}, y: {f(PAD + wm['ascent'])} }}\n"
         "\n"
-        f"export const WORDMARK_STROKE_WIDTH = {f(style['stroke'])}\n"
-        "\n"
-        "/** Horizontal extent of the brand gradient on the baseline. */\n"
-        f"export const WORDMARK_GRADIENT = {{ x1: {f(gradient_x1)}, x2: {f(wm['width'])}, stops: [{stops}] }}\n"
+        f"export const WORDMARK_STROKE_WIDTH = {f(STROKE)}\n"
         "\n"
         "/** Strokes in pen order, in the generator's baseline frame. */\n"
         "export const WORDMARK_STROKES: WordmarkStroke[] = [\n"
@@ -229,6 +230,7 @@ def ts_module(style=STYLE):
 
 
 def main():
+    (ROOT / "build/assets/logo.svg").write_text(icon(), encoding="utf-8")
     # Text outputs use the platform line endings so a rerun leaves the working
     # tree clean under core.autocrlf=true as well as on Linux.
     for theme in ("light", "dark"):

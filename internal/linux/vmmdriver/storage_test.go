@@ -46,7 +46,7 @@ func TestVMMAutoCloudInitSnapshotAndClone(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	vmDir := filepath.Join(dataRoot, "vms", "linux-vmm", "ubuntu-vm")
+	vmDir := filepath.Join(dataRoot, "vms", "linux-fyrun", "ubuntu-vm")
 	cfg, err := drv.readConfig(vmDir, "ubuntu-vm")
 	if err != nil {
 		t.Fatalf("readConfig: %v", err)
@@ -79,12 +79,12 @@ func TestVMMAutoCloudInitSnapshotAndClone(t *testing.T) {
 		t.Fatal("disk bytes were not restored to snapshot content")
 	}
 
-	// Offline clone produces isolated disk + updated cloud-init meta-data under vms/linux-vmm/<clone>.
+	// Offline clone produces isolated disk + updated cloud-init meta-data under vms/linux-fyrun/<clone>.
 	cloned, err := drv.CloneCoWWithInfo(ctx, "ubuntu-vm", "ubuntu-clone", io.Discard, io.Discard)
 	if err != nil {
 		t.Fatalf("CloneCoWWithInfo: %v", err)
 	}
-	cloneDir := filepath.Join(dataRoot, "vms", "linux-vmm", "ubuntu-clone")
+	cloneDir := filepath.Join(dataRoot, "vms", "linux-fyrun", "ubuntu-clone")
 	if !strings.EqualFold(cloned.Directory, cloneDir) {
 		t.Fatalf("clone dir = %q, want %q", cloned.Directory, cloneDir)
 	}

@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test'
 import { loadTestModule } from '../../scripts/load-test-module.mjs'
 
 const vm = {
-  name: 'guest', driver_id: 'reims.driver.linux-vmm', state: 'stopped',
+  name: 'guest', driver_id: 'reims.driver.linux-fyrun', state: 'stopped',
   capabilities: ['hosted', 'native_display'],
 }
 const calls = []
@@ -42,7 +42,7 @@ before(async () => {
 })
 after(() => { delete globalThis.window })
 
-test('native launch requires a stopped, windowed Linux VMM guest', () => {
+test('native launch requires a stopped, windowed Linux FyRun guest', () => {
   assert.equal(fixture.available(vm, 'stopped'), true)
   for (const state of ['running', 'starting', 'suspending', 'suspended', 'broken', 'driver_unavailable']) {
     assert.equal(fixture.available(vm, state), false)

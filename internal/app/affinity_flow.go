@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -33,15 +32,6 @@ type VMAffinityStatus struct {
 	LiveCPUs         []int  `json:"live_cpus,omitempty"`
 	LiveMaskHex      string `json:"live_mask_hex,omitempty"`
 	LiveReadError    string `json:"live_read_error,omitempty"`
-}
-
-func (a *App) findRunningVMPID(ctx context.Context, name string) int {
-	if c, err := a.client(); err == nil {
-		if vms, lerr := c.List(ctx); lerr == nil {
-			return runningPIDByName(vms, name)
-		}
-	}
-	return a.cachedVMPID(name)
 }
 
 func buildVMAffinityStatus(detail driver.VMInfo, rep host.Report, globalAutoPin bool, pid int) VMAffinityStatus {

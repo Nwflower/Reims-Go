@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/corectl"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
@@ -35,27 +37,6 @@ func forwardCore(ctx context.Context, call func(*corectl.Client) error, legacy f
 	defer client.Close()
 	allowForeground(client.Info.PID)
 	return true, call(client)
-}
-
-func ForwardVMClose(name string, root ...string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	sent, err := forwardCore(ctx, func(c *corectl.Client) error {
-		var dir string
-		if len(root) > 0 {
-			dir = root[0]
-		}
-		if err := dataroot.CheckDesktopRoot(c.Info.DataRoot, dir); err != nil {
-			return err
-		}
-		return c.CloseVM(ctx, name)
-	}, func() (bool, error) {
-		return legacyHandoff(WindowArgs{CloseVM: name}.Args())
-	})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-	}
-	return sent && err == nil
 }
 
 // TakeoverOrForward leaves a live legacy desktop in charge after either
@@ -137,6 +118,8 @@ func vmQuery(args []string) bool {
 	switch args[0] {
 	case "list":
 		return true
+	case "migrate":
+		return vmMigrateQuery(args[1:])
 	case "autoinstall":
 		if len(args) > 1 {
 			return autoInstallQuery(args[1])
@@ -152,7 +135,7 @@ func vmMutation(args []string) bool {
 
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|native-handoff|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
+		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|fyrun-probe|migrate|native-handoff|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
 	}
 	ctx := context.Background()
 	if vmMutation(args) {
@@ -164,6 +147,10 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 	}
 
 	switch args[0] {
+	case "fyrun-probe":
+		return probeMacOSFyRun(ctx, cfg, loc, args[1:])
+	case "migrate":
+		return cmdVMMigrate(ctx, cfg, loc, args[1:])
 	case "provision":
 		return cmdVMMacOSProvision(ctx, cfg, loc, args[1:])
 	case "autoinstall":
@@ -425,7 +412,7 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 		if strings.TrimSpace(*macFlags.diskMode) != "" || strings.TrimSpace(*macFlags.diskCache) != "" {
 			return fmt.Errorf("--disk-mode and --disk-cache are only supported by the %s driver", driver.BuiltinReimsMacOSDriverID)
 		}
-		if drv.ID() != driver.BuiltinStambhaDriverID && strings.TrimSpace(*disk) != "" {
+		if drv.ID() != driver.BuiltinStambhaDriverID && drv.ID() != driver.BuiltinFyRunArm64DriverID && strings.TrimSpace(*disk) != "" {
 			return fmt.Errorf("--disk is not supported by the %s driver", drv.ID())
 		}
 		req := driver.CreateRequest{
@@ -437,6 +424,12 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 				"memory":    *mem,
 				"disk_size": *diskSize,
 			},
+		}
+		if drv.ID() == driver.BuiltinFyRunArm64DriverID {
+			if strings.TrimSpace(*disk) != "" {
+				delete(req.Options, "disk_size")
+				req.Options["disk"] = *disk
+			}
 		}
 		if drv.ID() == driver.BuiltinStambhaDriverID {
 			delete(req.Options, "disk_size")
@@ -458,7 +451,11 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 			case "gpu":
 				explicitTop["gpu"] = true
 			case "disk", "raw-disk":
-				explicitTop["raw_disk"] = true
+				if drv.ID() == driver.BuiltinFyRunArm64DriverID {
+					explicitTop["disk"] = true
+				} else {
+					explicitTop["raw_disk"] = true
+				}
 			default:
 				if sf, ok := stambhaFlags[f.Name]; ok {
 					explicitTop[sf.option] = true
@@ -577,7 +574,7 @@ func vmSet(ctx context.Context, cfg *config.Config, args []string) error {
 
 func driverSupportsHeadless(driverID string) bool {
 	canon := driver.CanonicalDriverID(strings.TrimSpace(driverID))
-	return canon == "" || canon == driver.BuiltinReimsMacOSDriverID || canon == driver.BuiltinStambhaDriverID
+	return canon == "" || canon == driver.BuiltinReimsMacOSDriverID || canon == driver.BuiltinStambhaDriverID || canon == driver.BuiltinFyRunArm64DriverID
 }
 
 func driverSupportsOptFlag(driverID string) bool {
@@ -642,11 +639,11 @@ func vmNativeHandoff(ctx context.Context, cfg *config.Config, args []string) err
 	defer release()
 	fs := flag.NewFlagSet("vm native-handoff", flag.ContinueOnError)
 	agentExe := fs.String("agent-exe", "", "path to reims-native-agent executable")
-	vmmExe := fs.String("vmm-exe", "", "path to reims-vmm executable")
-	vmmSHA := fs.String("vmm-sha256", "", "optional 64-hex SHA-256 of reims-vmm")
+	vmmExe := fs.String("vmm-exe", "", "path to fyrun executable")
+	vmmSHA := fs.String("vmm-sha256", "", "optional 64-hex SHA-256 of fyrun")
 	vmName := fs.String("vm-name", "", "VM name")
 	vmDir := fs.String("vm-dir", "", "VM working directory")
-	configPath := fs.String("config", "", "path to reims-vmm.json")
+	configPath := fs.String("config", "", "path to fyrun.json")
 	exitHotkey := fs.String("exit-hotkey", "Ctrl+Shift+F12", "native exit menu hotkey")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -684,4 +681,43 @@ func vmNativeHandoff(ctx context.Context, cfg *config.Config, args []string) err
 		},
 	})
 	return errors.Join(err, cleanupErr)
+}
+
+func createMacOSVMFyRun(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, waitAfterStart, headlessStart, viaWindow bool) error {
+	var rep host.Report
+	if strings.EqualFold(strings.TrimSpace(in.Defaults), "recommended") {
+		rep = host.Inspect(cfg.DataRoot)
+	}
+	opts, err := resolveMacOSCreateOpts(in, rep, loc, true, false)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(opts)
+	optMap := map[string]any{}
+	if err == nil {
+		err = json.Unmarshal(raw, &optMap)
+	}
+	if err != nil {
+		return err
+	}
+	mgr, router, err := openCLIPluginManager(cfg, false)
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+	drv, err := router.DriverByID(driver.BuiltinReimsMacOSDriverID)
+	if err != nil {
+		return err
+	}
+	if err := drv.Create(ctx, driver.CreateRequest{DriverID: drv.ID(), Name: opts.Name, Dir: opts.Dir, Options: optMap}, os.Stdout, os.Stderr); err != nil {
+		return err
+	}
+	mgr.Close()
+	if startAfterCreate {
+		if err := startVMWithWait(ctx, cfg, driver.BuiltinReimsMacOSDriverID, in.Name, viaWindow, waitAfterStart, headlessStart); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("\n%s\n%s\n%s\n%s\n", i18n.T(loc, "vm.install_guide.title"), i18n.T(loc, "vm.install_guide.step1"), i18n.T(loc, "vm.install_guide.step2"), i18n.T(loc, "vm.install_guide.step3", in.Name))
+	return nil
 }

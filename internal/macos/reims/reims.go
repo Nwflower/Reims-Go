@@ -132,6 +132,8 @@ type VMDetail struct {
 	Audio                  bool   `json:"audio"`
 	AudioBackend           string `json:"audio_backend,omitempty"`
 	AudioRaw               string `json:"audio_raw"`
+	Trackpad               bool   `json:"trackpad,omitempty"`
+	Wireless               bool   `json:"wireless,omitempty"`
 	Network                bool   `json:"network"`
 	NetworkSummary         string `json:"network_summary"`
 	NetworkMode            string `json:"network_mode"`
@@ -222,6 +224,8 @@ type SetOpts struct {
 	LogLevel        string   `json:"log_level,omitempty"`
 	Audio           *bool    `json:"audio,omitempty"`
 	AudioBackend    string   `json:"audio_backend,omitempty"`
+	Trackpad        *bool    `json:"trackpad,omitempty"`
+	Wireless        *bool    `json:"wireless,omitempty"`
 	Network         *bool    `json:"network,omitempty"`
 	SSHPort         *int     `json:"ssh_port,omitempty"`
 	StopTimeout     *int     `json:"stop_timeout,omitempty"`

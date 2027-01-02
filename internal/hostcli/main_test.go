@@ -363,23 +363,28 @@ func TestValidateCorpusAndRealVMMProbeCLI(t *testing.T) {
 		t.Fatalf("unexpected validate-corpus output: %+v", res)
 	}
 
-	realVMM := os.Getenv("REIMS_TEST_VMM_EXE")
-	if _, err := os.Stat(realVMM); realVMM != "" && err == nil {
+	realFyRun := os.Getenv("REIMS_TEST_FYRUN_EXE")
+	if _, err := os.Stat(realFyRun); realFyRun != "" && err == nil {
 		out.Reset()
-		if err := Run([]string{"probe-vmm", "--vmm-exe", realVMM}, &out); err != nil {
+		if err := Run([]string{"probe-vmm", "--vmm-exe", realFyRun}, &out); err != nil {
 			t.Fatalf("probe-vmm: %v", err)
 		}
 		if !bytes.Contains(out.Bytes(), []byte(`"native_fullscreen": true`)) {
-			t.Fatalf("expected native_fullscreen=true on local reims-vmm.exe, got:\n%s", out.String())
+			t.Fatalf("expected native_fullscreen=true on local fyrun.exe, got:\n%s", out.String())
 		}
 	}
 
 	// P0-3: run without --handoff-proof MUST fail closed with ErrUnauthorizedLaunch!
-	tmpCfg := filepath.Join(t.TempDir(), "reims-vmm.json")
+	tmpCfg := filepath.Join(t.TempDir(), "fyrun.json")
 	_ = os.WriteFile(tmpCfg, []byte(`{"schema":1,"name":"unauth"}`), 0o644)
 	out.Reset()
-	if err := Run([]string{"run", "--data-root", t.TempDir(), "--vmm-exe", "reims-vmm.exe", "--config", tmpCfg}, &out); !errors.Is(err, handoff.ErrUnauthorizedLaunch) {
+	if err := Run([]string{"run", "--data-root", t.TempDir(), "--vmm-exe", "fyrun.exe", "--config", tmpCfg}, &out); !errors.Is(err, handoff.ErrUnauthorizedLaunch) {
 		t.Fatalf("run without handoff proof = %v, want ErrUnauthorizedLaunch", err)
+	}
+	// Clean FyRun cutover: reject legacy --runtime=reims-vmm explicitly.
+	out.Reset()
+	if err := Run([]string{"run", "--runtime", "reims-vmm", "--data-root", t.TempDir(), "--vmm-exe", "fyrun.exe", "--config", tmpCfg}, &out); err == nil || !strings.Contains(err.Error(), "unsupported --runtime") {
+		t.Fatalf("run with legacy --runtime=reims-vmm = %v, want unsupported --runtime error", err)
 	}
 }
 

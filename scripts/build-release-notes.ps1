@@ -10,7 +10,7 @@
       git commits since the latest stable tag and marks the release as temporary.
     - dev: generates rolling development release notes with version, commit SHA,
       UTC build time, and git commits since the latest stable tag.
-    - DiscoverStableRuntime: looks up the latest public Stable release in RuntimeRepo.
+    - DiscoverStableRuntime: looks up the newest published FyRun runtime in RuntimeRepo.
 #>
 [CmdletBinding()]
 param(
@@ -26,7 +26,7 @@ param(
     [string]$StableRuntimeTag = '',
     [string]$StableRuntimeTitle = '',
     [string]$Summary = '',
-    [string]$RuntimeRepo = 'reims-go/reims-vgpu',
+    [string]$RuntimeRepo = 'Nwflower/Fyrun',
     [switch]$DiscoverStableRuntime
 )
 
@@ -298,21 +298,23 @@ $downloadLines = @(
 )
 if ($DiscoverStableRuntime -and [string]::IsNullOrWhiteSpace($StableRuntimeTag)) {
     try {
-        $stableRuntime = Invoke-RestMethod -Uri "https://api.github.com/repos/$RuntimeRepo/releases/latest" `
+        $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$RuntimeRepo/releases?per_page=30" `
             -Headers @{ Accept = 'application/vnd.github+json' } -TimeoutSec 15
-        if ($stableRuntime.tag_name -notlike 'runtime-*' -or $stableRuntime.draft -or $stableRuntime.prerelease) {
-            throw "Latest release in $RuntimeRepo is not a stable runtime."
+        $stableRuntime = $releases | Where-Object { $_.tag_name -like 'fyrun-runtime-*' -and -not $_.draft } |
+            Sort-Object published_at -Descending | Select-Object -First 1
+        if (-not $stableRuntime) {
+            throw "No published FyRun runtime in $RuntimeRepo."
         }
         $StableRuntimeTag = $stableRuntime.tag_name
         $StableRuntimeTitle = $stableRuntime.name
     } catch {
-        Write-Warning "Could not query latest stable runtime release in ${RuntimeRepo}: $_"
+        Write-Warning "Could not query the FyRun runtime release in ${RuntimeRepo}: $_"
     }
 }
 if (-not [string]::IsNullOrWhiteSpace($StableRuntimeTag)) {
     $rtLabel = if (-not [string]::IsNullOrWhiteSpace($StableRuntimeTitle)) { $StableRuntimeTitle } else { $StableRuntimeTag }
     $downloadLines += ''
-    $downloadLines += "当前稳定版运行时为 [$rtLabel](https://github.com/$RuntimeRepo/releases/tag/$StableRuntimeTag)，已经装过的不用重装。"
+    $downloadLines += "虚拟机需要 FyRun 运行时 [$rtLabel](https://github.com/$RuntimeRepo/releases/tag/$StableRuntimeTag)，可在应用内安装。旧版运行时（``runtime-*``）不能替代它。"
 }
 $blocks.Add(($downloadLines -join "`n"))
 

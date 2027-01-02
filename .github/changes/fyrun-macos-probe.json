@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 1,
+  "authors": ["Nwflower"],
+  "zh": "Windows x64 的 x86_64 macOS 虚拟机全面切换至 FyRun 引擎（基于 VirtualSMC 无需宿主 Apple SMC/OSK），原生接管注册表、OpenCore 构建、磁盘镜像运维、Guest Tools、控制台与桥接网络，并提供显式可回滚的 `vm migrate` 老虚拟机迁移命令与 `doctor` 能力检查。",
+  "en": "Switch Windows x64 x86_64 macOS VMs to the FyRun engine with OpenCore VirtualSMC (no host Apple SMC or OSK), taking over native VM registry management, OpenCore ESP assembly, disk operations, Guest Tools, console RPC, and bridged networking, with explicit rollback-safe `vm migrate` tooling and `doctor` capability reporting."
+}

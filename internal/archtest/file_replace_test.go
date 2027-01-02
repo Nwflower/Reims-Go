@@ -10,16 +10,18 @@ import (
 // several files that must change together.
 var renameOwners = map[string]bool{
 	"internal/android/androiddriver/adb.go":           true, // platform-tools directory atomic publish
-	"internal/app/guesttools_flow.go":                 true, // file copied into the shared folder
 	"internal/app/ui_health.go":                       true, // log rotation
 	"internal/distro/qcow2.go":                        true, // disk image conversion
-	"internal/distro/sparse_copy.go":                  true, // sparse disk image copy
+	"pkg/sparsefile/copy.go":                          true, // sparse disk image copy
 	"internal/fetch/fetch.go":                         true, // download
 	"internal/fetch/validated.go":                     true, // validated restore image download
+	"internal/macos/arm64driver/driver.go":            true, // VM directory atomic delete staging
+	"internal/macos/arm64driver/first_boot_disk.go":   true, // sealed raw disk replaces an interrupted first boot
 	"internal/macos/installer/accelerated.go":         true, // download
 	"internal/macos/installer/hfs_image.go":           true, // disk image
 	"internal/macos/installer/oc_cache.go":            true, // download
 	"internal/macos/installer/recovery.go":            true, // download
+	"internal/macos/installer/restore_image_other.go": true, // large IPSW download
 	"internal/macos/opencore/image.go":                true, // disk image with rollback
 	"internal/macos/reims/disk_import.go":             true, // disk image with rollback
 	"internal/macos/reims/suspend_fileops_other.go":   true, // state and metadata commit together
@@ -30,6 +32,7 @@ var renameOwners = map[string]bool{
 	"internal/plugin/package_rename_windows.go":       true, // plugin directory
 	"internal/runtime/runtime.go":                     true, // runtime directory
 	"internal/selfupdate/download.go":                 true, // extracted update executable moved from staging dir
+	"internal/service/guestlink/delivery.go":          true, // shared file up to 2 GiB
 	"internal/selfupdate/selfupdate.go":               true, // running executable
 	"pkg/atomicfile/retry_other.go":                   true, // atomicfile replacement implementation (D5)
 	"pkg/atomicfile/retry_windows.go":                 true, // atomicfile replacement implementation (D5)

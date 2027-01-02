@@ -72,7 +72,7 @@ func TestNativeAspectLockRestoredAfterClientRestart(t *testing.T) {
 	}
 
 	reopen := func() *App {
-		a := newDisplayTestApp(t, macosdriver.NewReimsMacOSDriver(func() config.Config { return *original.cfg }))
+		a := newDisplayTestApp(t, macosdriver.NewReimsMacOSDriver(func() config.Config { return *original.cfg }, macosdriver.Options{LegacyRuntime: true}))
 		a.cfg = original.cfg
 		a.vm.pendingChanges = make(map[string][]PendingChange)
 		a.display.aspectLockProcessCreateTime = lookup

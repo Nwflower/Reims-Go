@@ -273,6 +273,8 @@
     ]
   },
   "runtime.empty": "尚未安装任何便携运行时。",
+  "runtime.fyrun_macos_missing": "在 Windows x64 上运行 x86-64 macOS 虚拟机需要支持 x86-macos-q35 的 FyRun 运行时，请前往「环境与运行时」安装或导入。",
+  "runtime.fyrun_suspend_unsupported": "当前虚拟机使用的引擎暂不支持挂起。虚拟机仍在运行，请改用关机。",
   "runtime.install_in_use": "停止使用此运行时的虚拟机后再试一次导入",
   "runtime.installed_not_activated": {
     "message": "运行时 {commit} 已安装，点击「激活」重试",
@@ -861,7 +863,7 @@
   "monitor.qemu.reset": "[图形] vGPU 设备已重置",
   "monitor.qemu.ring_full": "[图形] 图形事件环短暂阻塞（常见于抹除硬盘或大块磁盘写入期间），请稍候 10–30 秒等待自动恢复，无需强制关闭",
   "monitor.heartbeat.cpu": {
-    "message": "[状态] 运行中（{dur}）· 磁盘占用 {disk}{delta} · QEMU CPU {cpu, number, .0}%",
+    "message": "[状态] 运行中（{dur}）· 磁盘占用 {disk}{delta} · CPU {cpu, number, .0}%",
     "$params": [
       "dur",
       "disk",
@@ -901,7 +903,7 @@
   },
   "affinity.eco_suffix": "，已禁用 EcoQoS 节流",
   "affinity.applied.pcores": {
-    "message": "[CPU] 已将 QEMU (PID {pid}) 绑定到 P 核（{count} 个逻辑处理器，掩码 {mask}{eco}）",
+    "message": "[CPU] 已将虚拟机 (PID {pid}) 绑定到 P 核（{count} 个逻辑处理器，掩码 {mask}{eco}）",
     "$params": [
       "pid",
       "count",
@@ -910,7 +912,7 @@
     ]
   },
   "affinity.applied.non_lpe": {
-    "message": "[CPU] 已将 QEMU (PID {pid}) 绑定到 P+E 核（{count} 个逻辑处理器，排除 LP-E 核，掩码 {mask}{eco}）",
+    "message": "[CPU] 已将虚拟机 (PID {pid}) 绑定到 P+E 核（{count} 个逻辑处理器，排除 LP-E 核，掩码 {mask}{eco}）",
     "$params": [
       "pid",
       "count",
@@ -919,7 +921,7 @@
     ]
   },
   "affinity.applied.custom": {
-    "message": "[CPU] 已将 QEMU (PID {pid}) 映射到自定义核心（{count} 个逻辑处理器，掩码 {mask}{eco}）",
+    "message": "[CPU] 已将虚拟机 (PID {pid}) 映射到自定义核心（{count} 个逻辑处理器，掩码 {mask}{eco}）",
     "$params": [
       "pid",
       "count",
@@ -928,7 +930,7 @@
     ]
   },
   "affinity.applied.all": {
-    "message": "[CPU] 已将 QEMU (PID {pid}) 设为所有处理器（{count} 个逻辑处理器，掩码 {mask}{eco}）",
+    "message": "[CPU] 已将虚拟机 (PID {pid}) 设为所有处理器（{count} 个逻辑处理器，掩码 {mask}{eco}）",
     "$params": [
       "pid",
       "count",
@@ -945,7 +947,7 @@
     ]
   },
   "affinity.eco_only": {
-    "message": "[CPU] 已为 QEMU (PID {pid}) 禁用 Windows EcoQoS 效率节流（当前使用全部处理器）",
+    "message": "[CPU] 已为虚拟机 (PID {pid}) 禁用 Windows EcoQoS 效率节流（当前使用全部处理器）",
     "$params": [
       "pid"
     ]
@@ -1003,6 +1005,7 @@
   "cli.usage.cmd_vm_resize": "  vm resize <name> <大小>    停机扩容虚拟磁盘（如 256G 或 +64G）",
   "cli.usage.cmd_vm_compact": "  vm compact <name>          停机回收 .qcow2 磁盘未用空间",
   "cli.usage.cmd_vm_start": "  vm start [--headless] <name> 启动虚拟机（--headless 无头运行，不打开显示窗口）；默认交给界面进程托管，指定 --data-root 时在本进程内启动",
+  "cli.usage.cmd_vm_fyrun_probe": "  vm fyrun-probe [选项] <名称>  用 FyRun 在临时写时复制盘上试启动 x86 macOS（Windows x64）",
   "cli.usage.cmd_vm_stop": "  vm stop|eject <name>       停止 / 弹出安装盘",
   "cli.usage.cmd_vm_suspend": "  vm suspend <name>          挂起运行中的虚拟机至磁盘（退出后或重启宿主可秒级恢复）",
   "cli.usage.cmd_vm_resume": "  vm resume [--headless] <name> 从磁盘挂起状态恢复虚拟机（--headless 无头恢复）",

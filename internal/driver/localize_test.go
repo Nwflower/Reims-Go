@@ -119,7 +119,7 @@ func TestLocalizeSummariesTrustBoundaryAndEmptyDescriptionGuard(t *testing.T) {
 				},
 			}}
 
-			got := LocalizeSummaries(orig, mgr)
+			got := LocalizeSummaries(orig, mgr.LocaleOverrides())
 			if len(got) != 1 {
 				t.Fatalf("LocalizeSummaries len = %d, want 1", len(got))
 			}

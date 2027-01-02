@@ -293,7 +293,7 @@ func TestDesktopDriverSummariesAndPluginUIContributionsLocaleOverrides(t *testin
 	if err := mgr.Disable(context.Background(), "community.lang.ja-jp"); err != nil {
 		t.Fatalf("Disable lang pack: %v", err)
 	}
-	after := a.desktopDriverSummaries(router)
+	after := a.ListDrivers()
 	for _, d := range after {
 		if d.ID == driver.BuiltinStambhaDriverID {
 			if d.Name.Get("ja-JP") != "macOS ARM64 (Preview)" {

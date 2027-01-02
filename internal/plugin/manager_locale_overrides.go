@@ -9,6 +9,20 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin/internal/localeov"
 )
 
+// LocaleOverrides holds the resolved language pack overrides for one list request.
+type LocaleOverrides struct {
+	registry *Registry
+	entries  map[string][]localeov.Entry
+}
+
+// LocaleOverrides resolves manifest files once for all fields in this request.
+func (m *Manager) LocaleOverrides() LocaleOverrides {
+	return LocaleOverrides{registry: m.Registry(), entries: m.activeManifestOverrides()}
+}
+
+// Registry supplies owner lookups from the same plugin generation.
+func (o LocaleOverrides) Registry() *Registry { return o.registry }
+
 func (m *Manager) activeManifestOverrides() map[string][]localeov.Entry {
 	if m == nil || m.safeMode {
 		return nil
@@ -103,11 +117,11 @@ func cloneSettingsSchemaWithOverrides(sc *SettingsSchema, list []localeov.Entry,
 // LocalizeSettingsSchema returns a copy of sc enriched with active Language Pack
 // `pluginOverrides[targetID]` translations. Optional prefixes (e.g. "create")
 // are checked ahead of the default "setting" and bare property keys.
-func (m *Manager) LocalizeSettingsSchema(targetID string, sc *SettingsSchema, prefixes ...string) *SettingsSchema {
-	if m == nil || sc == nil || targetID == "" {
+func (o LocaleOverrides) LocalizeSettingsSchema(targetID string, sc *SettingsSchema, prefixes ...string) *SettingsSchema {
+	if sc == nil || targetID == "" {
 		return sc
 	}
-	list := m.activeManifestOverrides()[targetID]
+	list := o.entries[targetID]
 	if len(list) == 0 {
 		return sc
 	}
@@ -117,20 +131,20 @@ func (m *Manager) LocalizeSettingsSchema(targetID string, sc *SettingsSchema, pr
 // LocalizePluginName returns a copy of name enriched with active Language Pack
 // `pluginOverrides[targetID]` translations. Any fieldKeys are checked ahead of
 // `manifest.name` within each override.
-func (m *Manager) LocalizePluginName(targetID string, name LocalizedText, fieldKeys ...string) LocalizedText {
-	if m == nil || targetID == "" {
+func (o LocaleOverrides) LocalizePluginName(targetID string, name LocalizedText, fieldKeys ...string) LocalizedText {
+	if targetID == "" {
 		return name
 	}
-	return localeov.ApplyText(name, m.activeManifestOverrides()[targetID], true, fieldKeys...)
+	return localeov.ApplyText(name, o.entries[targetID], true, fieldKeys...)
 }
 
 // LocalizePluginField returns a copy of lt enriched with the first non-empty
 // field among keys in active Language Pack `pluginOverrides[targetID].manifest.fields`.
-func (m *Manager) LocalizePluginField(targetID string, lt LocalizedText, keys ...string) LocalizedText {
-	if m == nil || targetID == "" || len(keys) == 0 {
+func (o LocaleOverrides) LocalizePluginField(targetID string, lt LocalizedText, keys ...string) LocalizedText {
+	if targetID == "" || len(keys) == 0 {
 		return lt
 	}
-	return localeov.ApplyText(lt, m.activeManifestOverrides()[targetID], false, keys...)
+	return localeov.ApplyText(lt, o.entries[targetID], false, keys...)
 }
 
 // LocalizePluginInfos returns a copy of infos enriched with any active Language Pack
@@ -153,29 +167,29 @@ func (m *Manager) LocalizePluginInfos(infos []PluginInfo) []PluginInfo {
 }
 
 // LocalizeMenus applies Language Pack overrides to menu titles.
-func (m *Manager) LocalizeMenus(items []MenuContribution) []MenuContribution {
-	return localeov.LocalizeItems(items, m.activeManifestOverrides(), func(c *MenuContribution) (string, []localeov.FieldTarget) {
+func (o LocaleOverrides) LocalizeMenus(items []MenuContribution) []MenuContribution {
+	return localeov.LocalizeItems(items, o.entries, func(c *MenuContribution) (string, []localeov.FieldTarget) {
 		return c.PluginID, []localeov.FieldTarget{{Text: &c.Title, Keys: []string{"menu." + c.ID + ".title", "command." + c.Command + ".title"}}}
 	})
 }
 
 // LocalizePanels applies Language Pack overrides to panel titles.
-func (m *Manager) LocalizePanels(items []PanelContribution) []PanelContribution {
-	return localeov.LocalizeItems(items, m.activeManifestOverrides(), func(c *PanelContribution) (string, []localeov.FieldTarget) {
+func (o LocaleOverrides) LocalizePanels(items []PanelContribution) []PanelContribution {
+	return localeov.LocalizeItems(items, o.entries, func(c *PanelContribution) (string, []localeov.FieldTarget) {
 		return c.PluginID, []localeov.FieldTarget{{Text: &c.Title, Keys: []string{"panel." + c.ID + ".title"}}}
 	})
 }
 
 // LocalizeViews applies Language Pack overrides to view titles.
-func (m *Manager) LocalizeViews(items []ViewContribution) []ViewContribution {
-	return localeov.LocalizeItems(items, m.activeManifestOverrides(), func(c *ViewContribution) (string, []localeov.FieldTarget) {
+func (o LocaleOverrides) LocalizeViews(items []ViewContribution) []ViewContribution {
+	return localeov.LocalizeItems(items, o.entries, func(c *ViewContribution) (string, []localeov.FieldTarget) {
 		return c.PluginID, []localeov.FieldTarget{{Text: &c.Title, Keys: []string{"view." + c.ID + ".title"}}}
 	})
 }
 
 // LocalizeImageSources applies Language Pack overrides to image source titles and descriptions.
-func (m *Manager) LocalizeImageSources(items []ImageSourceContribution) []ImageSourceContribution {
-	return localeov.LocalizeItems(items, m.activeManifestOverrides(), func(c *ImageSourceContribution) (string, []localeov.FieldTarget) {
+func (o LocaleOverrides) LocalizeImageSources(items []ImageSourceContribution) []ImageSourceContribution {
+	return localeov.LocalizeItems(items, o.entries, func(c *ImageSourceContribution) (string, []localeov.FieldTarget) {
 		return c.PluginID, []localeov.FieldTarget{
 			{Text: &c.Title, Keys: []string{"imageSource." + c.ID + ".title"}},
 			{Text: &c.Description, Keys: []string{"imageSource." + c.ID + ".description"}, Optional: true},
@@ -184,8 +198,8 @@ func (m *Manager) LocalizeImageSources(items []ImageSourceContribution) []ImageS
 }
 
 // LocalizeThemes applies Language Pack overrides to theme names, descriptions, and preset scheme names.
-func (m *Manager) LocalizeThemes(items []ThemeContribution) []ThemeContribution {
-	ovs := m.activeManifestOverrides()
+func (o LocaleOverrides) LocalizeThemes(items []ThemeContribution) []ThemeContribution {
+	ovs := o.entries
 	if len(ovs) == 0 || len(items) == 0 {
 		return items
 	}
@@ -193,8 +207,8 @@ func (m *Manager) LocalizeThemes(items []ThemeContribution) []ThemeContribution 
 	for i := range out {
 		th := &out[i]
 		pid := th.PluginID
-		if pid == "" && m.registry != nil {
-			pid = m.registry.ThemeOwner(th.ID)
+		if pid == "" && o.registry != nil {
+			pid = o.registry.ThemeOwner(th.ID)
 		}
 		list := ovs[pid]
 		if len(list) == 0 {

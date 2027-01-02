@@ -645,12 +645,12 @@ func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 
 func (a *App) ListDrivers() []driver.DriverSummary {
 	a.mu.Lock()
-	dr := a.driverRouter
+	dr, mgr := a.driverRouter, a.pluginMgr
 	a.mu.Unlock()
-	return a.desktopDriverSummaries(dr)
+	return a.desktopDriverSummaries(dr, mgr.LocaleOverrides())
 }
 
-func (a *App) desktopDriverSummaries(router *driver.Router) []driver.DriverSummary {
+func (a *App) desktopDriverSummaries(router *driver.Router, overrides plugin.LocaleOverrides) []driver.DriverSummary {
 	list := router.Summaries()
 	if guest.UsesAppleVirtualization() {
 		for i := range list {
@@ -664,7 +664,7 @@ func (a *App) desktopDriverSummaries(router *driver.Router) []driver.DriverSumma
 			}
 		}
 	}
-	return driver.LocalizeSummaries(list, a.currentPlugins().pluginMgr)
+	return driver.LocalizeSummaries(list, overrides)
 }
 
 func (a *App) nativeVirtualizationStatus(ctx context.Context) *host.AppleVirtualizationStatus {

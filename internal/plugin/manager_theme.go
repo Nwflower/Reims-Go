@@ -140,7 +140,7 @@ func (m *Manager) ActiveThemePayload() ActiveThemePayload {
 	if th == nil || th.ID == "builtin.theme.default" {
 		return ActiveThemePayload{ThemeID: "builtin.theme.default", CustomSchemes: customSchemes}
 	}
-	localized := m.LocalizeThemes([]ThemeContribution{*th})
+	localized := m.LocaleOverrides().LocalizeThemes([]ThemeContribution{*th})
 	thCopy := localized[0]
 
 	payload := ActiveThemePayload{

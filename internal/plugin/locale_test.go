@@ -300,7 +300,7 @@ func TestDualTrackLocaleV2FontsAndPluginOverrides(t *testing.T) {
 	if snapInfo.Settings.Properties["keep_count"].Title.Get("ja-JP") != "保持数" {
 		t.Fatalf("Settings property title override failed: %+v", snapInfo.Settings.Properties["keep_count"])
 	}
-	menus := mgr.LocalizeMenus(mgr.Registry().Menus(""))
+	menus := mgr.LocaleOverrides().LocalizeMenus(mgr.Registry().Menus(""))
 	if len(menus) != 1 || menus[0].Title.Get("ja-JP") != "今すぐバックアップ" {
 		t.Fatalf("LocalizeMenus failed: %+v", menus)
 	}
@@ -572,11 +572,7 @@ func TestLocalizeThemesAndActiveThemePayload(t *testing.T) {
 				"messages": {"sidebarSettings": "設定"},
 				"pluginOverrides": {
 					"builtin.core": {
-						"manifest": {
-							"fields": {
-								"theme.builtin.theme.default.name": "既定"
-							}
-						}
+						"manifestFile": "core.json"
 					},
 					"acme.theme.sunset": {
 						"manifest": {
@@ -596,6 +592,10 @@ func TestLocalizeThemesAndActiveThemePayload(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	corePath := filepath.Join(langDir, "core.json")
+	if err := os.WriteFile(corePath, []byte(`{"fields":{"theme.builtin.theme.default.name":"既定"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	mgr.Registry().Reconcile(context.Background())
 	if _, err := mgr.LinkDev(context.Background(), langDir); err != nil {
 		t.Fatalf("LinkDev: %v", err)
@@ -607,7 +607,15 @@ func TestLocalizeThemesAndActiveThemePayload(t *testing.T) {
 		t.Fatalf("SetActiveTheme: %v", err)
 	}
 
-	themes := mgr.LocalizeThemes(mgr.Registry().Themes())
+	overrides := mgr.LocaleOverrides()
+	// Changing the file mid-query must only affect the next request.
+	if err := os.WriteFile(corePath, []byte(`{"fields":{"theme.builtin.theme.default.name":"更新"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	themes := overrides.LocalizeThemes(mgr.Registry().Themes())
+	if got := mgr.LocaleOverrides().LocalizePluginField("builtin.core", LocalizedText{}, "theme.builtin.theme.default.name").Get("ja-JP"); got != "更新" {
+		t.Fatalf("next request used stale manifest: %q", got)
+	}
 	byID := make(map[string]ThemeContribution, len(themes))
 	for _, th := range themes {
 		byID[th.ID] = th
@@ -652,7 +660,7 @@ func TestLocalizeThemesAndActiveThemePayload(t *testing.T) {
 	if err := mgr.Disable(context.Background(), "community.lang.ja-jp"); err != nil {
 		t.Fatalf("Disable lang pack: %v", err)
 	}
-	revertedThemes := mgr.LocalizeThemes(mgr.Registry().Themes())
+	revertedThemes := mgr.LocaleOverrides().LocalizeThemes(mgr.Registry().Themes())
 	for _, th := range revertedThemes {
 		if th.ID == "builtin.theme.default" && th.Name.Get("ja-JP") != "Default" {
 			t.Fatalf("default theme did not revert after disable: %+v", th.Name)
@@ -806,7 +814,7 @@ func TestLocalizeSettingsSchemaEnumLabelsAndPrefixes(t *testing.T) {
 			"memory":       {Type: "string", Title: LocalizedText{EnUS: "VM total memory"}},
 		},
 	}
-	locCreate := mgr.LocalizeSettingsSchema("builtin.driver.stambha", rawCreate, "create")
+	locCreate := mgr.LocaleOverrides().LocalizeSettingsSchema("builtin.driver.stambha", rawCreate, "create")
 	if got := locCreate.Title.Get("ja-JP"); got != "ARM64 作成オプション" {
 		t.Fatalf("create schema title ja-JP = %q", got)
 	}
@@ -976,7 +984,7 @@ func TestNonPrivilegedOverridesAndEmptyDescriptionGuard(t *testing.T) {
 			mgr.Registry().Reconcile(context.Background())
 
 			// 1. Themes: zh-CN and en-US never overwritten; ja-JP applies; empty Description does not leak.
-			themes := mgr.LocalizeThemes(mgr.Registry().Themes())
+			themes := mgr.LocaleOverrides().LocalizeThemes(mgr.Registry().Themes())
 			if len(themes) != 1 {
 				t.Fatalf("themes len = %d, want 1", len(themes))
 			}
@@ -1034,7 +1042,7 @@ func TestNonPrivilegedOverridesAndEmptyDescriptionGuard(t *testing.T) {
 			}
 
 			// 3. ImageSources: empty Description does not leak across locales.
-			imgs := mgr.LocalizeImageSources(mgr.Registry().ImageSources())
+			imgs := mgr.LocaleOverrides().LocalizeImageSources(mgr.Registry().ImageSources())
 			if len(imgs) != 1 {
 				t.Fatalf("image sources len = %d, want 1", len(imgs))
 			}

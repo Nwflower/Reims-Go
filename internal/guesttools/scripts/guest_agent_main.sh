@@ -90,8 +90,7 @@ sync_clipboard() {
         if [ -n "$last_server_seq" ]; then
             set -- -H "X-Clip-Base-Seq: $last_server_seq"
         fi
-        code=$(curl -sS -m 5 -X POST -D "$hdr_out" -o /dev/null -w '%{http_code}' \
-            -H "Authorization: Bearer $REIMS_TOKEN" \
+        code=$(reims_curl -sS -m 5 -X POST -D "$hdr_out" -o /dev/null -w '%{http_code}' \
             -H "Content-Type: $ct" ${1+"$@"} \
             --data-binary "@$clip_in" \
             "$REIMS_HOST_URL/v1/clipboard" 2>/dev/null) || code=000
@@ -132,8 +131,8 @@ sync_clipboard() {
     if [ -n "$last_server_seq" ]; then
         clip_url="$clip_url&since_seq=$last_server_seq"
     fi
-    code=$(curl -sS -m 5 -D "$hdr_out" -o "$clip_out" -w '%{http_code}' \
-        -H "Authorization: Bearer $REIMS_TOKEN" -H "Accept: image/png" \
+    code=$(reims_curl -sS -m 5 -D "$hdr_out" -o "$clip_out" -w '%{http_code}' \
+        -H "Accept: image/png" \
         -H "X-Reims-Clipboard-Ack: 1" -H "X-Reims-Clipboard-File-Receipt: 1" \
         "$clip_url" 2>/dev/null) || code=000
     case "$code" in
@@ -327,7 +326,7 @@ clipboard_loop() {
         else
             sleep 3
             if [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ]; then
-                cfg_json=$(curl -fsS -m 3 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/config" 2>/dev/null) || continue
+                cfg_json=$(reims_curl -fsS -m 3 "$REIMS_HOST_URL/v1/config" 2>/dev/null) || continue
                 if [ -n "$cfg_json" ] && ! printf '%s' "$cfg_json" | grep -q '"clipboard_enabled"[[:space:]]*:[[:space:]]*false'; then
                     printf '1\n' > "$TMP_DIR/clip_enabled.worker.tmp" &&
                         mv -f "$TMP_DIR/clip_enabled.worker.tmp" "$TMP_DIR/clip_enabled"
@@ -352,7 +351,7 @@ inject_text() {
     [ "$bak_kind" != error ] || return 1
     pbcopy <"$1" 2>/dev/null || return 1
     inj_hash=$(hash_file "$1")
-    curl -fsS -m 8 -X POST -H "Authorization: Bearer $REIMS_TOKEN" \
+    reims_curl -fsS -m 8 -X POST \
         "$REIMS_HOST_URL/v1/text-input/ack?id=$2" >/dev/null 2>&1 || true
     cur_kind=$(read_local_clipboard "$cur_chk" keep_tiff)
     if [ "$cur_kind" = text ] && [ "$(local_clip_hash "$cur_kind" "$cur_chk")" = "$inj_hash" ]; then
@@ -376,8 +375,7 @@ text_input_loop() {
             sleep 2
             continue
         fi
-        code=$(curl -sS -m 30 -D "$hdr" -o "$body" -w '%{http_code}' \
-            -H "Authorization: Bearer $REIMS_TOKEN" \
+        code=$(reims_curl -sS -m 30 -D "$hdr" -o "$body" -w '%{http_code}' \
             "$REIMS_HOST_URL/v1/text-input?wait=25" 2>/dev/null || echo "000")
         if [ "$code" = "200" ]; then
             input_id=$(awk 'tolower($1)=="x-input-id:" {gsub(/\r/,"",$2); print $2; exit}' "$hdr")

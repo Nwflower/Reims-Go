@@ -89,7 +89,7 @@ launchctl bootstrap "gui/$uid" "$PLIST" 2>/dev/null || launchctl load -w "$PLIST
 
 # Verify host bridge connectivity immediately.
 . "$APP_DIR/config"
-if curl -fsS -m 5 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/ping" >/dev/null 2>&1; then
+if reims_curl -fsS -m 5 "$REIMS_HOST_URL/v1/ping" >/dev/null 2>&1; then
     echo "Reims Guest Tools installed and connected!"
     echo "Clipboard: UTF-8 text + PNG screenshots (two-way)"
     echo "Shared folder: ~/Desktop/ReimsShare (WebDAV live mount, auto-fallback to sync)"

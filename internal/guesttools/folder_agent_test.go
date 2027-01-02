@@ -148,6 +148,12 @@ curl() {
     format=""
     while [ "$#" -gt 1 ]; do
         case "$1" in
+            -H)
+                case "$2" in
+                    'Authorization: Bearer '*) return 1 ;;
+                esac
+                shift
+                ;;
             -w) format="$2"; shift ;;
         esac
         shift

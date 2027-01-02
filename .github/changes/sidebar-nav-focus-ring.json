@@ -1,0 +1,7 @@
+{
+  "authors": ["CJstate"],
+  "group": "fixes",
+  "order": 55,
+  "zh": "修复侧边栏当前选中项被键盘聚焦时焦点环被选中态样式覆盖而不可见的问题。",
+  "en": "Fix the keyboard focus ring being invisible on the currently selected sidebar nav item because the selected-state style overrode it."
+}

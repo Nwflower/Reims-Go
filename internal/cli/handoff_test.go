@@ -278,6 +278,7 @@ func librarySnapshot(t *testing.T, base string) func() map[string]string {
 
 // Exercise the actual sidecar handshake and control subprocess without a VM.
 func TestMain(m *testing.M) {
+	runProvisionFixture()
 	root := os.Getenv("REIMS_TEST_INSPECT_ROOT")
 	if root == "" {
 		os.Exit(m.Run())

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -231,6 +232,14 @@ func TestInstallAutoRestartRechecksStopAndDeletion(t *testing.T) {
 		}
 	}
 	start()
+	if runtime.GOOS != "windows" {
+		// Keep the old inode in use, or the new folder may be given the same one.
+		old, err := os.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer old.Close()
+	}
 	if err := d.Delete(t.Context(), "fresh", false, nil, nil); err != nil {
 		t.Fatal(err)
 	}

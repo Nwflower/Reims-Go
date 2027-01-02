@@ -306,6 +306,11 @@ func TestZeroEnvResolutionFromInstalledFyRunRuntime(t *testing.T) {
 		"share/arm64/RgfxGate.kext/Contents/Info.plist":               "<plist/>",
 		"share/arm64/RgfxGate.kext/Contents/MacOS/RgfxGate":           "GATE-BIN",
 	}
+	payload["share/x86/set.toml"] = "x86 manifest"
+	for _, name := range []string{"Graft", "ReimsGraphics", "RgfxGate"} {
+		payload["share/x86/"+name+".kext/Contents/Info.plist"] = "<plist/>"
+		payload["share/x86/"+name+".kext/Contents/MacOS/"+name] = name
+	}
 	sums := make(map[string]string, len(payload))
 	for rel, body := range payload {
 		h := sha256.Sum256([]byte(body))

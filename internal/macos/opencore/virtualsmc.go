@@ -41,6 +41,7 @@ type VirtualSMCStatus struct {
 	VirtualSMCEnabled     bool
 	VirtualSMCIndex       int
 	OrderValid            bool
+	LegacyWireless        bool
 	CustomReasons         []string
 	Issues                []string
 }
@@ -58,6 +59,7 @@ type UpgradeOptions struct {
 	LiluKextPath       string
 	VirtualSMCKextPath string
 	ExtraKexts         []KextSpec
+	Graphics           []KextSpec // replace only managed bundles, preserving the rest of the ESP
 	ImageSizeMiB       int
 }
 
@@ -82,14 +84,10 @@ func (ESPAssembler) Upgrade(srcImagePath string, opts UpgradeOptions, dstRawPath
 	return UpgradeVirtualSMC(srcImagePath, opts, dstRawPath)
 }
 
-var standardKnownKexts = map[string]bool{
-	"lilu.kext":                                 true,
-	"virtualsmc.kext":                           true,
+var graphicsKexts = map[string]bool{
 	"graft.kext":                                true,
 	"reimsgraphics.kext":                        true,
 	"rgfxgate.kext":                             true,
-	"reimswifi.kext":                            true,
-	"reimswifiawdl.kext":                        true,
 	"reimsgraphicsloader.kext":                  true,
 	"rgfxiographicsfamilybridge.kext":           true,
 	"rgfxapplegraphicsdevicecontrolbridge.kext": true,
@@ -101,6 +99,14 @@ var standardKnownKexts = map[string]bool{
 	"appleparavirtiosurface.kext":               true,
 	"appleparavirtgpuiogpufamily.kext":          true,
 	"apvdisplayport.kext":                       true,
+}
+
+func standardKext(name string) bool {
+	switch strings.ToLower(name) {
+	case "lilu.kext", "virtualsmc.kext", "reimswifi.kext", "reimswifiawdl.kext":
+		return true
+	}
+	return graphicsBundle(name) || legacyWLAN(name)
 }
 
 var standardKnownDrivers = map[string]bool{
@@ -180,7 +186,7 @@ func InspectVirtualSMC(imagePath string) (VirtualSMCStatus, error) {
 	}
 
 	inspectKextEntries(fs, root, &st)
-	st.CustomReasons = classifyCustomReasons(fs, root)
+	st.CustomReasons = classifyCustomReasons(fs, root, &st.LegacyWireless)
 	if len(st.Issues) > 0 && hasMissingCoreBootFiles(st.Issues) {
 		st.Classification = EFIClassInvalid
 	} else if len(st.CustomReasons) > 0 {
@@ -314,6 +320,9 @@ func UpgradeVirtualSMC(srcImagePath string, opts UpgradeOptions, dstRawPath stri
 		return err
 	}
 
+	if len(opts.Graphics) > 0 {
+		return replaceManagedKexts(fs, root, opts, dstRawPath)
+	}
 	stageParent := filepath.Dir(dstRawPath)
 	if err := os.MkdirAll(stageParent, 0o755); err != nil {
 		return fmt.Errorf("prepare preserved kext stage parent: %w", err)

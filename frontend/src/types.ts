@@ -45,7 +45,7 @@ export type HostReport = Omit<Model<host.Report>, 'gpus' | 'recommended_gpu' | '
 }
 
 export type DiagnosticFinding = Model<host.DiagnosticFinding> & {
-  code: 'gpu_device_lost' | 'gpu_vulkan_floor' | 'whpx_unavailable' | 'kvm_unavailable' | 'nivfold_unavailable' | 'low_memory' | 'low_disk'
+  code: 'guest_graphics_disabled' | 'gpu_device_lost' | 'gpu_vulkan_floor' | 'whpx_unavailable' | 'kvm_unavailable' | 'nivfold_unavailable' | 'low_memory' | 'low_disk'
   severity: 'error' | 'warn'
 }
 

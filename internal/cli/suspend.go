@@ -345,6 +345,14 @@ func writeVMMigrateReport(w io.Writer, loc i18n.Locale, r vmMigrateReport) {
 	if len(r.Actions) > 0 {
 		fmt.Fprintln(w, "Pending Actions:")
 		for _, act := range r.Actions {
+			if act == "remove_legacy_wireless" {
+				if zh {
+					fmt.Fprintln(w, "  - FyRun 下暂时没有虚拟 Wi-Fi/蓝牙，有线网络不受影响。")
+				} else {
+					fmt.Fprintln(w, "  - Virtual Wi-Fi and Bluetooth are currently unavailable in FyRun. Wired networking is unaffected.")
+				}
+				continue
+			}
 			fmt.Fprintf(w, "  - %s\n", act)
 		}
 	}

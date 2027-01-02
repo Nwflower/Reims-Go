@@ -128,9 +128,9 @@ func TestBuildESPConfigStructureOrderAndPreservation(t *testing.T) {
 	kextRoot := t.TempDir()
 	liluDir := writeMockKextBundle(t, kextRoot, "Lilu.kext", "as.vit9696.Lilu", "Lilu", nil)
 	vsmcDir := writeMockKextBundle(t, kextRoot, "VirtualSMC.kext", "as.vit9696.VirtualSMC", "VirtualSMC", []string{"as.vit9696.Lilu"})
-	graftDir := writeMockKextBundle(t, kextRoot, "Graft.kext", "org.reims.Graft", "Graft", []string{"as.vit9696.Lilu"})
-	gfxDir := writeMockKextBundle(t, kextRoot, "ReimsGraphics.kext", "org.reims.ReimsGraphics", "ReimsGraphics", nil)
-	gateDir := writeMockKextBundle(t, kextRoot, "RgfxGate.kext", "org.reims.RgfxGate", "", []string{"org.reims.Graft"})
+	graftDir := writeMockKextBundle(t, kextRoot, "Graft.kext", "ai.aneesiqbal.graft", "Graft", []string{"as.vit9696.Lilu"})
+	gfxDir := writeMockKextBundle(t, kextRoot, "ReimsGraphics.kext", "ai.aneesiqbal.ReimsGraphics", "ReimsGraphics", nil)
+	gateDir := writeMockKextBundle(t, kextRoot, "RgfxGate.kext", "ai.aneesiqbal.RgfxGate", "", []string{"ai.aneesiqbal.graft"})
 
 	keySupport := true
 	pointerSupport := true
@@ -385,7 +385,7 @@ func TestInspectVirtualSMCDetectsMissingWrongOrderDisabledAndCustomEFI(t *testin
 	kextRoot := t.TempDir()
 	liluDir := writeMockKextBundle(t, kextRoot, "Lilu.kext", "as.vit9696.Lilu", "Lilu", nil)
 	vsmcDir := writeMockKextBundle(t, kextRoot, "VirtualSMC.kext", "as.vit9696.VirtualSMC", "VirtualSMC", []string{"as.vit9696.Lilu"})
-	gfxDir := writeMockKextBundle(t, kextRoot, "ReimsGraphics.kext", "org.reims.ReimsGraphics", "ReimsGraphics", nil)
+	gfxDir := writeMockKextBundle(t, kextRoot, "ReimsGraphics.kext", "ai.aneesiqbal.ReimsGraphics", "ReimsGraphics", nil)
 	customKextDir := writeMockKextBundle(t, kextRoot, "WhateverGreen.kext", "as.vit9696.WhateverGreen", "WhateverGreen", nil)
 
 	// 1. Standard image missing Lilu + VirtualSMC -> CanAutoUpgrade = true.

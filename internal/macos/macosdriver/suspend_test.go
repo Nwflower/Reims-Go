@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Nwflower/reims-go/pkg/drivertest/graphics"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,6 +57,12 @@ func runDriverFixture(args []string) error {
 			}
 		case "check":
 			fmt.Println(`{"valid":true}`)
+		case "convert":
+			data, err := os.ReadFile(args[len(args)-2])
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(args[len(args)-1], encodeSimpleQCOW2(data), 0600)
 		case "resize":
 			return os.WriteFile(args[2]+".grown", []byte(args[3]), 0600)
 		case "compact":
@@ -181,6 +188,7 @@ func installDriverFixture(t *testing.T, d *ReimsMacOSDriver) string {
 			t.Fatal(err)
 		}
 	}
+	graphics.Write(t, dir, "v1")
 	if _, err := d.fyRuntime(); err != nil {
 		t.Fatal(err)
 	}

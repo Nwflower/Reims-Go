@@ -30,7 +30,7 @@ func TestBuildCreatePlanDefaultsAndHardwareRules(t *testing.T) {
 	if plan.SourceMode != "offline" || plan.MacOSVersion != "tahoe" || plan.RecommendedName != "macos-tahoe" {
 		t.Fatalf("identity = (%q, %q, %q)", plan.SourceMode, plan.MacOSVersion, plan.RecommendedName)
 	}
-	if plan.CPUs != 8 || plan.Memory != "16G" || plan.DiskSize != "128G" || plan.DiskController != "nvme" {
+	if plan.CPUs != 8 || plan.Memory != "12G" || plan.DiskSize != "128G" || plan.DiskController != "nvme" {
 		t.Fatalf("compute/disk = (%d, %q, %q, %q)", plan.CPUs, plan.Memory, plan.DiskSize, plan.DiskController)
 	}
 	if plan.Graphics != "reims-vgpu" || plan.GPU != "auto" || !plan.AutoResolution || plan.Resolution == "" {

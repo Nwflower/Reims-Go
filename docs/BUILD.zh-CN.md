@@ -41,3 +41,8 @@ node scripts/build-linux.mjs
 ## 运行测试
 
 运行 `node scripts/test.mjs ci` 执行前端、Go、Darwin 文件系统与模拟驱动测试；在 macOS 上可加 `REIMS_TEST_KEYCHAIN=1` 覆盖钥匙串测试，或运行 `node scripts/test.mjs applevz .debug/runs/macos-client/nivfold` 校验已构建的运行器。
+
+### x86 macOS 发版验收清单
+
+- [ ] 打包 Q35 时用 `-VGpuRepo` 和 `-VGpuCommit` 指定本地 reims-go/reims-vgpu 仓库和构建图形 DLL 的完整干净提交，核对 `share/x86` 的显卡驱动和来源说明。
+- [ ] 新建和迁移的虚拟机都要进入已安装的 macOS 桌面，运行 `system_profiler SPDisplaysDataType` 确认支持 Metal。播放动画或滚动窗口，确认宿主 GPU 收到命令缓冲，再重启复测。仅进入恢复界面无法验证 Metal。

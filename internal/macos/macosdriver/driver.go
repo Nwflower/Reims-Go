@@ -59,6 +59,7 @@ type ReimsMacOSDriver struct {
 	fyRun        bool
 	getConfig    func() config.Config
 	opts         Options
+	graphicsLogs sync.Map // directory -> graphicsLogStatus
 	phaseMu      sync.Mutex
 	phaseCache   map[string]cachedMacOSPhase
 	suspendProbe suspendCache
@@ -105,6 +106,9 @@ func (d *ReimsMacOSDriver) fyRuntime() (rt.Installed, error) {
 		return rt.Installed{}, fmt.Errorf("install the FyRun macOS runtime: %w", err)
 	}
 	if err := active.CheckFyRunMacOS(); err != nil {
+		if errors.Is(err, rt.ErrFyRunX86Graphics) {
+			return rt.Installed{}, i18n.NewCodedError(i18n.EffectiveLocale(cfg.Locale), "E_FYRUN_X86_GRAPHICS", "runtime.fyrun_x86_graphics", nil, err)
+		}
 		return rt.Installed{}, err
 	}
 	return *active, nil
@@ -389,6 +393,9 @@ func (d *ReimsMacOSDriver) detailInfo(det reims.VMDetail, active rt.Installed, l
 	if d.fyRun {
 		data["console_endpoint"] = fyrun.ControlEndpoint(det.Directory)
 		data["fyrun_q35"] = true
+		if d.graphicsDisabled(det.Directory) {
+			data["guest_graphics_disabled"] = true
+		}
 	}
 	driver.SyncSSHEndpoint(&info)
 	return info, nil

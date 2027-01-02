@@ -19,6 +19,25 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 )
 
+func TestMigrationDiskFailureReasons(t *testing.T) {
+	for _, tc := range []struct {
+		message, want string
+		zstd          bool
+	}{
+		{"QCOW2: invalid snapshot text", "snapshot_text", false},
+		{"unsupported compression type", "inspect", false},
+		{"zstd-compressed QCOW2 unsupported", "inspect", true},
+		{"file is locked", "inspect", false},
+	} {
+		m := FyRunMigrator{Img: &fakeMigratorImgTool{infoErr: errors.New(tc.message)}}
+		var report MigrationReport
+		m.inspectDisk(t.Context(), &report, t.TempDir(), registry.VMConfig{"disk": "disk.qcow2"})
+		if report.Disk.Failure != tc.want || report.Disk.IncompatibleZstd != tc.zstd || !report.HasBlocker(BlockerDiskIncompatible) {
+			t.Fatalf("%s: %+v", tc.message, report.Disk)
+		}
+	}
+}
+
 type fakeMigratorImgTool struct {
 	info         fyrun.ImageInfo
 	infoErr      error
@@ -67,8 +86,8 @@ func (f *fakeMigratorImgTool) Convert(_ context.Context, opts fyrun.ImgConvertOp
 
 func encodeSimpleQCOW2(raw []byte) []byte {
 	const (
-		bits  = uint32(16)
-		cSize = 1 << bits
+		bits       = uint32(16)
+		cSize      = 1 << bits
 		copiedFlag = uint64(1) << 63
 	)
 	clusters := (len(raw) + cSize - 1) / cSize

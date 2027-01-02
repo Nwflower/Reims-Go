@@ -28,6 +28,8 @@ func (r Installed) CheckFyRun() error {
 	}, true)
 }
 
+var ErrFyRunX86Graphics = errors.New("graphics acceleration unavailable: update or reinstall FyRun with x86 guest drivers")
+
 // CheckFyRunMacOS verifies the installed Q35 payload. The declaration alone
 // cannot establish readiness after a partial install or manual file removal.
 func (r Installed) CheckFyRunMacOS() error {
@@ -42,6 +44,14 @@ func (r Installed) CheckFyRunMacOS() error {
 		Kind: FyRunKind, RequiredFiles: []string{"bin/reims_vgpu_c.dll", rom},
 	}, true); err != nil {
 		return err
+	}
+	if err := validateKindRequiredFiles(r.Dir, KindSpec{Kind: FyRunKind, RequiredFiles: []string{
+		"share/x86/set.toml",
+		"share/x86/Graft.kext/Contents/Info.plist", "share/x86/Graft.kext/Contents/MacOS/Graft",
+		"share/x86/ReimsGraphics.kext/Contents/Info.plist", "share/x86/ReimsGraphics.kext/Contents/MacOS/ReimsGraphics",
+		"share/x86/RgfxGate.kext/Contents/Info.plist", "share/x86/RgfxGate.kext/Contents/MacOS/RgfxGate",
+	}}, true); err != nil {
+		return fmt.Errorf("%w: %v", ErrFyRunX86Graphics, err)
 	}
 	info, err := os.Stat(filepath.Join(r.Dir, rom))
 	if err != nil {

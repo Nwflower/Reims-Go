@@ -28,7 +28,6 @@ const (
 	profileName = "vm-arm64.json"
 
 	defaultCPUs       = 8
-	defaultMemoryMiB  = 16384
 	defaultPoolMiB    = 512
 	defaultDiskGiB    = 64
 	minDiskGiB        = 32

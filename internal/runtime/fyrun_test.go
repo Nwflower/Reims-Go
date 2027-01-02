@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Nwflower/reims-go/pkg/drivertest/graphics"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -97,6 +98,10 @@ func TestFyRunGuestCapabilitiesAndLaunch(t *testing.T) {
 		t.Fatal("accepted empty ROM")
 	}
 	write("share/ReimsGraphics.rom", "ROM")
+	if inst.CheckFyRunMacOS() == nil {
+		t.Fatal("accepted missing x86 graphics drivers")
+	}
+	graphics.Write(t, inst.Dir, "v1")
 	if err := inst.CheckFyRunMacOS(); (err == nil) != (HostRuntimePlatform() == "windows-x86_64") {
 		t.Fatalf("complete Q35 payload on %s: %v", HostRuntimePlatform(), err)
 	}
@@ -185,6 +190,7 @@ func TestRemoveSupersededLegacyRuntimeWhenFyRunMacOSReady(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	graphics.Write(t, fyDir, "v1")
 	if err := ActivateForKind(t.Context(), &cfg, FyRunKind, "8a4f9f9", nil); err != nil {
 		t.Fatal(err)
 	}

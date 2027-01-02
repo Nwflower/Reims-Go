@@ -1,6 +1,7 @@
 package fyrun
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,7 +43,7 @@ func TestArm64LaunchOptionsBuildAndCheckHelp(t *testing.T) {
 		LoadStatePath: filepath.Join(dir, "fyrun.vmstate"),
 	}
 
-	args, err := opts.BuildManagedArgs(media, dir, `\\.\pipe\reims-fyrun-test`, filepath.Join(dir, "serial.log"))
+	args, err := opts.BuildManagedArgs(media, []string{dir}, `\\.\pipe\reims-fyrun-test`, filepath.Join(dir, "serial.log"))
 	if err != nil {
 		t.Fatalf("BuildManagedArgs: %v", err)
 	}
@@ -107,18 +108,36 @@ func TestConsoleClientEvdevCode(t *testing.T) {
 	}
 }
 
-func TestResolveArm64BackingRoot(t *testing.T) {
-	dataRoot := t.TempDir()
-	inside := filepath.Join(dataRoot, "data", "fyrun-arm64", "vms", "m1", "disk.qcow2")
-	got, err := resolveArm64BackingRoot(dataRoot, inside)
-	if err != nil || got != dataRoot {
-		t.Fatalf("inside root = (%q, %v), want %q", got, err, dataRoot)
+func TestBackingRootsCoverDisksOutsideDataRoot(t *testing.T) {
+	dataRoot, vmDir, baseDir, extraDir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	base := filepath.Join(baseDir, "base.qcow2")
+	disk := filepath.Join(vmDir, "disk.qcow2")
+	writeQCOW2Header(t, base, "")
+	writeQCOW2Header(t, disk, base)
+	got, err := backingRoots(dataRoot, disk, filepath.Join(vmDir, "opencore.img"), filepath.Join(extraDir, "data.img"), `\\.\PhysicalDrive1`)
+	if want := []string{vmDir, baseDir, extraDir, dataRoot}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("roots = (%q, %v), want %q", got, err, want)
 	}
-	extDir := t.TempDir()
-	outside := filepath.Join(extDir, "disk.qcow2")
-	got, err = resolveArm64BackingRoot(dataRoot, outside)
-	if err != nil || got != extDir {
-		t.Fatalf("outside root = (%q, %v), want %q", got, err, extDir)
+	if args := appendBackingRoots(nil, got[2:]); !slices.Equal(args, []string{"--backing-root", extraDir, "--backing-root", dataRoot}) {
+		t.Fatalf("args = %q", args)
+	}
+}
+
+// writeQCOW2Header writes just enough of an image to name its backing file.
+func writeQCOW2Header(t *testing.T, path, backing string) {
+	t.Helper()
+	b := make([]byte, 512)
+	binary.BigEndian.PutUint32(b[0:], 0x514649fb)
+	binary.BigEndian.PutUint32(b[4:], 3)
+	if backing != "" {
+		binary.BigEndian.PutUint64(b[8:], 104)
+		binary.BigEndian.PutUint32(b[16:], uint32(len(backing)))
+		copy(b[104:], backing)
+	}
+	binary.BigEndian.PutUint32(b[20:], 16)
+	binary.BigEndian.PutUint32(b[100:], 104)
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

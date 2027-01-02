@@ -187,7 +187,7 @@ func (opts Arm64LaunchOptions) CheckManagedHelp(help string, media Arm64Media) e
 
 // BuildManagedArgs constructs the `fyrun arm64` CLI invocation for a managed
 // vmapple macOS VM.
-func (opts Arm64LaunchOptions) BuildManagedArgs(m Arm64Media, root, endpoint, serialLog string) ([]string, error) {
+func (opts Arm64LaunchOptions) BuildManagedArgs(m Arm64Media, roots []string, endpoint, serialLog string) ([]string, error) {
 	if err := opts.Validate(); err != nil {
 		return nil, err
 	}
@@ -222,7 +222,6 @@ func (opts Arm64LaunchOptions) BuildManagedArgs(m Arm64Media, root, endpoint, se
 		"--realtime",
 		"--vmapple-aux", m.Aux,
 		"--virtio-blk", m.Disk,
-		"--backing-root", root,
 		"--reims-gpu-lib", opts.Graphics,
 		"--display", display,
 		"--pool-mib", strconv.Itoa(pool),
@@ -233,6 +232,7 @@ func (opts Arm64LaunchOptions) BuildManagedArgs(m Arm64Media, root, endpoint, se
 	if blob := strings.TrimSpace(m.ConfigBlob); blob != "" {
 		args = append(args, "--load-blob", blob)
 	}
+	args = appendBackingRoots(args, roots)
 	return opts.baseOptions().appendCommonArgs(args, arm64AudioEnabled(opts), "--usb-uac", nil), nil
 }
 
@@ -315,7 +315,7 @@ func (m Manager) LaunchArm64VM(ctx context.Context, opts Arm64LaunchOptions, med
 	if m.Config == nil || strings.TrimSpace(m.Config.DataRoot) == "" {
 		return nil, errors.New("missing FyRun data root")
 	}
-	root, err := resolveArm64BackingRoot(m.Config.DataRoot, media.Disk)
+	roots, err := backingRoots(m.Config.DataRoot, media.Disk)
 	if err != nil {
 		return nil, err
 	}
@@ -324,33 +324,11 @@ func (m Manager) LaunchArm64VM(ctx context.Context, opts Arm64LaunchOptions, med
 		return nil, err
 	}
 	endpoint := ControlEndpoint(opts.VMDir)
-	args, err := opts.BuildManagedArgs(media, root, endpoint, serialPath)
+	args, err := opts.BuildManagedArgs(media, roots, endpoint, serialPath)
 	if err != nil {
 		return nil, err
 	}
 	return launchManagedProcess(ctx, opts.baseOptions(), exe, endpoint, args, logPath, serialPath, opts.Env, attempt)
-}
-
-// resolveArm64BackingRoot keeps --backing-root confined to DataRoot when the
-// disk lives under DataRoot, or to the external disk's immediate directory when
-// referencing an existing image outside DataRoot (refusing filesystem roots).
-func resolveArm64BackingRoot(dataRoot, diskPath string) (string, error) {
-	root, err := filepath.Abs(dataRoot)
-	if err != nil {
-		return "", err
-	}
-	diskAbs, err := filepath.Abs(diskPath)
-	if err != nil {
-		return "", err
-	}
-	if rel, err := filepath.Rel(root, diskAbs); err == nil && filepath.IsLocal(rel) {
-		return root, nil
-	}
-	dir := filepath.Dir(diskAbs)
-	if dir == diskAbs {
-		return "", fmt.Errorf("ARM64 disk %q must not reside directly at the filesystem root", diskPath)
-	}
-	return dir, nil
 }
 
 // ScreenshotToPath writes the active scanout PNG to targetPath, which the

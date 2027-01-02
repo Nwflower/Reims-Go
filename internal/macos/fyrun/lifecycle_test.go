@@ -54,7 +54,7 @@ func TestManagedArgsAndCapabilityCheck(t *testing.T) {
 		Graphics: "reims_vgpu_c.dll", ROM: "ReimsGraphics.rom",
 	}
 	endpoint := ControlEndpoint("/vms/tahoe")
-	args, err := opts.BuildManagedArgs(media, "/root", endpoint, "/vms/tahoe/logs/fyrun-serial.log")
+	args, err := opts.BuildManagedArgs(media, []string{"/root"}, endpoint, "/vms/tahoe/logs/fyrun-serial.log")
 	if err != nil {
 		t.Fatalf("BuildManagedArgs: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestManagedArgsAndCapabilityCheck(t *testing.T) {
 	opts.MACAddress = ""
 	opts.SSHPort = 0
 	opts.ExtraNVMe = nil
-	headlessArgs, err := opts.BuildManagedArgs(media, "/root", endpoint, "/vms/tahoe/logs/fyrun-serial.log")
+	headlessArgs, err := opts.BuildManagedArgs(media, []string{"/root"}, endpoint, "/vms/tahoe/logs/fyrun-serial.log")
 	if err != nil {
 		t.Fatalf("BuildManagedArgs(headless): %v", err)
 	}
@@ -145,7 +145,7 @@ func TestValidateLaunchOptionsFailsClosed(t *testing.T) {
 			if err := tc.opts.Validate(); err == nil {
 				t.Fatalf("Validate(%+v) succeeded, want fail-closed error", tc.opts)
 			}
-			if _, err := tc.opts.BuildManagedArgs(GuestMedia{}, "/root", ControlEndpoint("/vm"), "serial.log"); err == nil {
+			if _, err := tc.opts.BuildManagedArgs(GuestMedia{}, []string{"/root"}, ControlEndpoint("/vm"), "serial.log"); err == nil {
 				t.Fatalf("BuildManagedArgs(%+v) succeeded, want fail-closed error", tc.opts)
 			}
 		})
@@ -235,7 +235,7 @@ func TestParseSnapshotListAndRPCRoundTrip(t *testing.T) {
 }
 func TestSwitchAndResumeRequireAdvertisedSupport(t *testing.T) {
 	o := LaunchOptions{Headless: true, Network: true, BridgeSwitchEndpoint: "worker-42", LoadStatePath: "saved state"}
-	args, err := o.BuildManagedArgs(GuestMedia{}, "root", "endpoint", "serial")
+	args, err := o.BuildManagedArgs(GuestMedia{}, []string{"root"}, "endpoint", "serial")
 	if err != nil {
 		t.Fatal(err)
 	}

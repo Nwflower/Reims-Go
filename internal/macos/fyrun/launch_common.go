@@ -10,8 +10,50 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
+
+// backingRoots lists the folders FyRun may open this VM's disks from: those of
+// its disks and of every disk they build on, which may be on any drive, then
+// the data root. A runtime that takes a single folder uses the last one.
+func backingRoots(dataRoot string, disks ...string) ([]string, error) {
+	var roots []string
+	add := func(dir string) error {
+		dir, err := filepath.Abs(dir)
+		if err == nil && !slices.ContainsFunc(roots, func(have string) bool { return strings.EqualFold(have, dir) }) {
+			roots = append(roots, dir)
+		}
+		return err
+	}
+	for _, disk := range disks {
+		if reims.IsWindowsRawDevicePath(disk) {
+			continue
+		}
+		if err := add(filepath.Dir(disk)); err != nil {
+			return nil, err
+		}
+		var addErr error
+		if err := reims.VisitDiskBackings(disk, func(parent string) bool {
+			addErr = add(filepath.Dir(parent))
+			return addErr != nil
+		}); err != nil || addErr != nil {
+			return nil, errors.Join(err, addErr)
+		}
+	}
+	root, err := filepath.Abs(dataRoot)
+	if err != nil {
+		return nil, err
+	}
+	return append(roots, root), nil
+}
+
+func appendBackingRoots(args, roots []string) []string {
+	for _, root := range roots {
+		args = append(args, "--backing-root", root)
+	}
+	return args
+}
 
 func (opts LaunchOptions) validateCommon(allowedAudio []string, portForwardErr, audioErrPrefix string) error {
 	if _, err := parseDisplayMode(opts.Resolution); err != nil {

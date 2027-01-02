@@ -307,7 +307,7 @@ func (opts LaunchOptions) CheckManagedHelp(help string) error {
 
 // BuildManagedArgs constructs the FyRun CLI invocation for a managed macOS VM
 // in VirtualSMC mode. It fails closed on invalid or unsupported options.
-func (opts LaunchOptions) BuildManagedArgs(m GuestMedia, root, endpoint, serialLog string) ([]string, error) {
+func (opts LaunchOptions) BuildManagedArgs(m GuestMedia, roots []string, endpoint, serialLog string) ([]string, error) {
 	if err := opts.Validate(); err != nil {
 		return nil, err
 	}
@@ -322,7 +322,6 @@ func (opts LaunchOptions) BuildManagedArgs(m GuestMedia, root, endpoint, serialL
 		"--firmware-vars", m.Vars,
 		"--cpus", strconv.Itoa(m.CPUs),
 		"--memory-mib", strconv.Itoa(m.MemoryMiB),
-		"--backing-root", root,
 		"--nvme", m.Disk,
 		"--nvme-opencore", m.OpenCore,
 		"--xhci",
@@ -334,6 +333,7 @@ func (opts LaunchOptions) BuildManagedArgs(m GuestMedia, root, endpoint, serialL
 		"--quiet-serial",
 		"--serial-log", serialLog,
 	}
+	args = appendBackingRoots(args, roots)
 	for _, extra := range opts.ExtraNVMe {
 		val := strings.TrimSpace(extra.Path)
 		if extra.ReadOnly {
@@ -444,12 +444,16 @@ func (m Manager) LaunchVM(ctx context.Context, opts LaunchOptions, attempt int) 
 	if m.Config == nil || m.Config.DataRoot == "" {
 		return nil, errors.New("missing FyRun data root")
 	}
-	root, err := filepath.Abs(m.Config.DataRoot)
+	disks := []string{media.Disk, media.OpenCore}
+	for _, extra := range opts.ExtraNVMe {
+		disks = append(disks, strings.TrimSpace(extra.Path))
+	}
+	roots, err := backingRoots(m.Config.DataRoot, disks...)
 	if err != nil {
 		return nil, err
 	}
 	endpoint := ControlEndpoint(opts.VMDir)
-	args, err := opts.BuildManagedArgs(media, root, endpoint, serialPath)
+	args, err := opts.BuildManagedArgs(media, roots, endpoint, serialPath)
 	if err != nil {
 		return nil, err
 	}

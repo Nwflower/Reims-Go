@@ -80,6 +80,9 @@ func (m FyRunMigrator) upgradeOpenCoreLocked(ctx context.Context, report Migrati
 	if err != nil {
 		return fmt.Errorf("re-verify upgraded OpenCore image: %w", err)
 	}
+	if verified.LegacyWireless {
+		return fmt.Errorf("legacy wireless components still present in staged OpenCore")
+	}
 	if !verified.Ready {
 		return fmt.Errorf("upgraded OpenCore image failed VirtualSMC verification: %s", strings.Join(verified.Issues, "; "))
 	}

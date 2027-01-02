@@ -26,7 +26,7 @@ func Write(t testing.TB, dir string, version string) {
 	for _, name := range []string{"Graft", "ReimsGraphics", "RgfxGate"} {
 		exe := name + version
 		write(name+".kext/Contents/MacOS/"+name, exe)
-		write(name+".kext/Contents/Info.plist", fmt.Sprintf(`<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.%s</string><key>CFBundleExecutable</key><string>%s</string></dict></plist>`, name, name))
+		write(name+".kext/Contents/Info.plist", fmt.Sprintf(`<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>ai.aneesiqbal.%s</string><key>CFBundleExecutable</key><string>%s</string></dict></plist>`, name, name))
 		fmt.Fprintf(&set, `[[kext]]
 BundlePath="%s.kext"
 ExecutablePath="Contents/MacOS/%s"

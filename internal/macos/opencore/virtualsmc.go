@@ -41,6 +41,7 @@ type VirtualSMCStatus struct {
 	VirtualSMCEnabled     bool
 	VirtualSMCIndex       int
 	OrderValid            bool
+	LegacyWireless        bool
 	CustomReasons         []string
 	Issues                []string
 }
@@ -105,7 +106,7 @@ func standardKext(name string) bool {
 	case "lilu.kext", "virtualsmc.kext", "reimswifi.kext", "reimswifiawdl.kext":
 		return true
 	}
-	return graphicsBundle(name)
+	return graphicsBundle(name) || legacyWLAN(name)
 }
 
 var standardKnownDrivers = map[string]bool{
@@ -185,7 +186,7 @@ func InspectVirtualSMC(imagePath string) (VirtualSMCStatus, error) {
 	}
 
 	inspectKextEntries(fs, root, &st)
-	st.CustomReasons = classifyCustomReasons(fs, root)
+	st.CustomReasons = classifyCustomReasons(fs, root, &st.LegacyWireless)
 	if len(st.Issues) > 0 && hasMissingCoreBootFiles(st.Issues) {
 		st.Classification = EFIClassInvalid
 	} else if len(st.CustomReasons) > 0 {

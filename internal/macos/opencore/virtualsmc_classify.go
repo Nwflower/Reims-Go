@@ -7,7 +7,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/diskfs"
 )
 
-func classifyCustomReasons(fs *diskfs.FAT32, root *plistNode) []string {
+func classifyCustomReasons(fs *diskfs.FAT32, root *plistNode, wireless *bool) []string {
 	var reasons []string
 	add := func(msg string) { reasons = append(reasons, msg) }
 
@@ -99,12 +99,21 @@ func classifyCustomReasons(fs *diskfs.FAT32, root *plistNode) []string {
 			add("custom UEFI > Output > Resolution")
 		}
 	}
-	classifyCustomNVRAM(root.lookupPath("NVRAM", "Add"), add)
+	_, hasBluetooth := recordedBluetooth(root)
+	*wireless = hasBluetooth
+	classifyCustomNVRAM(root.lookupPath("NVRAM", "Add"), hasBluetooth, add)
 
 	// Kernel > Add kexts must all be in the standard allowlist.
 	if kAdd := root.lookupPath("Kernel", "Add"); kAdd != nil && kAdd.kind == plistArray {
 		for _, item := range kAdd.arr {
-			if b, _ := item.get("BundlePath").asString(); b != "" && !standardKext(b) {
+			b, _ := item.get("BundlePath").asString()
+			if legacyWLAN(b) {
+				*wireless = true
+				if !matchesReimsBundle(fs, b) {
+					add("unexpected WLAN bundle " + b)
+				}
+			}
+			if b != "" && !standardKext(b) {
 				add("unrecognized kext " + b)
 			}
 		}
@@ -153,7 +162,10 @@ func classifyCustomReasons(fs *diskfs.FAT32, root *plistNode) []string {
 				if ent.Name == "." || ent.Name == ".." {
 					continue
 				}
-				if strings.HasSuffix(strings.ToLower(ent.Name), ".kext") && !standardKext(ent.Name) {
+				if legacyWLAN(ent.Name) {
+					*wireless = true
+				}
+				if strings.HasSuffix(strings.ToLower(ent.Name), ".kext") && (!standardKext(ent.Name) || !matchesReimsBundle(fs, ent.Name)) {
 					add("unrecognized on-disk kext " + ent.Name)
 				}
 			}
@@ -163,7 +175,7 @@ func classifyCustomReasons(fs *diskfs.FAT32, root *plistNode) []string {
 	return reasons
 }
 
-func classifyCustomNVRAM(nvAdd *plistNode, add func(string)) {
+func classifyCustomNVRAM(nvAdd *plistNode, hasBluetooth bool, add func(string)) {
 	if nvAdd == nil || nvAdd.kind != plistDict {
 		return
 	}
@@ -194,6 +206,9 @@ func classifyCustomNVRAM(nvAdd *plistNode, add func(string)) {
 		switch guid {
 		case strings.ToLower(AppleNVRAMGUID):
 			for _, kv := range entry.val.dict {
+				if hasBluetooth && (kv.key == btRecord || kv.key == btDongle || kv.key == btController) {
+					continue
+				}
 				if !appleAllowed[strings.ToLower(kv.key)] {
 					add("custom NVRAM variable " + kv.key)
 				}

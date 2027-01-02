@@ -120,7 +120,15 @@ export const FyRunMigrateDialog: React.FC<Props> = ({
     if (rep.disk?.compatible && rep.disk?.valid) {
       return tr('fyrunMigrateDiskOk', { format: rep.disk.format || 'qcow2' })
     }
-    return rep.disk?.errors?.[0] || tr('fyrunMigrateDiskError')
+    switch (rep.disk?.failure) {
+      case 'missing': return tr('fyrunMigrateDiskMissing')
+      case 'physical': return tr('fyrunMigrateDiskPhysical')
+      case 'format': return tr('fyrunMigrateDiskFormat')
+      case 'snapshot_text': return tr('fyrunMigrateDiskSnapshot')
+      case 'inspect': return tr('fyrunMigrateDiskInspect')
+      case 'check': return tr('fyrunMigrateDiskCheck')
+      default: return tr('fyrunMigrateDiskError')
+    }
   }
 
   const busText = (rep: FyRunMigrationReport) => {
@@ -151,6 +159,9 @@ export const FyRunMigrateDialog: React.FC<Props> = ({
 
         {!loading && report && (
           <>
+            {report.actions?.includes('remove_legacy_wireless') && (
+              <div className="notice">{tr('fyrunMigrateWireless')}</div>
+            )}
             {!needsAction && (
               <div className="notice">{tr('fyrunMigrateReadyNotice')}</div>
             )}
@@ -171,8 +182,13 @@ export const FyRunMigrateDialog: React.FC<Props> = ({
                 <ul style={{ margin: 0, paddingLeft: '18px' }}>
                   {blockers.map((b, idx) => (
                     <li key={`${b.code}-${idx}`}>
-                      {tr(migrationBlockerKey(b))}
-                      {b.message ? ` (${b.message})` : ''}
+                      {b.code === 'disk_incompatible' ? diskText(report) : tr(migrationBlockerKey(b))}
+                      {b.message && (
+                        <details>
+                          <summary>{tr('fyrunMigrateDetails')}</summary>
+                          <div style={{ overflowWrap: 'anywhere' }}>{b.message}</div>
+                        </details>
+                      )}
                     </li>
                   ))}
                 </ul>

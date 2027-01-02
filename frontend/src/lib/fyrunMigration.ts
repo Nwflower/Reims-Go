@@ -12,6 +12,7 @@ interface FyRunDiskMigrationCheck {
   compatible: boolean
   valid: boolean
   incompatible_zstd?: boolean
+  failure?: string
   backing_file?: string
   snapshot_count?: number
   errors?: string[]

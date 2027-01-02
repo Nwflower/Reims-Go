@@ -1,0 +1,9 @@
+{
+  "authors": [
+    "Nwflower"
+  ],
+  "group": "fixes",
+  "order": 100,
+  "zh": "修复旧版 Windows 快照中文名称和 Reims 无线组件导致的迁移失败。更新 FyRun 后，迁移会备份原始 OpenCore，移除旧无线组件并保留有线网络。磁盘错误会显示具体原因。",
+  "en": "Fix migration of Windows snapshots with legacy Chinese labels and OpenCore images with Reims wireless components. After updating FyRun, migration backs up OpenCore and removes legacy wireless components. Wired networking remains available. Disk errors now identify the cause."
+}

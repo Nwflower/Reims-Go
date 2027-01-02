@@ -131,7 +131,7 @@ func replaceManagedKexts(fs *diskfs.FAT32, root *plistNode, opts UpgradeOptions,
 		return err
 	}
 	managed := func(name string) bool {
-		return graphicsBundle(name) || (opts.LiluKextPath != "" && strings.EqualFold(name, "Lilu.kext")) || (opts.VirtualSMCKextPath != "" && strings.EqualFold(name, "VirtualSMC.kext"))
+		return legacyWLAN(name) || graphicsBundle(name) || (opts.LiluKextPath != "" && strings.EqualFold(name, "Lilu.kext")) || (opts.VirtualSMCKextPath != "" && strings.EqualFold(name, "VirtualSMC.kext"))
 	}
 	files := map[string][]byte{}
 	err = fs.Walk(func(path string, ent diskfs.DirEntry) error {
@@ -159,6 +159,7 @@ func replaceManagedKexts(fs *diskfs.FAT32, root *plistNode, opts UpgradeOptions,
 	if err != nil {
 		return err
 	}
+	removeRecordedBluetooth(root)
 	add := newArrayNode()
 	if old := root.lookupPath("Kernel", "Add"); old != nil {
 		for _, entry := range old.arr {

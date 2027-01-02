@@ -84,6 +84,7 @@ type DiskMigrationCheck struct {
 	Format           string   `json:"format,omitempty"`
 	Compatible       bool     `json:"compatible"`
 	Valid            bool     `json:"valid"`
+	Failure          string   `json:"failure,omitempty"`
 	IncompatibleZstd bool     `json:"incompatible_zstd,omitempty"`
 	BackingFile      string   `json:"backing_file,omitempty"`
 	SnapshotCount    uint64   `json:"snapshot_count,omitempty"`
@@ -271,7 +272,11 @@ func (m FyRunMigrator) inspectDisk(ctx context.Context, report *MigrationReport,
 	diskRel, _ := cfg["disk"].(string)
 	diskPath := resolveVMFilePath(vmDir, diskRel)
 	report.Disk = DiskMigrationCheck{Path: diskPath}
-	failDisk := func(isZstd bool, detail, errEntry string) {
+	failDisk := func(failure string, isZstd bool, detail, errEntry string) {
+		report.Disk.Failure = failure
+		if strings.Contains(strings.ToLower(detail), "invalid snapshot text") {
+			report.Disk.Failure = "snapshot_text"
+		}
 		report.Disk.IncompatibleZstd = isZstd
 		if errEntry != "" {
 			report.Disk.Errors = append(report.Disk.Errors, errEntry)
@@ -282,11 +287,13 @@ func (m FyRunMigrator) inspectDisk(ctx context.Context, report *MigrationReport,
 		})
 	}
 	if diskPath == "" {
+		report.Disk.Failure = "missing"
 		report.Disk.Errors = append(report.Disk.Errors, "VM system disk path is missing in vm.toml")
 		report.Blockers = append(report.Blockers, MigrationBlocker{Code: BlockerDiskIncompatible, Message: "VM system disk path is missing in vm.toml"})
 		return
 	}
 	if host.IsWindowsRawDevicePath(diskPath) {
+		report.Disk.Failure = "physical"
 		msg := "raw physical disk pass-through is not supported by FyRun migration"
 		report.Disk.Errors = append(report.Disk.Errors, msg)
 		report.Blockers = append(report.Blockers, MigrationBlocker{Code: BlockerDiskIncompatible, Message: msg})
@@ -297,7 +304,7 @@ func (m FyRunMigrator) inspectDisk(ctx context.Context, report *MigrationReport,
 	img := m.imgTool()
 	info, infoErr := img.Info(ctx, diskPath)
 	if infoErr != nil {
-		failDisk(zstdHeader || mentionsZstd(infoErr.Error()), infoErr.Error(), infoErr.Error())
+		failDisk("inspect", zstdHeader || mentionsZstd(infoErr.Error()), infoErr.Error(), infoErr.Error())
 		return
 	}
 	report.Disk.Format = strings.ToLower(strings.TrimSpace(info.Format))
@@ -305,6 +312,7 @@ func (m FyRunMigrator) inspectDisk(ctx context.Context, report *MigrationReport,
 		report.Disk.BackingFile = *info.BackingFile
 	}
 	if report.Disk.Format != "qcow2" && report.Disk.Format != "raw" {
+		report.Disk.Failure = "format"
 		msg := fmt.Sprintf("unsupported disk format %q (expected qcow2 or raw)", info.Format)
 		report.Disk.Errors = append(report.Disk.Errors, msg)
 		report.Blockers = append(report.Blockers, MigrationBlocker{Code: BlockerDiskIncompatible, Message: msg})
@@ -313,7 +321,7 @@ func (m FyRunMigrator) inspectDisk(ctx context.Context, report *MigrationReport,
 
 	chk, chkErr := img.Check(ctx, diskPath)
 	if chkErr != nil {
-		failDisk(zstdHeader || mentionsZstd(chkErr.Error()), chkErr.Error(), chkErr.Error())
+		failDisk("check", zstdHeader || mentionsZstd(chkErr.Error()), chkErr.Error(), chkErr.Error())
 		return
 	}
 	report.Disk.Valid = chk.Valid
@@ -325,7 +333,7 @@ func (m FyRunMigrator) inspectDisk(ctx context.Context, report *MigrationReport,
 		if detail == "" && isZstd {
 			detail = "zstd-compressed QCOW2 cluster format is not supported by FyRun"
 		}
-		failDisk(isZstd, detail, "")
+		failDisk("check", isZstd, detail, "")
 		return
 	}
 	report.Disk.Compatible = true
@@ -360,13 +368,16 @@ func (m FyRunMigrator) inspectOpenCore(report *MigrationReport, vmDir string, cf
 		failOC(OpenCoreStateCustomEFI, BlockerCustomOpenCore, fmt.Sprintf("Graphics acceleration is not enabled. Custom EFI was left unchanged (%s). Restore standard OpenCore or install the drivers listed in share/x86/set.toml manually.", strings.Join(status.CustomReasons, "; ")))
 		return
 	}
+	if status.LegacyWireless {
+		report.Actions = append(report.Actions, "remove_legacy_wireless")
+	}
 	if status.Ready && len(report.graphics) > 0 {
 		current, err := opencore.GraphicsCurrent(ocPath, report.graphics)
 		if err != nil {
 			failOC(OpenCoreStateInvalid, BlockerInvalidOpenCore, err.Error())
 			return
 		}
-		if !current {
+		if !current || status.LegacyWireless {
 			report.OpenCoreState = OpenCoreStateNeedsUpgrade
 			report.Actions = append(report.Actions, "update_opencore_graphics")
 			return
@@ -668,7 +679,7 @@ func probeQCOW2ZstdHeader(path string) bool {
 
 func mentionsZstd(msg string) bool {
 	low := strings.ToLower(msg)
-	return strings.Contains(low, "zstd") || strings.Contains(low, "compression type")
+	return strings.Contains(low, "zstd")
 }
 
 func diskIncompatibleMessage(diskPath string, isZstd bool, detail string) string {

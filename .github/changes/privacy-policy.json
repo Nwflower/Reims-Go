@@ -1,0 +1,7 @@
+{
+  "authors": ["Nwflower"],
+  "group": "chores",
+  "order": 100,
+  "zh": "新增中英文隐私政策文档 `PRIVACY.md` 与 `PRIVACY.zh-CN.md`，说明本地数据保存、插件密钥保护、宿客数据交换与联网行为",
+  "en": "Add bilingual privacy policy documents `PRIVACY.md` and `PRIVACY.zh-CN.md` describing local storage, plugin secret protection, host-guest data exchange, and network connections"
+}

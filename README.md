@@ -87,6 +87,8 @@ If you have a VM from an older version, read the [migration guide](./docs/MIGRAT
 
 [FAQ](./docs/FAQ.md) · [Migrate older VMs](./docs/MIGRATION.md) · [Command line](./docs/CLI.md) · [Build from source](./docs/BUILD.md) · [Architecture](./docs/ARCHITECTURE.md) · [Plugins](https://reims.dev/en/plugins) · [Changelog](./CHANGELOG.md)
 
+See [Privacy Policy](./PRIVACY.md) for what Reims-Go stores locally and which network services it contacts.
+
 Report problems in [Issues](https://github.com/Nwflower/Reims-Go/issues), or chat on Discord or QQ using the links above. Community link: [LINUX DO](https://linux.do/).
 
 ## License and acknowledgements

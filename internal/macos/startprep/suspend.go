@@ -168,6 +168,9 @@ func (p *Prep) SuspendSnapshot(ctx context.Context, d reims.VMDetail, progress f
 	if err := p.prepareSuspendArtifacts(ctx, d.Directory, target.Socket, qmp.QueryStatusAt); err != nil {
 		return info, err
 	}
+	if err := checkSuspendUSBRedir(ctx, target, qmp.HasUSBRedirDevicesAt); err != nil {
+		return info, err
+	}
 	checkDrives := func(drives map[string]string) error {
 		return p.Client.CheckSuspendGuestTools(d, drives["reimstools"])
 	}
@@ -199,6 +202,18 @@ func (p *Prep) SuspendSnapshot(ctx context.Context, d reims.VMDetail, progress f
 		}
 	}
 	return info, nil
+}
+
+func checkSuspendUSBRedir(ctx context.Context, target qmp.VMEndpoint, query func(context.Context, qmp.VMEndpoint, string) (bool, error)) error {
+	// An empty prefix includes anonymous devices and devices added at startup.
+	attached, err := query(ctx, target, "")
+	if err != nil {
+		return fmt.Errorf("check usb-redir devices before suspend: %w", err)
+	}
+	if attached {
+		return errors.New("cannot suspend VM while a usb-redir device is attached; detach it first")
+	}
+	return nil
 }
 
 func (p *Prep) prepareSuspendArtifacts(ctx context.Context, vmDir, socket string, queryStatus func(context.Context, string) (qmp.VMStatus, error)) error {

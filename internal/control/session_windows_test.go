@@ -28,7 +28,7 @@ func TestSessionsAreScopedPerConnection(t *testing.T) {
 		seen[SessionFrom(ctx)]++
 		mu.Unlock()
 		return json.RawMessage(`{"ok":true}`), nil
-	}, Options{OnSessionEnd: func(session string, targets []Target) {
+	}, Options{InitialGeneration: 1, CheckRoot: func(string, uint64) error { return nil }, OnSessionEnd: func(session string, targets []Target) {
 		endedSessions <- session
 		ended <- targets
 	}})
@@ -46,6 +46,13 @@ func TestSessionsAreScopedPerConnection(t *testing.T) {
 		}
 		encoder := json.NewEncoder(conn)
 		reader := bufio.NewScanner(conn)
+		if err := encoder.Encode(Request{Hello: &ConnectHello{Version: ConnectVersion, DataRoot: t.TempDir()}, PluginID: "p", Channel: "mcp"}); err != nil {
+			t.Fatal(err)
+		}
+		var hello Response
+		if !reader.Scan() || json.Unmarshal(reader.Bytes(), &hello) != nil || hello.Ack == nil {
+			t.Fatal("missing session handshake")
+		}
 		for i := range n {
 			if err := encoder.Encode(Request{PluginID: "p", Channel: "mcp", Message: json.RawMessage(`{"id":1}`), RequestID: json.RawMessage(fmt.Sprint(i))}); err != nil {
 				t.Fatal(err)

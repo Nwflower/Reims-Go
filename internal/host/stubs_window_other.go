@@ -15,11 +15,15 @@ const (
 	VMCloseCancel VMCloseChoice = iota
 	VMCloseShutdown
 	VMCloseSuspend
+	VMCloseForce
 )
 
-func ConfirmVMClose(context.Context, uintptr, string, i18n.Locale, string, bool) (VMCloseChoice, error) {
+func ConfirmVMClose(context.Context, uintptr, string, i18n.Locale, string, bool, bool) (VMCloseChoice, error) {
 	return VMCloseCancel, errors.ErrUnsupported
 }
+
+// ProbePagingFiles returns no Windows paging files on non-Windows hosts.
+func ProbePagingFiles() ([]PagingFile, error) { return nil, nil }
 
 func probeDisplays() []DisplayInfo { return nil }
 
@@ -33,9 +37,6 @@ func MoveProcessTreeWindowToDisplay(pids []uint32, displayName string, borderles
 
 // ForegroundPID is not implemented off Windows and always reports no owner.
 func ForegroundPID() uint32 { return 0 }
-
-// FocusProcessTreeWindow is not implemented off Windows.
-func FocusProcessTreeWindow([]uint32) bool { return false }
 
 // ForegroundInPIDs is not implemented off Windows and always reports false.
 func ForegroundInPIDs([]uint32) bool { return false }

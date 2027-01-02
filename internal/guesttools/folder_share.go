@@ -27,7 +27,7 @@ const SharedFolderWebDAVAgentVersion = 20
 const DropNetworkVolumesAgentVersion = 21
 const StableWindowReporterAgentVersion = 22
 
-const CurrentAgentVersion = 23
+const CurrentAgentVersion = 24
 
 type SharedFolderConfig struct {
 	ID         string `json:"id"`
@@ -128,7 +128,7 @@ func (s *Server) handleFolderWebDAV(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-func (s *Server) folderDAVHandler(vm *registeredVM, folder ResolvedSharedFolder, prefix string) (*webdav.Handler, error) {
+func (s *Server) folderDAVHandler(vm *vmSnapshot, folder ResolvedSharedFolder, prefix string) (*webdav.Handler, error) {
 	current := func() *registeredVM {
 		live := s.vms[vm.key]
 		if live == nil || live.token != vm.token || live.resolvedFolders[folder.ID] != folder {

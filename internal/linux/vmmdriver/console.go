@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/draw"
 	"image/png"
 	"os"
 	"strings"
@@ -23,55 +22,13 @@ const (
 	keyLeftMeta  = 125
 )
 
-// DisplayInfo is the payload returned by the control plane `display.info` RPC.
-type DisplayInfo struct {
-	Width      int    `json:"width"`
-	Height     int    `json:"height"`
-	Active     bool   `json:"active"`
-	FrameCount uint64 `json:"frame_count"`
-}
-
-// DisplayInfo queries active virtio-gpu display dimensions and frame count.
-func (c *ControlClient) DisplayInfo(ctx context.Context) (DisplayInfo, error) {
-	var res DisplayInfo
-	err := c.Call(ctx, "display.info", nil, &res)
-	return res, err
-}
-
-// DisplayScreenshot asks reims-vmm to write the current virtio-gpu PNG framebuffer to path.
-func (c *ControlClient) DisplayScreenshot(ctx context.Context, path string) (int, error) {
-	var res struct {
-		OK    bool   `json:"ok"`
-		Path  string `json:"path"`
-		Bytes int    `json:"bytes"`
-	}
-	if err := c.Call(ctx, "display.screenshot", map[string]any{"path": path}, &res); err != nil {
-		return 0, err
-	}
-	return res.Bytes, nil
-}
-
-// InputKey injects a single Linux evdev keycode press or release via virtio-keyboard.
-func (c *ControlClient) InputKey(ctx context.Context, code uint16, pressed bool) error {
-	return c.Call(ctx, "input.key", map[string]any{"code": code, "pressed": pressed}, nil)
-}
-
-// InputPointer injects absolute pointer coordinates (0..32767), button mask, and optional wheel scroll.
-func (c *ControlClient) InputPointer(ctx context.Context, x, y uint32, buttons uint8, scroll int32) error {
-	params := map[string]any{"x": x, "y": y, "buttons": buttons}
-	if scroll != 0 {
-		params["scroll"] = scroll
-	}
-	return c.Call(ctx, "input.pointer", params, nil)
-}
-
 var (
 	_ driver.ConsoleDriver  = (*Driver)(nil)
 	_ driver.DriverMetadata = (*Driver)(nil)
 )
 
 // ConsoleEndpoint advertises that vmmdriver serves screenshots and input directly
-// via reims-vmm's Control Plane v1 virtio-gpu / virtio-input RPCs.
+// via FyRun's Control Plane v1 virtio-gpu / virtio-input RPCs.
 func (d *Driver) ConsoleEndpoint() string { return driver.ConsoleEndpointDriver }
 func (d *Driver) PasteCombo() string      { return "ctrl+v" }
 func (d *Driver) Keymap() string          { return "evdev" }
@@ -80,7 +37,7 @@ func (d *Driver) Keymap() string          { return "evdev" }
 func (d *Driver) ConsoleScreenshot(ctx context.Context, name string, req driver.ConsoleScreenshotRequest) (driver.ConsoleScreenshotResult, error) {
 	sess := d.getSession(name)
 	if sess == nil || sess.client == nil {
-		return driver.ConsoleScreenshotResult{}, fmt.Errorf("reims-vmm VM %q is not running", name)
+		return driver.ConsoleScreenshotResult{}, fmt.Errorf("fyrun VM %q is not running", name)
 	}
 	return sess.client.ConsoleScreenshot(ctx, req)
 }
@@ -126,24 +83,9 @@ func transformScreenshotPNG(path string, region *driver.ConsoleRegion, maxEdge i
 	}
 	bounds := img.Bounds()
 	srcW, srcH = bounds.Dx(), bounds.Dy()
-	cur := img
-
-	if region != nil {
-		if region.Width <= 0 || region.Height <= 0 || region.X < 0 || region.Y < 0 {
-			return 0, 0, 0, 0, fmt.Errorf("invalid screenshot region %+v", *region)
-		}
-		cropRect := image.Rect(
-			bounds.Min.X+region.X,
-			bounds.Min.Y+region.Y,
-			bounds.Min.X+region.X+region.Width,
-			bounds.Min.Y+region.Y+region.Height,
-		).Intersect(bounds)
-		if cropRect.Empty() {
-			return 0, 0, 0, 0, fmt.Errorf("screenshot region %+v lies outside %dx%d frame", *region, srcW, srcH)
-		}
-		dst := image.NewNRGBA(image.Rect(0, 0, cropRect.Dx(), cropRect.Dy()))
-		draw.Draw(dst, dst.Bounds(), cur, cropRect.Min, draw.Src)
-		cur = dst
+	cur, err := driver.CropConsoleFrame(img, region)
+	if err != nil {
+		return 0, 0, 0, 0, err
 	}
 
 	if maxEdge > 0 {
@@ -191,7 +133,7 @@ func scaleImageNearest(src image.Image, dstW, dstH int) *image.NRGBA {
 func (d *Driver) ConsolePointer(ctx context.Context, name string, req driver.ConsolePointerRequest) error {
 	sess := d.getSession(name)
 	if sess == nil || sess.client == nil {
-		return fmt.Errorf("reims-vmm VM %q is not running", name)
+		return fmt.Errorf("fyrun VM %q is not running", name)
 	}
 	return sess.client.ConsolePointer(ctx, req)
 }
@@ -260,12 +202,14 @@ func (c *ControlClient) ConsolePointer(ctx context.Context, req driver.ConsolePo
 		return c.InputPointer(ctx, tx, ty, nextMask, 0)
 	case "scroll":
 		if req.Horizontal {
-			return errors.New("horizontal scroll is not supported by reims-vmm virtio-tablet")
+			return errors.New("horizontal scroll is not supported by fyrun virtio-tablet")
 		}
 		c.mu.Lock()
 		held := c.pointerButtons
 		c.mu.Unlock()
-		return c.InputPointer(ctx, tx, ty, held, int32(req.Delta))
+		return driver.SendScrollNotches(ctx, req.Delta, func(notch int32) error {
+			return c.InputPointer(ctx, tx, ty, held, notch)
+		})
 	default:
 		return fmt.Errorf("unsupported pointer action %q", req.Action)
 	}
@@ -275,7 +219,7 @@ func (c *ControlClient) ConsolePointer(ctx context.Context, req driver.ConsolePo
 func (d *Driver) ConsoleKey(ctx context.Context, name string, req driver.ConsoleKeyRequest) error {
 	sess := d.getSession(name)
 	if sess == nil || sess.client == nil {
-		return fmt.Errorf("reims-vmm VM %q is not running", name)
+		return fmt.Errorf("fyrun VM %q is not running", name)
 	}
 	return sess.client.ConsoleKey(ctx, req)
 }
@@ -318,7 +262,7 @@ func (c *ControlClient) ConsoleKey(ctx context.Context, req driver.ConsoleKeyReq
 func (d *Driver) ConsoleType(ctx context.Context, name, text string) (int, error) {
 	sess := d.getSession(name)
 	if sess == nil || sess.client == nil {
-		return 0, fmt.Errorf("reims-vmm VM %q is not running", name)
+		return 0, fmt.Errorf("fyrun VM %q is not running", name)
 	}
 	return sess.client.ConsoleType(ctx, text)
 }
@@ -395,7 +339,7 @@ var namedEvdevKeys = map[string]uint16{
 	"backspace": 14, "tab": 15,
 	"enter": 28, "return": 28,
 	"space": 57,
-	"f1": 59, "f2": 60, "f3": 61, "f4": 62, "f5": 63, "f6": 64,
+	"f1":    59, "f2": 60, "f3": 61, "f4": 62, "f5": 63, "f6": 64,
 	"f7": 65, "f8": 66, "f9": 67, "f10": 68, "f11": 87, "f12": 88,
 	"home": 102, "up": 103, "pageup": 104,
 	"left": 105, "right": 106, "end": 107, "down": 108, "pagedown": 109,

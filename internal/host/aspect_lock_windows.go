@@ -9,6 +9,8 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"github.com/Nwflower/reims-go/internal/host/window"
 )
 
 const (
@@ -117,23 +119,23 @@ func (h *aspectLockHook) handle(event, hwnd uintptr) {
 	if target == nil || (event == aspectMoveSizeEnd && before.target != target) {
 		return
 	}
-	unlock, locked := fullscreenState.tryLock(hwnd)
+	unlock, locked := window.TryLock(hwnd)
 	if !locked {
 		return
 	}
 	defer unlock()
-	client, window, work, ok := aspectWindowRects(hwnd, pid)
+	client, bounds, work, ok := aspectWindowRects(hwnd, pid)
 	if !ok {
 		return
 	}
 	if event == aspectMoveSizeStart {
 		maps.DeleteFunc(h.drags, func(hwnd uintptr, drag aspectDrag) bool {
-			return liveWindowPID(hwnd) != drag.target.PID || h.service.target(drag.target.PID) != drag.target
+			return window.LivePID(hwnd) != drag.target.PID || h.service.target(drag.target.PID) != drag.target
 		})
-		h.drags[hwnd] = aspectDrag{target: target, client: client, window: window}
+		h.drags[hwnd] = aspectDrag{target: target, client: client, window: bounds}
 		return
 	}
-	snapped, ok := ComputeAspectSnappedRect(before.client, client, before.window, window, work,
+	snapped, ok := ComputeAspectSnappedRect(before.client, client, before.window, bounds, work,
 		target.RatioW, target.RatioH, aspectMinClientW, aspectMinClientH)
 	if ok {
 		if err := h.apply(hwnd, target, snapped); err != nil {
@@ -151,7 +153,7 @@ func (h *aspectLockHook) apply(hwnd uintptr, target *AspectLockTarget, rect Wind
 	return h.resize(hwnd, rect, swpNoZOrder|swpNoActivate|swpAsyncWindowPos)
 }
 
-func aspectWindowRects(hwnd uintptr, pid uint32) (client, window, work WindowRect, ok bool) {
+func aspectWindowRects(hwnd uintptr, pid uint32) (client, bounds, work WindowRect, ok bool) {
 	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
 		return
 	}
@@ -163,17 +165,5 @@ func aspectWindowRects(hwnd uintptr, pid uint32) (client, window, work WindowRec
 			return
 		}
 	}
-	if !isProcessDisplayWindow(hwnd, pid) {
-		return
-	}
-	style, err := getWindowLong(hwnd, gwlStyle)
-	if err != nil {
-		return
-	}
-	window, monitor, err := getFullscreenGeometry(hwnd, 0, false, savedWindowState{})
-	if err != nil || isBorderlessFullscreenRect(style, window, WindowRect(monitor.Monitor)) {
-		return
-	}
-	read, _, _ := procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&client)))
-	return client, window, WindowRect(monitor.Work), read != 0 && client.Right >= aspectMinClientW && client.Bottom >= aspectMinClientH
+	return window.AspectRects(hwnd, pid, aspectMinClientW, aspectMinClientH)
 }

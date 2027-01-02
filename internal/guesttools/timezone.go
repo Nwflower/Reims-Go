@@ -35,7 +35,7 @@ func (s *Server) SetTimezone(vmKey, token, setting string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if vm := s.vms[normalizeVMRegistryKey(vmKey)]; vm != nil && vm.token == token && vm.guestTimezone != setting {
-		vm.guestTimezone = setting
+		vm.updateSnapshot().guestTimezone = setting
 		vm.timezoneError = ""
 	}
 }

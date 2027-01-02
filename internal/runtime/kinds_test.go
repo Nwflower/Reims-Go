@@ -141,15 +141,15 @@ func TestKindRegistryRejectsUnsafeExecutablesAndRequiredFiles(t *testing.T) {
 	}
 }
 
-func TestReimsVMMRuntimeKindRegistrationAndResolution(t *testing.T) {
+func TestFyRunRuntimeKindRegistrationAndResolution(t *testing.T) {
 	kr := NewKindRegistry()
-	spec := ReimsVMMKindSpec()
+	spec := FyRunKindSpec()
 	if err := kr.Register(spec); err != nil {
-		t.Fatalf("register reims-vmm kind: %v", err)
+		t.Fatalf("register fyrun kind: %v", err)
 	}
-	gotSpec, ok := kr.Get(ReimsVMMKind)
-	if !ok || gotSpec.ControlExecutable != "reims-vmm" {
-		t.Fatalf("Get(reims-vmm) = (%+v, %v)", gotSpec, ok)
+	gotSpec, ok := kr.Get(FyRunKind)
+	if !ok || gotSpec.ControlExecutable != "fyrun" {
+		t.Fatalf("Get(fyrun) = (%+v, %v)", gotSpec, ok)
 	}
 
 	root := t.TempDir()
@@ -157,19 +157,19 @@ func TestReimsVMMRuntimeKindRegistrationAndResolution(t *testing.T) {
 	if err := cfg.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	vmmDir := filepath.Join(cfg.RuntimesDir(), ReimsVMMKind, "0.1.0")
+	vmmDir := filepath.Join(cfg.RuntimesDir(), FyRunKind, "0.1.0")
 	if err := os.MkdirAll(filepath.Join(vmmDir, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(vmmDir, "bin", "reims-vmm.exe"), []byte("fake-vmm"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(vmmDir, "bin", "fyrun.exe"), []byte("fake-fyrun"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	rawM, err := json.Marshal(Manifest{
 		SchemaVersion: 2,
-		Kind:          ReimsVMMKind,
-		RuntimeAPI:    ReimsVMMRuntimeAPI,
+		Kind:          FyRunKind,
+		RuntimeAPI:    FyRunRuntimeAPI,
 		Commit:        "0.1.0",
-		BuiltAt:       "2026-12-20T00:00:00Z",
+		BuiltAt:       "2026-12-31T00:00:00Z",
 		Capabilities:  []string{"whp", "virtio-blk", "virtio-net", "control-v1"},
 	})
 	if err != nil {
@@ -179,17 +179,17 @@ func TestReimsVMMRuntimeKindRegistrationAndResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	inst, err := ResolveForKindWithRegistry(cfg, ReimsVMMKind, kr)
+	inst, err := ResolveForKindWithRegistry(cfg, FyRunKind, kr)
 	if err != nil {
-		t.Fatalf("ResolveForKindWithRegistry(reims-vmm): %v", err)
+		t.Fatalf("ResolveForKindWithRegistry(fyrun): %v", err)
 	}
-	if inst.Commit != "0.1.0" || inst.Kind != ReimsVMMKind {
-		t.Fatalf("resolved reims-vmm = %+v", inst)
+	if inst.Commit != "0.1.0" || inst.Kind != FyRunKind {
+		t.Fatalf("resolved fyrun = %+v", inst)
 	}
-	if filepath.Base(inst.ControlPath()) != "reims-vmm.exe" && filepath.Base(inst.ControlPath()) != "reims-vmm" {
+	if filepath.Base(inst.ControlPath()) != "fyrun.exe" && filepath.Base(inst.ControlPath()) != "fyrun" {
 		t.Fatalf("unexpected ControlPath %q", inst.ControlPath())
 	}
-	if err := CheckCompatibility(ReimsVMMKind, "^1.0.0", *inst); err != nil {
+	if err := CheckCompatibility(FyRunKind, "^1.0.0", *inst); err != nil {
 		t.Fatalf("CheckCompatibility: %v", err)
 	}
 	if err := validateKindRequiredFiles(vmmDir, spec, true); err != nil {

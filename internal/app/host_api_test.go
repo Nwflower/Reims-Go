@@ -11,6 +11,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/service/vmuse"
+	"github.com/Nwflower/reims-go/internal/service/vmuse/agent"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -168,7 +170,7 @@ func TestCloneOwnershipDoesNotDependOnTheName(t *testing.T) {
 	if err := writeComputerUseOwnership(dir, hostContractPlugin, key, ""); err != nil {
 		t.Fatal(err)
 	}
-	marker, ok := readComputerUseOwnership(vm)
+	marker, ok := agent.ReadOwnership(vm)
 	if !ok || marker.PluginID != hostContractPlugin || marker.VMKey != key {
 		t.Fatalf("marker = %+v, ok = %v", marker, ok)
 	}
@@ -304,4 +306,10 @@ func TestHeldLedgerIsPerPlugin(t *testing.T) {
 	if vms := app.heldVMs("p1"); len(vms) != 1 {
 		t.Fatalf("own record = %v", vms)
 	}
+}
+
+func (a *App) heldSnapshot(id, key string) ([]string, []string, uint64) {
+	a.hostAPI.heldMu.Lock()
+	defer a.hostAPI.heldMu.Unlock()
+	return vmuse.HeldMap(a.hostAPI.computerUseHeld).Snapshot(id, key)
 }

@@ -457,10 +457,10 @@ func TestStaleDenialAndLateConfirmEnqueueCannotAffectNewGeneration(t *testing.T)
 	}
 
 	// Stale Gen 1 denial and permission-denied cleanup must not touch Gen 2's session or grants.
-	if a.recordProtectedPhaseDenialGuarded(mgr1, mgr1.Broker(), "test.auto", vmKeyStr, vm.Name, driver.PhaseInstaller, guard1) {
+	if a.recordProtectedPhaseDenialGuarded(mgr1, mgr1.Broker(), "test.auto", vmKeyStr, vm.Name, driver.PhaseInstaller, guard1, 0) {
 		t.Fatal("stale gen-1 denial committed under gen-2")
 	}
-	a.handlePluginPermissionDeniedForVMGuarded(mgr1, "test.auto", vmKeyStr, vm.Name, "confirmation_denied", guard1)
+	a.handlePluginPermissionDeniedForVMGuarded(mgr1, "test.auto", vmKeyStr, vm.Name, "confirmation_denied", guard1, 0)
 	if !a.hasActiveAgentSessionOwnedBy(vmKeyStr, "test.auto") {
 		t.Fatal("stale gen-1 denial terminated gen-2 session")
 	}

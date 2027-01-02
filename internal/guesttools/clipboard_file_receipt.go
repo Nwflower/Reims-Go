@@ -27,7 +27,7 @@ type fileClipboardReceipt struct {
 
 // fileClipboardReceiptVMLocked revalidates authentication and current policy.
 // The caller holds s.mu.
-func (s *Server) fileClipboardReceiptVMLocked(vm *registeredVM, seq uint32) *registeredVM {
+func (s *Server) fileClipboardReceiptVMLocked(vm *vmSnapshot, seq uint32) *registeredVM {
 	cur := s.vms[vm.key]
 	if cur == nil || cur.regGen != vm.regGen || cur.token != vm.token ||
 		!s.effectiveClipboardPolicyLocked(vm.key).allowsHostToGuestFiles() || s.clip.SequenceNumber() != seq {
@@ -36,7 +36,7 @@ func (s *Server) fileClipboardReceiptVMLocked(vm *registeredVM, seq uint32) *reg
 	return cur
 }
 
-func (s *Server) offerFileClipboardReceipt(vm *registeredVM, seq uint32, hash string) string {
+func (s *Server) offerFileClipboardReceipt(vm *vmSnapshot, seq uint32, hash string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.fileClipboardReceiptVMLocked(vm, seq)

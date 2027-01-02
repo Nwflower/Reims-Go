@@ -1,6 +1,7 @@
 package guesttools
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -14,6 +15,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
@@ -97,33 +100,103 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	var scope string
 	if versioned {
-		scope, err = syncFileScope(vm.token, root)
+		scope, err := syncFileScope(vm.token, root)
 		if err != nil {
 			http.Error(w, "shared directory unavailable", unavailable)
 			return
 		}
+		tag := r.Header.Get("If-None-Match")
+		manifest, err := vm.manifest.load(root, scope, vm.regGen, tag != "")
+		if err != nil {
+			http.Error(w, "shared directory unavailable", unavailable)
+			return
+		}
+		w.Header().Set(syncScopeHeader, scope)
+		w.Header().Set("ETag", manifest.tag)
+		if tag == manifest.tag || tag == "*" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "text/tab-separated-values; charset=utf-8")
+		_, _ = w.Write(manifest.body)
+		return
 	}
-	files, err := listSharedFiles(root.FS(), func(name string) (os.FileInfo, error) {
-		return rootfs.StatDAVEntry(root, name)
-	}, versioned)
+	body, err := sharedListing(root, false)
 	if err != nil {
 		http.Error(w, "shared directory unavailable", unavailable)
 		return
 	}
-	if versioned {
-		w.Header().Set(syncScopeHeader, scope)
+	w.Header().Set("Content-Type", "text/tab-separated-values; charset=utf-8")
+	_, _ = w.Write(body)
+}
+
+// The guest polls every four seconds. External edits are picked up on the
+// first poll after expiry. Bridge mutations also invalidate an in-flight scan.
+const syncManifestTTL = 10 * time.Second
+
+type syncManifest struct {
+	scope, tag string
+	body       []byte
+	expires    time.Time
+	revision   uint64
+}
+
+type syncManifestCache struct {
+	directory string
+	mu        sync.Mutex
+	revision  atomic.Uint64
+	current   syncManifest
+}
+
+// A request may finish after its registration was replaced. Invalidate both
+// its own snapshot and every live listing for the directory it wrote to.
+func (s *Server) invalidateManifests(origin *syncManifestCache) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	origin.revision.Add(1)
+	for cache := range s.manifests[origin.directory] {
+		if cache != origin {
+			cache.revision.Add(1)
+		}
+	}
+}
+
+func (c *syncManifestCache) load(root *os.Root, scope string, gen uint64, conditional bool) (syncManifest, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rev := c.revision.Load()
+	m := c.current
+	if conditional && m.scope == scope && m.revision == rev && time.Now().Before(m.expires) {
+		return m, nil
+	}
+	body, err := sharedListing(root, true)
+	if err != nil {
+		return syncManifest{}, err
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%s/%d/", scope, gen)
+	h.Write(body)
+	m = syncManifest{scope: scope, tag: fmt.Sprintf("\"%x\"", h.Sum(nil)), body: body, revision: rev, expires: time.Now().Add(syncManifestTTL)}
+	c.current = m
+	return m, nil
+}
+
+func sharedListing(root *os.Root, versioned bool) ([]byte, error) {
+	files, err := listSharedFiles(root.FS(), func(name string) (os.FileInfo, error) { return rootfs.StatDAVEntry(root, name) }, versioned)
+	if err != nil {
+		return nil, err
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
-	w.Header().Set("Content-Type", "text/tab-separated-values; charset=utf-8")
+	var body bytes.Buffer
 	for _, file := range files {
-		_, _ = fmt.Fprintf(w, "%d\t%d\t", file.info.ModTime().Unix(), file.info.Size())
+		fmt.Fprintf(&body, "%d\t%d\t", file.info.ModTime().Unix(), file.info.Size())
 		if versioned {
-			_, _ = fmt.Fprintf(w, "%s\t", syncFileTag(file.info))
+			fmt.Fprintf(&body, "%s\t", syncFileTag(file.info))
 		}
-		_, _ = fmt.Fprintln(w, file.name)
+		fmt.Fprintln(&body, file.name)
 	}
+	return body.Bytes(), nil
 }
 
 type sharedFileEntry struct {
@@ -224,9 +297,9 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if writing {
-		s.writeSharedFile(w, r, root, name, scope != "")
+		s.writeSharedFile(w, r, root, name, scope != "", vm.manifest)
 	} else {
-		s.readSharedFile(w, r, root, name, scope != "")
+		s.readSharedFile(w, r, root, name, scope != "", vm.manifest)
 	}
 }
 
@@ -266,7 +339,7 @@ func statSharedFile(root *os.Root, name string) (fs.FileInfo, error) {
 	return info, err
 }
 
-func (s *Server) readSharedFile(w http.ResponseWriter, r *http.Request, root *os.Root, name string, versioned bool) {
+func (s *Server) readSharedFile(w http.ResponseWriter, r *http.Request, root *os.Root, name string, versioned bool, manifest *syncManifestCache) {
 	deleting := r.Method == http.MethodDelete
 	expectedDigest := r.Header.Get(syncDigestHeader)
 	if deleting && (r.Header.Get("If-Match") == "" || expectedDigest == "") {
@@ -350,11 +423,12 @@ func (s *Server) readSharedFile(w http.ResponseWriter, r *http.Request, root *os
 			http.Error(w, "file deletion failed", http.StatusInternalServerError)
 			return
 		}
+		s.invalidateManifests(manifest)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-func (s *Server) writeSharedFile(w http.ResponseWriter, r *http.Request, root *os.Root, name string, versioned bool) {
+func (s *Server) writeSharedFile(w http.ResponseWriter, r *http.Request, root *os.Root, name string, versioned bool, manifest *syncManifestCache) {
 	if err := checkSharedFileParents(root, name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		http.Error(w, "upload directory unavailable", http.StatusConflict)
 		return
@@ -431,6 +505,7 @@ func (s *Server) writeSharedFile(w http.ResponseWriter, r *http.Request, root *o
 		http.Error(w, "publish uploaded file failed", http.StatusInternalServerError)
 		return
 	}
+	s.invalidateManifests(manifest)
 	if versioned {
 		w.Header().Set("ETag", uploadedTag)
 		w.Header().Set(syncDigestHeader, fmt.Sprintf("%x", h.Sum(nil)))

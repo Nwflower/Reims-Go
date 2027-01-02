@@ -231,7 +231,9 @@
 .wordmark-loader-svg { display: block; overflow: visible; }
 .wordmark-loader-ink { stroke: var(--text); }
 .wordmark-loader-dash { stroke: var(--text-3); }
-.wordmark-loader-dot { fill: #ff7a9a; }
+.wordmark-loader-brand { stroke: #2462f5; }
+:root[data-theme="dark"] .wordmark-loader-brand { stroke: #5a8bff; }
+.wordmark-loader-dot { fill: #ff6f91; }
 .wordmark-loader-label { font-size: var(--fs-12); color: var(--text-3); }
 @media (prefers-reduced-motion: reduce) {
   .wordmark-loader-svg { animation: wordmark-pulse 1.6s var(--ease-in-out) infinite alternate; }

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"runtime"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 )
 
@@ -143,5 +145,86 @@ func TestWriteDoctorPreflightFormatsWarningsAndAdvices(t *testing.T) {
 	got := out.String()
 	if !strings.Contains(got, "  ! warn one\n") || !strings.Contains(got, "  - advice one\n") {
 		t.Fatalf("unexpected preflight output:\n%s", got)
+	}
+}
+
+func TestWriteDoctorFyRunStates(t *testing.T) {
+	inst := &rt.Installed{Commit: "abc1234", Dir: `D:\Reims\runtimes\fyrun\abc1234`}
+
+	t.Run("ready with macos q35 en-US", func(t *testing.T) {
+		var out bytes.Buffer
+		writeDoctorFyRun(&out, i18n.EnUS, hostsvc.FyRunStatus{
+			Runtime:  inst,
+			State:    host.Ready,
+			MacOSQ35: true,
+		})
+		got := out.String()
+		for _, want := range []string{
+			"FyRun Runtime", "Ready (abc1234, D:\\Reims\\runtimes\\fyrun\\abc1234)",
+			"FyRun x86-macos-q35 (GPU/ROM)", "Ready (macOS GPU/ROM available)",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q in output:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("ready without macos q35 zh-CN", func(t *testing.T) {
+		var out bytes.Buffer
+		writeDoctorFyRun(&out, i18n.ZhCN, hostsvc.FyRunStatus{
+			Runtime:  inst,
+			State:    host.Ready,
+			MacOSQ35: false,
+		})
+		got := out.String()
+		for _, want := range []string{
+			"FyRun 运行时", "就绪 (abc1234, D:\\Reims\\runtimes\\fyrun\\abc1234)",
+			"FyRun x86-macos-q35 (GPU/ROM)", "未就绪 (缺少 macOS GPU/ROM 组件或当前平台不支持)",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q in output:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("failed and not installed", func(t *testing.T) {
+		var failedOut bytes.Buffer
+		writeDoctorFyRun(&failedOut, i18n.EnUS, hostsvc.FyRunStatus{Runtime: inst, State: host.Failed})
+		if !strings.Contains(failedOut.String(), "Failed (abc1234,") || !strings.Contains(failedOut.String(), "Not ready") {
+			t.Errorf("unexpected failed output:\n%s", failedOut.String())
+		}
+
+		var missingOut bytes.Buffer
+		writeDoctorFyRun(&missingOut, i18n.EnUS, hostsvc.FyRunStatus{State: host.NotReady})
+		if !strings.Contains(missingOut.String(), "Not installed") || !strings.Contains(missingOut.String(), "Not ready") {
+			t.Errorf("unexpected not-installed output:\n%s", missingOut.String())
+		}
+	})
+}
+
+func TestDoctorJSONPayloadIncludesFyRun(t *testing.T) {
+	snap := hostsvc.DoctorSnapshot{
+		FyRun: hostsvc.FyRunStatus{
+			Runtime:  &rt.Installed{Commit: "fyrun01", Dir: `D:\Reims\fyrun`},
+			State:    host.Ready,
+			MacOSQ35: true,
+		},
+	}
+	raw, err := json.Marshal(doctorJSONPayload(snap, plugin.PreflightResult{}))
+	if err != nil {
+		t.Fatalf("marshal doctor JSON payload: %v", err)
+	}
+	var decoded struct {
+		FyRun struct {
+			State    string        `json:"state"`
+			MacOSQ35 bool          `json:"x86-macos-q35"`
+			Runtime  *rt.Installed `json:"runtime"`
+		} `json:"fyrun"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal doctor JSON payload: %v", err)
+	}
+	if decoded.FyRun.State != host.Ready || !decoded.FyRun.MacOSQ35 || decoded.FyRun.Runtime == nil || decoded.FyRun.Runtime.Commit != "fyrun01" {
+		t.Fatalf("unexpected fyrun JSON payload: %+v", decoded.FyRun)
 	}
 }

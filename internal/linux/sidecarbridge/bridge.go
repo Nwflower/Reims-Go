@@ -105,7 +105,7 @@ func Register(srv *pluginsdk.Server, d driver.Driver) {
 		}
 		vms, err := d.List(ctx)
 		if err != nil {
-			return map[string]any{"active": false}, nil
+			return nil, fmt.Errorf("list VMs for active session check: %w", err)
 		}
 		for _, vm := range vms {
 			if strings.EqualFold(strings.TrimSpace(vm.State), "running") {
@@ -316,6 +316,7 @@ func Register(srv *pluginsdk.Server, d driver.Driver) {
 
 	registerStorageHandlers(srv, d)
 	registerConsoleHandlers(srv, d)
+	registerNativeDisplayAndShutdownHandlers(srv, d)
 }
 
 func registerStorageHandlers(srv *pluginsdk.Server, d driver.Driver) {

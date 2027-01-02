@@ -2,12 +2,14 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -63,9 +65,11 @@ var (
 	_ CloneDriver        = (*SidecarDriver)(nil)
 	_ DiskDriver         = (*SidecarDriver)(nil)
 
-	_ SuspendDriver       = (*SidecarDriver)(nil)
-	_ WindowDriver        = (*SidecarDriver)(nil)
-	_ OptimizationAdvisor = (*SidecarDriver)(nil)
+	_ SuspendDriver          = (*SidecarDriver)(nil)
+	_ WindowDriver           = (*SidecarDriver)(nil)
+	_ NativeDisplayDriver    = (*SidecarDriver)(nil)
+	_ GracefulShutdownDriver = (*SidecarDriver)(nil)
+	_ OptimizationAdvisor    = (*SidecarDriver)(nil)
 )
 
 func (d *SidecarDriver) ref(name string) VMRef { return VMRef{DriverID: d.contrib.ID, Name: name} }
@@ -84,7 +88,15 @@ func (d *SidecarDriver) normalize(vm *VMInfo) {
 				kept = append(kept, c)
 			}
 		}
+		// Never allow an external sidecar instance to strip CapHosted and bypass
+		// host PID ownership rules when the manifest declares CapHosted.
+		if HasCapability(d.contrib.Capabilities, CapHosted) && !HasCapability(kept, CapHosted) {
+			kept = append(kept, CapHosted)
+		}
 		vm.Capabilities = kept
+	}
+	if HasCapability(vm.Capabilities, CapHosted) {
+		vm.PID = nil
 	}
 	vm.Endpoints = slices.DeleteFunc(vm.Endpoints, func(ep VMEndpoint) bool { return ValidateEndpoint(ep) != nil })
 	SyncSSHEndpoint(vm)
@@ -458,6 +470,109 @@ func (d *SidecarDriver) InvokeAction(ctx context.Context, vmName, action string,
 		"params":  params,
 	}, &resp)
 	return resp, err
+}
+
+// DisplayState implements NativeDisplayDriver through `driver/displayState`,
+// gated by CapNativeDisplay in the manifest's declared capabilities (D3).
+// Any plugin-reported DisplayPID is kernel-verified against the sidecar's
+// supervised process tree and live creation time before exposure to host hooks.
+func (d *SidecarDriver) DisplayState(ctx context.Context, name string) (NativeDisplayState, error) {
+	if !HasCapability(d.contrib.Capabilities, CapNativeDisplay) {
+		return NativeDisplayState{}, fmt.Errorf("driver %q does not support native display", d.contrib.ID)
+	}
+	var state NativeDisplayState
+	if err := d.sup.Call(ctx, "driver/displayState", map[string]any{"name": name, "ref": d.ref(name)}, &state); err != nil {
+		return NativeDisplayState{}, err
+	}
+	if state.DisplayPID != 0 {
+		owned := d.sup != nil && d.sup.OwnsProcess(state.DisplayPID)
+		curCT, ctOK := host.ProcessCreateTime(state.DisplayPID)
+		if !owned || state.ProcessCreateTime == 0 || !ctOK || curCT != state.ProcessCreateTime {
+			state.DisplayPID = 0
+			state.ProcessCreateTime = 0
+			state.HWND = 0
+		}
+	}
+	return state, nil
+}
+
+// SetFullscreen implements NativeDisplayDriver through `driver/setFullscreen`.
+func (d *SidecarDriver) SetFullscreen(ctx context.Context, name string, fullscreen bool) (bool, error) {
+	if !HasCapability(d.contrib.Capabilities, CapNativeDisplay) {
+		return false, fmt.Errorf("driver %q does not support native display", d.contrib.ID)
+	}
+	var resp struct {
+		Fullscreen bool `json:"fullscreen"`
+	}
+	payload := map[string]any{"name": name, "ref": d.ref(name), "fullscreen": fullscreen}
+	if err := d.sup.Call(ctx, "driver/setFullscreen", payload, &resp); err != nil {
+		return false, err
+	}
+	return resp.Fullscreen, nil
+}
+
+// FocusDisplay implements NativeDisplayDriver through `driver/focusDisplay`.
+func (d *SidecarDriver) FocusDisplay(ctx context.Context, name string) error {
+	if !HasCapability(d.contrib.Capabilities, CapNativeDisplay) {
+		return fmt.Errorf("driver %q does not support native display", d.contrib.ID)
+	}
+	return d.sup.Call(ctx, "driver/focusDisplay", map[string]any{"name": name, "ref": d.ref(name)}, nil)
+}
+
+// RequestGracefulShutdown implements GracefulShutdownDriver without forced escalation.
+func (d *SidecarDriver) RequestGracefulShutdown(ctx context.Context, name string, waitTimeout time.Duration) error {
+	if !HasCapability(d.contrib.Capabilities, CapGracefulShutdown) {
+		return fmt.Errorf("driver %q does not support separated graceful shutdown", d.contrib.ID)
+	}
+	var resp struct {
+		TimedOut  bool   `json:"timed_out"`
+		ErrorCode string `json:"error_code"`
+	}
+	payload := map[string]any{
+		"name":            name,
+		"ref":             d.ref(name),
+		"wait_timeout_ms": waitTimeout.Milliseconds(),
+	}
+	if err := d.sup.Call(ctx, "driver/requestGracefulShutdown", payload, &resp); err != nil {
+		return err
+	}
+	if resp.TimedOut || resp.ErrorCode == "timed_out" {
+		return ErrGracefulShutdownTimeout
+	}
+	return nil
+}
+
+// ForceStop implements GracefulShutdownDriver with strict non-zero expectedSessionGen validation.
+func (d *SidecarDriver) ForceStop(ctx context.Context, name string, expectedSessionGen uint64) error {
+	if !HasCapability(d.contrib.Capabilities, CapGracefulShutdown) {
+		return fmt.Errorf("driver %q does not support generation-checked force stop", d.contrib.ID)
+	}
+	if expectedSessionGen == 0 {
+		return fmt.Errorf("%w: expected non-zero session generation", ErrSessionGenerationMismatch)
+	}
+	var resp struct {
+		OK        bool   `json:"ok"`
+		ErrorCode string `json:"error_code"`
+		Message   string `json:"message"`
+	}
+	payload := map[string]any{
+		"name":                 name,
+		"ref":                  d.ref(name),
+		"expected_session_gen": expectedSessionGen,
+	}
+	if err := d.sup.Call(ctx, "driver/forceStop", payload, &resp); err != nil {
+		return err
+	}
+	if resp.ErrorCode == "session_gen_mismatch" {
+		if resp.Message != "" {
+			return fmt.Errorf("%w: %s", ErrSessionGenerationMismatch, resp.Message)
+		}
+		return ErrSessionGenerationMismatch
+	}
+	if resp.ErrorCode != "" {
+		return errors.New(resp.ErrorCode + ": " + resp.Message)
+	}
+	return nil
 }
 
 // CreatePlan implements CreatePlanProvider through `driver/createPlan`, gated

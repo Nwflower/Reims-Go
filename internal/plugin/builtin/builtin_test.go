@@ -367,3 +367,58 @@ func TestNpcapBridgeRestorationBelongsToPluginScope(t *testing.T) {
 		t.Fatal("插件停用没有先取消并等待恢复任务")
 	}
 }
+
+func TestGuestChoiceRollbackAfterStorageFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		pending, unreadable bool
+	}{
+		{"confirmed prior choice", false, false},
+		{"preserve existing marker", true, false},
+		{"unknown outcome", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.0.0"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mgr.Close()
+			if err := RegisterAll(mgr.Registry(), HostCallbacks{}, func(id string, _ bool) bool { return id == IDGuestTools }); err != nil {
+				t.Fatal(err)
+			}
+			if err := SaveGuestChoice(mgr, "mac", map[string]any{IntegrationSetting: "true"}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.pending {
+				if err := SetGuestRotation(root, "mac", true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := mgr.Layout().StatePath()
+			if tc.unreadable {
+				if err := os.Rename(path, path+".saved"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				path += ".bak"
+			}
+			// A directory forces the real state save or backup to fail.
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			err = SaveGuestChoice(mgr, "mac", map[string]any{IntegrationSetting: "false"})
+			if err == nil || GuestRotationPending(root, "mac") != (tc.pending || tc.unreadable) {
+				t.Fatal("incorrect rollback", err)
+			}
+			if tc.unreadable && !strings.Contains(err.Error(), "remains blocked") {
+				t.Fatal(err)
+			}
+			if !tc.pending && !tc.unreadable {
+				if choice := StoredGuestChoice(root, "mac"); choice == nil || !*choice {
+					t.Fatal("previous choice lost")
+				}
+			}
+		})
+	}
+}

@@ -22,7 +22,7 @@ const (
 
 var errClipboardArchiveLimit = errors.New("clipboard archive exceeds the transfer limit")
 
-func (s *Server) serveClipboardArchive(w http.ResponseWriter, r *http.Request, vm *registeredVM) {
+func (s *Server) serveClipboardArchive(w http.ResponseWriter, r *http.Request, vm *vmSnapshot) {
 	id := r.URL.Query().Get("drop_id")
 	if !dropIDPattern.MatchString(id) {
 		http.Error(w, "invalid clipboard share", http.StatusBadRequest)

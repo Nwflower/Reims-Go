@@ -18,7 +18,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/qmp"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/Nwflower/reims-go/internal/service/vmuse"
 )
 
 type remoteTextItem struct {
@@ -31,6 +31,7 @@ type remoteTextItem struct {
 // per-VM FIFO queue so rapid continuous typing never drops characters while a
 // previous paste is settling. Zero-value safe (maps are lazily initialized).
 type typingState struct {
+	calls        vmuse.Calls
 	mu           sync.Mutex
 	busy         map[string]bool
 	lastHintAt   map[string]time.Time
@@ -69,7 +70,7 @@ func hasNonASCII(s string) bool {
 // at the Login Window). Two VMs with the same name under different drivers never
 // share a typing job.
 func (a *App) TypeText(driverID, name, text string) (int, error) {
-	return a.injectTextIntoVMForDriver(driverID, name, "", text, false, false)
+	return a.injectTextIntoVMForDriver(context.Background(), driverID, name, "", text, false, false)
 }
 
 func (a *App) injectTextIntoVM(name, knownDir, text string, fromRemoteIME bool) (int, error) {
@@ -77,10 +78,10 @@ func (a *App) injectTextIntoVM(name, knownDir, text string, fromRemoteIME bool) 
 }
 
 func (a *App) injectTextIntoVMWithLogging(name, knownDir, text string, fromRemoteIME, suppressLogs bool) (int, error) {
-	return a.injectTextIntoVMForDriver("", name, knownDir, text, fromRemoteIME, suppressLogs)
+	return a.injectTextIntoVMForDriver(context.Background(), "", name, knownDir, text, fromRemoteIME, suppressLogs)
 }
 
-func (a *App) injectTextIntoVMForDriver(driverID, name, knownDir, text string, fromRemoteIME, suppressLogs bool) (int, error) {
+func (a *App) injectTextIntoVMForDriver(request context.Context, driverID, name, knownDir, text string, fromRemoteIME, suppressLogs bool) (int, error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	if text == "" {
@@ -109,7 +110,12 @@ func (a *App) injectTextIntoVMForDriver(driverID, name, knownDir, text string, f
 		a.vm.typing.mu.Unlock()
 	}()
 
-	ctx := a.baseCtx()
+	ctx, cancelRequest := context.WithCancel(request)
+	defer cancelRequest()
+	defer context.AfterFunc(a.baseCtx(), cancelRequest)()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	vmDir := knownDir
 	pasteCombo := ""
 	allowGuestTools := isMacOS
@@ -126,7 +132,7 @@ func (a *App) injectTextIntoVMForDriver(driverID, name, knownDir, text string, f
 		}
 		pasteCombo = "" // the console falls back to Command+V
 	} else {
-		vm, err := a.resolveVMInfo(driverID, name)
+		vm, err := a.resolveVMInfoContext(ctx, driverID, name)
 		if err != nil {
 			return 0, err
 		}
@@ -335,10 +341,7 @@ func (a *App) runRemoteTextQueue(key, vmName string, ch <-chan remoteTextItem) {
 
 // TypeClipboard types or injects the host clipboard's text into a running VM.
 func (a *App) TypeClipboard(driverID, name string) (int, error) {
-	if a.ctx == nil {
-		return 0, errors.New("no window")
-	}
-	text, err := wailsRuntime.ClipboardGetText(a.ctx)
+	text, err := a.ui.Current().ClipboardGetText()
 	if err != nil {
 		return 0, fmt.Errorf("read clipboard: %w", err)
 	}

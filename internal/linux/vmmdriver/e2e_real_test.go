@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,8 +18,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func TestPortForwardUnmarshalReimsVMMWireFormat(t *testing.T) {
-	// Exact JSON format emitted by reims-vmm 0.3.0 BoundPortForward.
+func TestPortForwardUnmarshalFyRunWireFormat(t *testing.T) {
+	// Exact JSON format emitted by fyrun BoundPortForward.
 	raw := `{"event":"ready","forwards":[{"guest":22,"host":"127.0.0.1:63699","proto":"tcp"}],"pid":13868,"protocol":1}`
 	var ev ReadyEvent
 	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
@@ -36,17 +37,17 @@ func TestPortForwardUnmarshalReimsVMMWireFormat(t *testing.T) {
 	}
 }
 
-// TestRealReimsVMMEndToEnd verifies vmmdriver driving a real reims-vmm.exe binary
+// TestRealFyRunEndToEnd verifies vmmdriver driving a real fyrun.exe binary
 // against the official Debian 13 netboot kernel & initrd when both are present locally.
-func TestRealReimsVMMEndToEnd(t *testing.T) {
-	if runtime.GOOS != "windows" || os.Getenv("REIMS_REAL_VMM_E2E") != "1" {
-		t.Skip("set REIMS_REAL_VMM_E2E=1 on Windows to run real WHP vmmdriver E2E")
+func TestRealFyRunEndToEnd(t *testing.T) {
+	if runtime.GOOS != "windows" || os.Getenv("REIMS_REAL_FYRUN_E2E") != "1" {
+		t.Skip("set REIMS_REAL_FYRUN_E2E=1 on Windows to run real WHP FyRun E2E")
 	}
-	vmmExe := strings.TrimSpace(os.Getenv("REIMS_VMM_EXE"))
-	kernel := strings.TrimSpace(os.Getenv("REIMS_VMM_TEST_KERNEL"))
-	initrd := strings.TrimSpace(os.Getenv("REIMS_VMM_TEST_INITRD"))
+	vmmExe := strings.TrimSpace(os.Getenv("REIMS_FYRUN_EXE"))
+	kernel := strings.TrimSpace(os.Getenv("REIMS_FYRUN_TEST_KERNEL"))
+	initrd := strings.TrimSpace(os.Getenv("REIMS_FYRUN_TEST_INITRD"))
 	if vmmExe == "" || kernel == "" || initrd == "" {
-		t.Skip("set REIMS_VMM_EXE, REIMS_VMM_TEST_KERNEL, and REIMS_VMM_TEST_INITRD to run real WHP E2E")
+		t.Skip("set REIMS_FYRUN_EXE, REIMS_FYRUN_TEST_KERNEL, and REIMS_FYRUN_TEST_INITRD to run real WHP E2E")
 	}
 	for _, p := range []string{vmmExe, kernel, initrd} {
 		if _, err := os.Stat(p); err != nil {
@@ -138,14 +139,20 @@ func TestRealReimsVMMEndToEnd(t *testing.T) {
 		t.Fatalf("expected Debian kernel banner and /init in serial.log, got %d bytes:\n%s", len(serialLog), serialLog)
 	}
 
-	// Exercise Control Plane v1 serial.write RPC against live reims-vmm.exe.
+	// Exercise Control Plane v1 serial.write RPC against live fyrun.exe.
 	if err := d.SerialWrite(ctx, vmName, "\r"); err != nil {
 		t.Fatalf("SerialWrite RPC failed: %v", err)
 	}
 
-	// Graceful stop (ACPI power button -> fallback to force when netboot initrd ignores KEY_POWER).
+	// Graceful stop does NOT auto-force-kill when netboot initrd ignores ACPI KEY_POWER;
+	// verify driver.ErrGracefulShutdownTimeout and then perform explicit forced termination.
 	if err := d.Stop(ctx, vmName, false, nil, nil); err != nil {
-		t.Fatalf("Stop failed: %v", err)
+		if !errors.Is(err, driver.ErrGracefulShutdownTimeout) {
+			t.Fatalf("graceful Stop failed unexpectedly: %v", err)
+		}
+		if err := d.Stop(ctx, vmName, true, nil, nil); err != nil {
+			t.Fatalf("forced Stop failed: %v", err)
+		}
 	}
 
 	vmAfter, err := d.Show(ctx, vmName)
@@ -174,13 +181,13 @@ func TestRealReimsVMMEndToEnd(t *testing.T) {
 // CIDATA Cloud-Init SSH key injection, live NAT + 127.0.0.1 port-forward SSH login,
 // remote command execution, and clean ACPI S5 poweroff with zero leaked processes.
 func TestRealUbuntuCloudInitSSHEndToEnd(t *testing.T) {
-	if runtime.GOOS != "windows" || os.Getenv("REIMS_REAL_VMM_E2E") != "1" {
-		t.Skip("set REIMS_REAL_VMM_E2E=1 on Windows to run real WHP Ubuntu Cloud-Init E2E")
+	if runtime.GOOS != "windows" || os.Getenv("REIMS_REAL_FYRUN_E2E") != "1" {
+		t.Skip("set REIMS_REAL_FYRUN_E2E=1 on Windows to run real WHP Ubuntu Cloud-Init E2E")
 	}
-	vmmExe := strings.TrimSpace(os.Getenv("REIMS_VMM_EXE"))
+	vmmExe := strings.TrimSpace(os.Getenv("REIMS_FYRUN_EXE"))
 	ubDir := strings.TrimSpace(os.Getenv("REIMS_UBUNTU_DIR"))
 	if vmmExe == "" || ubDir == "" {
-		t.Skip("set REIMS_VMM_EXE and REIMS_UBUNTU_DIR to run real WHP Ubuntu Cloud-Init E2E")
+		t.Skip("set REIMS_FYRUN_EXE and REIMS_UBUNTU_DIR to run real WHP Ubuntu Cloud-Init E2E")
 	}
 	kernel := filepath.Join(ubDir, "ubuntu-24.04-server-cloudimg-amd64-vmlinuz-generic")
 	initrd := filepath.Join(ubDir, "ubuntu-24.04-server-cloudimg-amd64-initrd-generic")
@@ -285,7 +292,7 @@ func TestRealUbuntuCloudInitSSHEndToEnd(t *testing.T) {
 		if cur, serr := d.Show(ctx, vmName); serr == nil && cur.State != "running" {
 			serialLog, _ := d.ReadLogs(ctx, vmName, true)
 			vmmLog, _ := d.ReadLogs(ctx, vmName, false)
-			t.Fatalf("VM exited early (state=%q)\n--- vmm.log ---\n%s\n--- serial.log (tail) ---\n%s",
+			t.Fatalf("VM exited early (state=%q)\n--- fyrun.log ---\n%s\n--- serial.log (tail) ---\n%s",
 				cur.State, vmmLog, tailString(serialLog, 4000))
 		}
 		time.Sleep(1 * time.Second)
@@ -293,7 +300,7 @@ func TestRealUbuntuCloudInitSSHEndToEnd(t *testing.T) {
 	if sshClient == nil {
 		serialLog, _ := d.ReadLogs(ctx, vmName, true)
 		vmmLog, _ := d.ReadLogs(ctx, vmName, false)
-		t.Fatalf("timed out waiting for SSH at %s (last err: %v)\n--- vmm.log ---\n%s\n--- serial.log (tail) ---\n%s",
+		t.Fatalf("timed out waiting for SSH at %s (last err: %v)\n--- fyrun.log ---\n%s\n--- serial.log (tail) ---\n%s",
 			sshAddr, lastDialErr, vmmLog, tailString(serialLog, 6000))
 	}
 	defer sshClient.Close()

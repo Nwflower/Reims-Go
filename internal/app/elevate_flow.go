@@ -12,6 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/uihost"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -60,8 +61,7 @@ func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broke
 	}
 
 	a.mu.Lock()
-	winCtx := a.ctx
-	hasWindow := winCtx != nil
+	ui := a.ui.Current()
 	locale := i18n.EffectiveLocale(i18n.Auto)
 	if a.cfg != nil {
 		locale = i18n.EffectiveLocale(a.cfg.Locale)
@@ -73,9 +73,9 @@ func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broke
 	dismiss := h.elevateDismiss
 	runner := h.elevateRunner
 	h.elevateMu.Unlock()
-	if emit == nil && !hasWindow {
+	if !ui.IsAlive() && (emit == nil || ui != nil) {
 		broker.Audit(pluginID, "ELEVATE_UNAVAILABLE", spec.Action)
-		return nil, errors.New("elevation_unavailable: the desktop window is required to confirm elevation")
+		return nil, fmt.Errorf("elevation_unavailable: %w", uihost.ErrDetached)
 	}
 
 	// One confirmation and one servicing run at a time.
@@ -96,11 +96,15 @@ func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broke
 
 	ch := make(chan bool, 1)
 	h.elevateMu.Lock()
+	if err := a.ui.Commit(ui.Generation(), nil); err != nil {
+		h.elevateMu.Unlock()
+		return nil, err
+	}
 	if h.elevatePending == nil {
 		h.elevatePending = map[string]chan bool{}
 	}
 	h.elevateSeq++
-	prompt.ID = fmt.Sprintf("elevate-%d", h.elevateSeq)
+	prompt.ID = ui.PromptID("elevate", h.elevateSeq)
 	h.elevatePending[prompt.ID] = ch
 	h.elevateMu.Unlock()
 	dismissed := false
@@ -115,7 +119,7 @@ func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broke
 		if dismiss != nil {
 			dismiss(prompt.ID)
 		} else if emit == nil {
-			a.emit("reims:elevate-resolved", prompt.ID)
+			emitUI(ui, "reims:elevate-resolved", prompt.ID)
 		}
 	}
 	defer clearPrompt()
@@ -123,20 +127,28 @@ func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broke
 	if emit != nil {
 		emit(prompt)
 	} else {
-		a.showMainWindow()
-		a.emit("reims:elevate-request", prompt)
+		showWindow(a, ui)
+		emitUI(ui, "reims:elevate-request", prompt)
 	}
 
 	timer := time.NewTimer(elevatePromptTimeout)
 	defer timer.Stop()
 	select {
+	case <-ui.Done():
+		return nil, uihost.ErrDetached
 	case approved, open := <-ch:
+		if err := a.ui.Commit(ui.Generation(), nil); err != nil {
+			return nil, err
+		}
 		clearPrompt()
 		if !open || !approved {
 			broker.Audit(pluginID, "ELEVATE_DENIED", spec.Action)
 			return nil, errors.New("elevation_denied: the user declined the elevation request")
 		}
 	case <-ctx.Done():
+		if ui != nil && !ui.IsAlive() {
+			return nil, uihost.ErrDetached
+		}
 		clearPrompt()
 		broker.Audit(pluginID, "ELEVATE_CANCELED", spec.Action)
 		return nil, fmt.Errorf("elevation_denied: %w", ctx.Err())
@@ -145,7 +157,6 @@ func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broke
 		broker.Audit(pluginID, "ELEVATE_TIMEOUT", spec.Action)
 		return nil, errors.New("elevation_denied: the confirmation timed out")
 	}
-	broker.Audit(pluginID, "ELEVATE_APPROVED", spec.Action)
 
 	targetUser := ""
 	if spec.Action == host.ElevateHyperVAddAdminGroup {
@@ -159,7 +170,25 @@ func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broke
 	if runner == nil {
 		runner = host.RunElevatedAction
 	}
-	res, err := runner(ctx, spec.Action, targetUser)
+	// Submit the operation under the generation lock. Wait for UAC only
+	// after releasing it, and drop work invalidated before the worker runs.
+	broker.Audit(pluginID, "ELEVATE_APPROVED", spec.Action)
+	var res host.ElevationResult
+	done := make(chan error, 1)
+	if err := a.ui.Commit(ui.Generation(), func() {
+		go func() {
+			if ui != nil && !ui.IsAlive() {
+				done <- uihost.ErrDetached
+				return
+			}
+			value, runErr := runner(ctx, spec.Action, targetUser)
+			res = value
+			done <- runErr
+		}()
+	}); err != nil {
+		return nil, err
+	}
+	err = <-done
 	if err != nil {
 		if errors.Is(err, host.ErrElevationDeclined) {
 			broker.Audit(pluginID, "ELEVATE_UAC_DECLINED", spec.Action)
@@ -183,17 +212,15 @@ func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broke
 func (a *App) ResolveElevationRequest(id string, approved bool) error {
 	h := a.hostAPISvc()
 	h.elevateMu.Lock()
+	defer h.elevateMu.Unlock()
 	ch, ok := h.elevatePending[id]
-	delete(h.elevatePending, id)
-	h.elevateMu.Unlock()
 	if !ok {
-		return nil
+		return a.ui.Reply(id, nil)
 	}
-	select {
-	case ch <- approved:
-	default:
-	}
-	return nil
+	return a.ui.Reply(id, func() {
+		delete(h.elevatePending, id)
+		ch <- approved
+	})
 }
 
 // cancelPendingElevations answers every waiting request with a no, so

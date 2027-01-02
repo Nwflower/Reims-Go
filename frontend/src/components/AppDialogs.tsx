@@ -3,10 +3,12 @@ import { DeleteDialog } from './DeleteDialog'
 import { ElevationDialog } from './ElevationDialog'
 import { HostConfirmDialog } from './HostConfirmDialog'
 import { CloneDialog } from './CloneDialog'
+import { FyRunMigrateDialog } from './FyRunMigrateDialog'
 import { SendTextDialog } from './SendTextDialog'
 import { I18nKey, t } from '../i18n'
 import { useAppContext } from '../lib/appContext'
 import { hasStambhaRuntime, STAMBHA_DRIVER_ID } from '../lib/endpoints'
+import { hasFyRunMacOSRuntime, isFyRunMacOSActive } from '../lib/runtimeStatus'
 import type { DriverSettings } from '../lib/driverSettings'
 import { latestVMStats } from '../lib/vmStats'
 import { vmRefKey } from '../lib/vmRef'
@@ -34,9 +36,9 @@ export const AppDialogs: React.FC<AppDialogsProps> = ({
   const {
     locale, state, detail, selectedVM, selectedIsMacOS, effectiveState, fixedModeSupported,
     tasks, displayNames, actions, wizard, streams, update, plugins, renderPluginView,
-    findVM, setSelected, copy, refresh, pushToast, typeText,
+    findVM, setSelected, copy, refresh, pushToast, fail, typeText,
   } = useAppContext()
-  const { affinityTarget, deleteTarget, discardSuspendTarget, cloneSource, sendTextTarget } = actions
+  const { affinityTarget, deleteTarget, discardSuspendTarget, cloneSource, sendTextTarget, fyrunMigrateTarget } = actions
   const { elevationQueue, confirmQueue } = streams
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const onSavedSettings = (immediate?: boolean) => {
@@ -47,6 +49,8 @@ export const AppDialogs: React.FC<AppDialogsProps> = ({
   const closeDownloads = () => streams.setCloseDownloadsOpen(false)
   // Both dialogs take their defaults from the display adapters and existing VMs.
   const hostKnown = !!state && !state.host?.probing && !state.vms_loading
+  const fyrunEngine = isFyRunMacOSActive(state?.runtimes, state?.active_runtime, state?.fyrun)
+  const hasMacOSRuntime = !!state?.active_runtime || hasFyRunMacOSRuntime(state?.runtimes, state?.fyrun)
 
   return (
     <>
@@ -59,7 +63,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = ({
             fixedModeSupported={fixedModeSupported}
             captureSupported={state.runtime_capture_supported}
             physicalDiskSupported={diskCacheSupported}
-            initialDriverID={!state.active_runtime && hasStambhaRuntime(state.runtimes) ? STAMBHA_DRIVER_ID : undefined}
+            initialDriverID={!hasMacOSRuntime && hasStambhaRuntime(state.runtimes) ? STAMBHA_DRIVER_ID : undefined}
             tasks={tasks}
             draft={wizard.wizardDraft}
             autoInstallers={plugins.autoInstallers}
@@ -93,6 +97,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = ({
             fixedModeSupported={fixedModeSupported}
             diskCacheSupported={diskCacheSupported}
             aspectLockSupported={aspectLockSupported}
+            fyrunEngine={fyrunEngine}
             optimizations={state.optimizations}
             running={effectiveState === 'running'}
             onCopy={copy}
@@ -228,6 +233,34 @@ export const AppDialogs: React.FC<AppDialogsProps> = ({
           />
         )
       })()}
+
+      {fyrunMigrateTarget && (
+        <FyRunMigrateDialog
+          locale={locale}
+          name={fyrunMigrateTarget.name}
+          displayName={displayNames[vmRefKey({ name: fyrunMigrateTarget.name, driver_id: fyrunMigrateTarget.driverID })]}
+          autoStart={fyrunMigrateTarget.autoStart}
+          onClose={() => actions.setFyrunMigrateTarget(null)}
+          onMigrated={(startAfter) => {
+            const target = fyrunMigrateTarget
+            actions.setFyrunMigrateTarget(null)
+            pushToast({ kind: 'ok', title: tr('toastFyRunMigrated', { name: target.name }) })
+            void refresh(true)
+            if (startAfter) {
+              void actions.runVMAction(
+                vmRefKey({ name: target.name, driver_id: target.driverID }),
+                'start',
+                () => api.StartVM(target.driverID, target.name),
+              )
+            }
+          }}
+          onRolledBack={() => {
+            pushToast({ kind: 'ok', title: tr('toastFyRunRolledBack', { name: fyrunMigrateTarget.name }) })
+            void refresh(true)
+          }}
+          onError={fail}
+        />
+      )}
 
       {/* Every open dialog stays mounted so the ones underneath keep their state. */}
       {plugins.pluginViewState.dialogs.map((route) => {

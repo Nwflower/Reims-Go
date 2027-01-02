@@ -36,6 +36,7 @@ type HookRegistration struct {
 	Priority        int
 	Blocking        bool // only honored on vm.beforeStart if BlockingAllowed is true
 	BlockingAllowed bool
+	OnFailure       string
 	Handler         HookHandler
 }
 
@@ -114,7 +115,12 @@ type HookBus struct {
 	// before constructing LogLineEvent objects.
 	logSubCount atomic.Int32
 	logCh       chan LogLineEvent
-	logOnce     sync.Once
+	stopLogs    context.CancelFunc
+	logTasks    int // batcher, delivery workers and actual handler calls, under mu
+	logIdle     chan struct{}
+	logQueues   map[*HookRegistration]*logSubscription
+	logDrops    atomic.Uint64
+	closed      bool
 }
 
 func NewHookBus(reg *Registry) *HookBus {
@@ -132,16 +138,23 @@ func (b *HookBus) Subscribe(sc *Scope, hr HookRegistration) {
 	hr.PluginID = sc.PluginID()
 	ptr := &hr
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
 	b.handlers[hr.Event] = append(b.handlers[hr.Event], ptr)
 	b.sortLocked(hr.Event)
 	if hr.Event == EventLogOnLine {
-		b.logSubCount.Add(1)
-		b.startLogBatcherLocked()
+		b.subscribeLogLocked(ptr)
 	}
 	b.mu.Unlock()
 
 	sc.OnDispose(func() {
 		b.mu.Lock()
+		if b.closed {
+			b.mu.Unlock()
+			return
+		}
 		list := b.handlers[hr.Event]
 		kept := list[:0]
 		for _, item := range list {
@@ -149,13 +162,20 @@ func (b *HookBus) Subscribe(sc *Scope, hr HookRegistration) {
 				kept = append(kept, item)
 			}
 		}
+		clear(list[len(kept):])
 		if len(kept) == 0 {
 			delete(b.handlers, hr.Event)
 		} else {
 			b.handlers[hr.Event] = kept
 		}
 		if hr.Event == EventLogOnLine {
-			b.logSubCount.Add(-1)
+			b.logQueues[ptr].cancel()
+			delete(b.logQueues, ptr)
+			if b.logSubCount.Add(-1) == 0 {
+				b.stopLogs()
+				b.stopLogs = nil
+				b.logCh = nil
+			}
 		}
 		b.mu.Unlock()
 	})
@@ -306,8 +326,12 @@ func (b *HookBus) DispatchBeforeStart(ctx context.Context, payload BeforeStartPa
 		if hr.Builtin {
 			res, err = b.invokeBuiltin(ctx, hr, payload)
 		} else {
-			if extChainCtx.Err() != nil {
-				break
+			if err := extChainCtx.Err(); err != nil {
+				b.recordOutcome(hr, err)
+				if hr.blocksFailure() {
+					return intents, fmt.Errorf("blocking hook %s: %w", hr.PluginID, err)
+				}
+				continue
 			}
 			// Never leak raw host paths, raw ExtraArgs (may contain MACs), or
 			// sensitive HostFacts to external plugins.
@@ -318,6 +342,9 @@ func (b *HookBus) DispatchBeforeStart(ctx context.Context, payload BeforeStartPa
 			res, err = b.invokeWithTimeout(extChainCtx, hr, extPayload, 2*time.Second)
 		}
 		if err != nil {
+			if hr.blocksFailure() {
+				return intents, fmt.Errorf("blocking hook %s: %w", hr.PluginID, err)
+			}
 			continue
 		}
 		var intent StartIntent
@@ -334,15 +361,11 @@ func (b *HookBus) DispatchBeforeStart(ctx context.Context, payload BeforeStartPa
 			continue
 		}
 		intent.PluginID = hr.PluginID
-		// Enforce vm:intent permission for external plugins producing start intents.
-		if !hr.Builtin && b.reg != nil && (len(intent.Args) > 0 || len(intent.Env) > 0 || len(intent.PostStart) > 0 || intent.BlockReason != "") {
-			if !b.reg.PluginHasPermission(hr.PluginID, "vm:intent") {
-				continue
-			}
-		}
+
 		if intent.BlockReason != "" && hr.Blocking && hr.BlockingAllowed {
 			return intents, fmt.Errorf("blocked by %s: %s", hr.PluginID, intent.BlockReason)
 		}
+		intent.BlockReason = ""
 		intents = append(intents, intent)
 	}
 	return intents, nil
@@ -383,7 +406,7 @@ func (b *HookBus) DispatchObserve(event string, payload VMEventPayload) {
 
 // EmitLogLine queues a log line for batched log.onLine delivery. When no
 // subscribers exist, this is a single atomic load without allocation.
-// Under backpressure, lines are dropped silently so logging is never blocked.
+// Under backpressure, lines are dropped and counted so logging is never blocked.
 func (b *HookBus) EmitLogLine(vmName, source, line string) {
 	if b.logSubCount.Load() <= 0 {
 		return
@@ -397,50 +420,212 @@ func (b *HookBus) EmitLogLine(vmName, source, line string) {
 	select {
 	case ch <- LogLineEvent{VMName: vmName, Source: source, Line: line}:
 	default:
-		// Backpressure: drop without blocking VM log pipeline.
+		b.logDrops.Add(1)
 	}
 }
 
-func (b *HookBus) startLogBatcherLocked() {
-	b.logOnce.Do(func() {
-		ch := make(chan LogLineEvent, 256)
-		b.logCh = ch
-		go b.runLogBatcher(ch)
-	})
+// DroppedLogLines counts ingress overflows once per line and subscriber queue
+// overflows once per missed line delivery. Shutdown discards are excluded.
+func (b *HookBus) DroppedLogLines() uint64 { return b.logDrops.Load() }
+
+const (
+	logBatchSize       = 32
+	logQueueDepth      = 8 // cover a full 256-line ingress burst
+	logShutdownTimeout = 500 * time.Millisecond
+	maxLogCalls        = 64
+	maxPluginLogCalls  = 4
+)
+
+// Slots survive scope and manager replacement. A handler that ignores its
+// context retains its slot until it really returns. Leave capacity for peers.
+var logCalls = struct {
+	sync.Mutex
+	total    int
+	byPlugin map[string]int
+}{byPlugin: make(map[string]int)}
+
+func acquireLogCall(id string) bool {
+	logCalls.Lock()
+	defer logCalls.Unlock()
+	if logCalls.total >= maxLogCalls || logCalls.byPlugin[id] >= maxPluginLogCalls {
+		return false
+	}
+	logCalls.total++
+	logCalls.byPlugin[id]++
+	return true
 }
 
-func (b *HookBus) runLogBatcher(ch <-chan LogLineEvent) {
-	const maxBatch = 32
+func releaseLogCall(id string) {
+	logCalls.Lock()
+	defer logCalls.Unlock()
+	logCalls.total--
+	logCalls.byPlugin[id]--
+	if logCalls.byPlugin[id] == 0 {
+		delete(logCalls.byPlugin, id)
+	}
+}
+
+func (b *HookBus) startLogTaskLocked(fn func()) {
+	if b.logTasks == 0 {
+		b.logIdle = make(chan struct{})
+	}
+	b.logTasks++
+	go func() {
+		defer func() {
+			b.mu.Lock()
+			b.logTasks--
+			if b.logTasks == 0 {
+				close(b.logIdle)
+			}
+			b.mu.Unlock()
+		}()
+		fn()
+	}()
+}
+
+// Close fences new subscriptions and joins workers and in-flight handlers.
+// Never close the producer channel. Bound the entire join (including a hook
+// reentering Close), without leaving a waiter goroutine behind on timeout.
+func (b *HookBus) Close() {
+	b.mu.Lock()
+	b.closed = true
+	b.logSubCount.Store(0)
+	if b.stopLogs != nil {
+		b.stopLogs()
+		b.stopLogs = nil
+		b.logCh = nil
+	}
+	for _, sub := range b.logQueues {
+		sub.cancel()
+	}
+	clear(b.logQueues)
+	clear(b.handlers)
+	idle := b.logIdle
+	b.mu.Unlock()
+	if idle != nil {
+		timer := time.NewTimer(logShutdownTimeout)
+		defer timer.Stop()
+		select {
+		case <-idle:
+		case <-timer.C:
+		}
+	}
+}
+
+type logSubscription struct {
+	queue  chan []LogLineEvent
+	cancel context.CancelFunc
+}
+
+func (b *HookBus) subscribeLogLocked(hr *HookRegistration) {
+	if b.logCh == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		ch := make(chan LogLineEvent, 256)
+		b.logCh, b.stopLogs = ch, cancel
+		b.logQueues = make(map[*HookRegistration]*logSubscription)
+		b.startLogTaskLocked(func() { b.runLogBatcher(ctx, ch) })
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	queue := make(chan []LogLineEvent, logQueueDepth)
+	b.logQueues[hr] = &logSubscription{queue, cancel}
+	b.startLogTaskLocked(func() { b.deliverLogs(ctx, hr, queue) })
+	b.logSubCount.Add(1)
+}
+
+func (b *HookBus) runLogBatcher(ctx context.Context, ch <-chan LogLineEvent) {
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
-	var batch []LogLineEvent
-
-	flush := func() {
-		if len(batch) == 0 {
-			return
-		}
-		subs := b.snapshot(EventLogOnLine)
-		if len(subs) == 0 {
-			batch = batch[:0]
-			return
-		}
-		deliver := make([]LogLineEvent, len(batch))
-		copy(deliver, batch)
-		batch = batch[:0]
-		for _, hr := range subs {
-			_, _ = b.invokeWithTimeout(context.Background(), hr, deliver, 500*time.Millisecond)
-		}
-	}
-
+	batch := make([]LogLineEvent, 0, logBatchSize)
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case ev := <-ch:
 			batch = append(batch, ev)
-			if len(batch) >= maxBatch {
-				flush()
+			if len(batch) < logBatchSize {
+				continue
 			}
 		case <-ticker.C:
-			flush()
+			if len(batch) == 0 {
+				continue
+			}
+		}
+
+		b.mu.RLock()
+		// Never carry a pending batch across a zero-subscriber interval.
+		if b.logCh != ch {
+			b.mu.RUnlock()
+			return
+		}
+		for _, hr := range b.handlers[EventLogOnLine] {
+			queue := b.logQueues[hr].queue
+			// Only this goroutine sends. Avoid cloning for a full queue.
+			if len(queue) == cap(queue) {
+				b.logDrops.Add(uint64(len(batch)))
+				continue
+			}
+			queue <- slices.Clone(batch)
+		}
+		b.mu.RUnlock()
+		clear(batch)
+		batch = batch[:0]
+	}
+}
+
+func (b *HookBus) invokeLog(ctx context.Context, hr *HookRegistration, batch []LogLineEvent) <-chan hookResult {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || ctx.Err() != nil {
+		return nil
+	}
+	if !acquireLogCall(hr.PluginID) {
+		b.logDrops.Add(uint64(len(batch)))
+		return nil
+	}
+	done := make(chan hookResult, 1)
+	b.startLogTaskLocked(func() {
+		defer releaseLogCall(hr.PluginID)
+		done <- callHook(ctx, hr, batch)
+	})
+	return done
+}
+
+func (b *HookBus) deliverLogs(ctx context.Context, hr *HookRegistration, queue <-chan []LogLineEvent) {
+	const limit = 500 * time.Millisecond
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case batch := <-queue:
+			if ctx.Err() != nil {
+				return
+			}
+			call, cancel := context.WithTimeout(ctx, limit)
+			done := b.invokeLog(call, hr, batch)
+			if done == nil {
+				cancel()
+				continue
+			}
+			select {
+			case result := <-done:
+				cancel()
+				if ctx.Err() == nil {
+					b.recordOutcome(hr, result.err)
+				}
+			case <-call.Done():
+				cancel()
+				if ctx.Err() != nil {
+					return
+				}
+				b.recordOutcome(hr, fmt.Errorf("hook %s/%s timed out (%v)", hr.PluginID, hr.Event, limit))
+				// Even a handler ignoring its deadline gets at most one
+				// outstanding call. Only its own bounded queue can overflow.
+				select {
+				case <-done:
+				case <-ctx.Done():
+					return
+				}
+			}
 		}
 	}
 }
@@ -461,6 +646,33 @@ func redactBeforeStartPayload(p BeforeStartPayload) BeforeStartPayload {
 	}
 }
 
+func (hr *HookRegistration) blocksFailure() bool {
+	return hr.Blocking && hr.BlockingAllowed && hr.OnFailure == "block"
+}
+
+func (b *HookBus) granted(id, perm string) bool {
+	if b.reg == nil {
+		return false
+	}
+	b.reg.mu.RLock()
+	defer b.reg.mu.RUnlock()
+	e := b.reg.entries[id]
+	return e != nil && !e.def.NeedsApproval && slices.Contains(e.def.Manifest.Permissions, perm) && (e.def.Source == SourceBundled || slices.Contains(e.def.ApprovedPermissions, perm))
+}
+
+func (b *HookBus) recordOutcome(hr *HookRegistration, err error) {
+	if b.reg == nil {
+		return
+	}
+	if err != nil {
+		b.reg.logf("plugin.hook.warning", "plugin=%q event=%q blocking=%t error=%q", hr.PluginID, hr.Event, hr.blocksFailure(), err)
+		if b.reg.hookWarning != nil {
+			b.reg.hookWarning(hr.PluginID, hr.Event, err)
+		}
+	}
+	b.reg.RecordHookOutcome(hr.PluginID, err)
+}
+
 // invokeBuiltin runs a trusted built-in handler synchronously on parent ctx
 // (with panic recovery) so I/O-heavy prep steps never time out or race QEMU.
 func (b *HookBus) invokeBuiltin(ctx context.Context, hr *HookRegistration, payload any) (val any, err error) {
@@ -469,43 +681,66 @@ func (b *HookBus) invokeBuiltin(ctx context.Context, hr *HookRegistration, paylo
 			val = nil
 			err = fmt.Errorf("hook panic: %v", rec)
 		}
-		if b.reg != nil {
-			b.reg.RecordHookOutcome(hr.PluginID, err)
-		}
+		b.recordOutcome(hr, err)
 	}()
 	return hr.Handler(ctx, payload)
 }
 
 func (b *HookBus) invokeWithTimeout(parent context.Context, hr *HookRegistration, payload any, limit time.Duration) (any, error) {
+	if p, ok := payload.(VMEventPayload); ok && !hr.Builtin {
+		p.Extra = nil
+		if !b.granted(hr.PluginID, "fs:vm_dir") {
+			p.VMDir = ""
+		}
+		if !b.granted(hr.PluginID, "qmp:write") {
+			p.QMPAddr = ""
+		}
+		payload = p
+	}
 	callCtx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 
-	type result struct {
-		val any
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		defer func() {
-			if rec := recover(); rec != nil {
-				done <- result{err: fmt.Errorf("hook panic: %v", rec)}
-			}
-		}()
-		v, err := hr.Handler(callCtx, payload)
-		done <- result{val: v, err: err}
-	}()
+	done := invokeAsync(callCtx, hr, payload)
 
 	select {
 	case r := <-done:
-		if b.reg != nil {
-			b.reg.RecordHookOutcome(hr.PluginID, r.err)
+		if r.err == nil && hr.Event == EventVMBeforeStart && !hr.Builtin {
+			switch in := r.val.(type) {
+			case StartIntent:
+				r.err = b.authorizeIntent(hr, &in)
+				r.val = in
+			case *StartIntent:
+				if in != nil {
+					r.err = b.authorizeIntent(hr, in)
+				}
+			}
 		}
+		b.recordOutcome(hr, r.err)
 		return r.val, r.err
 	case <-callCtx.Done():
 		err := fmt.Errorf("hook %s/%s timed out (%v)", hr.PluginID, hr.Event, limit)
-		if b.reg != nil {
-			b.reg.RecordHookOutcome(hr.PluginID, err)
-		}
+		b.recordOutcome(hr, err)
 		return nil, err
 	}
+}
+
+type hookResult struct {
+	val any
+	err error
+}
+
+func invokeAsync(ctx context.Context, hr *HookRegistration, payload any) <-chan hookResult {
+	done := make(chan hookResult, 1)
+	go func() { done <- callHook(ctx, hr, payload) }()
+	return done
+}
+
+func callHook(ctx context.Context, hr *HookRegistration, payload any) (result hookResult) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			result = hookResult{err: fmt.Errorf("hook panic: %v", rec)}
+		}
+	}()
+	result.val, result.err = hr.Handler(ctx, payload)
+	return result
 }

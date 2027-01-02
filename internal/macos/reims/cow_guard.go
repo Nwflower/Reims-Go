@@ -238,7 +238,7 @@ func (c *Client) createWithDisk(ctx context.Context, o CreateOpts, physical bool
 	}
 	paths := []string{disk}
 	if !IsWindowsRawDevicePath(disk) {
-		if err := visitDiskBackings(disk, func(parent string) bool {
+		if err := VisitDiskBackings(disk, func(parent string) bool {
 			paths = append(paths, parent)
 			return false
 		}); err != nil {
@@ -637,7 +637,7 @@ func (c *Client) checkCoWBackingUse(vms []driver.VMInfo, excludeVM string, match
 		}
 		disk := c.registeredDisk(vm)
 		var used string
-		if err := visitDiskBackings(disk, func(parent string) bool {
+		if err := VisitDiskBackings(disk, func(parent string) bool {
 			if matches(parent) {
 				used = parent
 				return true
@@ -654,7 +654,9 @@ func (c *Client) checkCoWBackingUse(vms []driver.VMInfo, excludeVM string, match
 	return nil
 }
 
-func visitDiskBackings(disk string, visit func(string) bool) error {
+// VisitDiskBackings calls visit for every disk that disk builds on, nearest
+// first, until visit returns true.
+func VisitDiskBackings(disk string, visit func(string) bool) error {
 	seen := make(map[string]bool)
 	for disk != "" {
 		if IsWindowsRawDevicePath(disk) {

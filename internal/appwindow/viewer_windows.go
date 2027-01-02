@@ -6,13 +6,13 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"image/draw"
 	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
 
+	"github.com/Nwflower/reims-go/internal/thumb"
 	"golang.org/x/sys/windows"
 )
 
@@ -167,7 +167,7 @@ type viewerBitmapHeader struct {
 type viewerBitmap struct {
 	width, height int
 	tag           uint64
-	pixels        []byte
+	image         *thumb.BGRA
 	shape         viewerShape
 	moveEpoch     uint64
 }
@@ -181,7 +181,10 @@ type nativeViewer struct {
 	hwnd    uintptr
 	options ViewerOptions
 
+	// Swap transfers exclusive ownership. Only the message loop may
+	// recycle a bitmap that has been selected for painting.
 	latest  atomic.Pointer[viewerBitmap]
+	spare   atomic.Pointer[thumb.BGRA]
 	pending atomic.Bool
 	move    atomic.Uint64 // Odd during a native move or resize.
 	postMu  sync.Mutex
@@ -245,7 +248,6 @@ func RunViewer(ctx context.Context, opts ViewerOptions) error {
 	v := &nativeViewer{options: opts, keys: make(map[uint32]bool)}
 	width, height := 900, 640
 	if first != nil {
-		v.latest.Store(first)
 		v.bitmap = first
 		size := fitViewerFrame(min(first.width, 920), min(first.height, 680), first.width, first.height)
 		width, height = size.Dx(), size.Dy()
@@ -328,12 +330,7 @@ func makeViewerBitmap(frame ViewerFrame) *viewerBitmap {
 		return nil
 	}
 	bounds := frame.Image.Bounds()
-	rgba := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
-	draw.Draw(rgba, rgba.Bounds(), frame.Image, bounds.Min, draw.Src)
-	for i := 0; i < len(rgba.Pix); i += 4 {
-		rgba.Pix[i], rgba.Pix[i+2] = rgba.Pix[i+2], rgba.Pix[i]
-	}
-	return &viewerBitmap{width: bounds.Dx(), height: bounds.Dy(), tag: frame.Tag, pixels: rgba.Pix, shape: frame.shape}
+	return &viewerBitmap{width: bounds.Dx(), height: bounds.Dy(), tag: frame.Tag, image: frame.Image, shape: frame.shape}
 }
 
 func (b *viewerBitmap) mapRect(rect, area image.Rectangle) image.Rectangle {
@@ -431,6 +428,32 @@ func (v *nativeViewer) destroy() {
 	viewerDestroyWindow.Call(v.hwnd)
 }
 
+// Only the message thread selects a frame. The previously displayed bitmap
+// still supplies input geometry until paint succeeds, but no longer owns pixels.
+func (v *nativeViewer) acceptLatest() bool {
+	bitmap := v.latest.Swap(nil)
+	if bitmap == nil {
+		return false
+	}
+	if epoch := v.move.Load(); epoch%2 != 0 || bitmap.moveEpoch != epoch {
+		v.spare.Store(bitmap.image)
+		return false
+	}
+	old := v.bitmap
+	v.bitmap = bitmap
+	if old != nil {
+		v.spare.Store(old.image)
+		old.image = nil
+	}
+	return true
+}
+
+func (v *nativeViewer) publish(bitmap *viewerBitmap) {
+	if skipped := v.latest.Swap(bitmap); skipped != nil {
+		v.spare.CompareAndSwap(nil, skipped.image)
+	}
+}
+
 func (v *nativeViewer) pollFrames(ctx context.Context) {
 	ticker := time.NewTicker(125 * time.Millisecond)
 	defer ticker.Stop()
@@ -442,18 +465,25 @@ func (v *nativeViewer) pollFrames(ctx context.Context) {
 		}
 		epoch := v.move.Load()
 		if iconic, _, _ := viewerIsIconic.Call(v.hwnd); iconic == 0 && epoch%2 == 0 {
-			frame, err := v.options.Frame(ctx)
+			reuse := v.spare.Swap(nil)
+			frame, err := v.options.Frame(ctx, reuse)
 			if ctx.Err() != nil {
 				return
 			}
 			// A failed capture keeps the last painted frame until the next poll.
-			if err == nil && v.move.Load() == epoch {
-				if bitmap := makeViewerBitmap(frame); bitmap != nil {
-					bitmap.moveEpoch = epoch
-					v.latest.Store(bitmap)
-					if !v.pending.Swap(true) && !v.post(viewerWmFrame) {
-						v.pending.Store(false)
-					}
+			if err != nil || frame.Image == nil {
+				v.spare.CompareAndSwap(nil, reuse)
+				continue
+			}
+			if v.move.Load() != epoch {
+				v.spare.CompareAndSwap(nil, frame.Image)
+				continue
+			}
+			if bitmap := makeViewerBitmap(frame); bitmap != nil {
+				bitmap.moveEpoch = epoch
+				v.publish(bitmap)
+				if !v.pending.Swap(true) && !v.post(viewerWmFrame) {
+					v.pending.Store(false)
 				}
 			}
 		}
@@ -511,7 +541,7 @@ func (v *nativeViewer) paint() {
 	rows, _, _ := viewerStretchDIBits.Call(
 		dc, uintptr(area.Min.X), uintptr(area.Min.Y), uintptr(area.Dx()), uintptr(area.Dy()),
 		0, 0, uintptr(bitmap.width), uintptr(bitmap.height),
-		uintptr(unsafe.Pointer(&bitmap.pixels[0])), uintptr(unsafe.Pointer(&header)), 0, 0x00cc0020, // SRCCOPY
+		uintptr(unsafe.Pointer(&bitmap.image.Pix[0])), uintptr(unsafe.Pointer(&header)), 0, 0x00cc0020, // SRCCOPY
 	)
 	if int32(rows) != -1 && rows != 0 {
 		v.displayed, v.imageRect = bitmap, area

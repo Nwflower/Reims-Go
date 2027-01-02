@@ -225,7 +225,7 @@ func (e *dwriteEngine) ensureInit() bool {
 	}
 
 	props := d2dRTProps{
-		typ:         1, // D2D1_RENDER_TARGET_TYPE_SOFTWARE (CPU WARP, zero VRAM/GPU contention with reims-vgpu)
+		typ:         1,                                        // D2D1_RENDER_TARGET_TYPE_SOFTWARE (CPU WARP, zero VRAM/GPU contention with reims-vgpu)
 		pixelFormat: d2dPixelFormat{format: 87, alphaMode: 1}, // DXGI_FORMAT_B8G8R8A8_UNORM + PREMULTIPLIED
 		dpiX:        96,
 		dpiY:        96,

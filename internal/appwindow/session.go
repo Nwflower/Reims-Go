@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/draw"
 	"maps"
 	"math"
 	"os"
@@ -141,7 +140,7 @@ func Prepare(ctx context.Context, opts SessionOptions) (func() error, error) {
 		_ = os.Remove(s.path)
 		_ = os.Remove(dir)
 	}
-	first, err := s.capture(ctx)
+	first, err := s.capture(ctx, nil)
 	if errors.Is(err, errFrameUnconfirmed) {
 		retry, cancel := context.WithTimeout(ctx, 2*time.Second)
 		for errors.Is(err, errFrameUnconfirmed) {
@@ -149,7 +148,7 @@ func Prepare(ctx context.Context, opts SessionOptions) (func() error, error) {
 			case <-retry.Done():
 				err = ErrNoWindow
 			case <-time.After(125 * time.Millisecond):
-				first, err = s.capture(retry)
+				first, err = s.capture(retry, nil)
 			}
 		}
 		cancel()
@@ -187,7 +186,7 @@ func waitForWindow(ctx context.Context, get func(time.Duration) (guesttools.Acti
 	}
 }
 
-func (s *session) capture(ctx context.Context) (ViewerFrame, error) {
+func (s *session) capture(ctx context.Context, reuse *thumb.BGRA) (ViewerFrame, error) {
 	before, _, ok := s.Window(windowMaxAge)
 	if !ok || before.ID != s.id {
 		return ViewerFrame{}, ErrNoWindow
@@ -214,12 +213,10 @@ func (s *session) capture(ctx context.Context) (ViewerFrame, error) {
 	if err := s.confirmFrame(ctx, before, capturedAt); err != nil {
 		return ViewerFrame{}, err
 	}
-	frame, err := thumb.Load(s.path, format)
+	img, err := thumb.LoadRegionBGRA(s.path, format, size, crop, reuse)
 	if err != nil {
 		return ViewerFrame{}, err
 	}
-	img := image.NewRGBA(crop.Sub(crop.Min))
-	draw.Draw(img, img.Bounds(), frame, crop.Min, draw.Src)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	mapping := frameMapping{window: before, screen: size, crop: crop}
@@ -320,8 +317,8 @@ func (s *session) run(ctx context.Context, title string, first ViewerFrame) erro
 	err := RunViewer(ctx, ViewerOptions{
 		Title:   title,
 		Initial: first,
-		Frame: func(ctx context.Context) (ViewerFrame, error) {
-			frame, err := s.capture(ctx)
+		Frame: func(ctx context.Context, reuse *thumb.BGRA) (ViewerFrame, error) {
+			frame, err := s.capture(ctx, reuse)
 			if err == nil || errors.Is(err, errFrameUnconfirmed) {
 				firstCaptureError = time.Time{}
 			} else if firstCaptureError.IsZero() {

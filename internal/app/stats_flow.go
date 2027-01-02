@@ -1,11 +1,13 @@
 package app
 
 import (
+	"context"
 	"runtime"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 // VMStats provides lightweight real-time resource telemetry for the VM detail header.
@@ -36,39 +38,53 @@ type VMStats struct {
 
 // GetVMStats samples host-side process and disk telemetry through the owning driver.
 func (a *App) GetVMStats(driverID, name string) (VMStats, error) {
-	vm, err := a.resolveVMInfo(driverID, name)
-	if err != nil {
+	a.mu.Lock()
+	if _, err := lifecycleLocked(a); err != nil {
+		a.mu.Unlock()
 		return VMStats{Name: name}, err
 	}
+	key, observed := inventoryKeyLocked(a), a.vm.observed.Order
+	var row driver.VMListItem
+	if a.vm.pollFresh() && a.vm.lastVMListErr == nil {
+		if driverID != "" && a.vm.live != nil {
+			row = a.vm.live[vmKeyForDriver(driverID, name)]
+		} else {
+			row, _ = vmsvc.FindListed(a.vm.lastVMs, driverID, name)
+		}
+	}
+	detail, hit := a.vm.details.Reserve(key, row)
+	a.mu.Unlock()
+	ticket := detail
+	if !hit {
+		value, err := detail.Load(context.Background(), driverID, name)
+		if err != nil {
+			return VMStats{Name: name}, err
+		}
+		detail = &value
+	}
+	vm, du := detail.Info, detail.Usage()
+	a.mu.Lock()
+	valid := key == inventoryKeyLocked(a) && (row.Name != "" || observed == a.vm.observed.Order) && a.vm.details.Publish(ticket, detail)
+	a.mu.Unlock()
+	if !valid {
+		return VMStats{Name: name}, context.Canceled
+	}
 	ref := vm.Ref()
-	stats := VMStats{Name: vm.Name, Running: vm.State == "running"}
-	pid := 0
+	stats := VMStats{
+		Name: vm.Name, Running: vm.State == "running",
+		DiskActualBytes: du.ActualBytes, DiskVirtualBytes: du.VirtualBytes,
+		DiskFormat: du.Format, DiskExtendedL2: du.ExtendedL2, DiskSnapshotCount: du.SnapshotCount,
+		DiskBackingDepth: du.BackingDepth, DiskBackingBroken: du.BackingBroken,
+		DiskBackingDepthWarn: du.BackingDepth >= host.BackingChainWarnDepth || du.BackingBroken,
+	}
 	if vm.PID != nil {
-		pid = *vm.PID
+		stats.PID = *vm.PID
 	}
-	if listed, ok := a.polledVMForDriver(ref.DriverID, vm.Name); ok {
-		stats.Running = stats.Running || listed.State == "running"
-		if listed.PID != nil {
-			pid = *listed.PID
-		}
-	}
-	stats.PID = pid
-	if vm.DiskPath != "" {
-		if du, err := host.InspectDiskUsage(vm.DiskPath); err == nil {
-			stats.DiskActualBytes = du.ActualBytes
-			stats.DiskVirtualBytes = du.VirtualBytes
-			stats.DiskFormat = du.Format
-			stats.DiskExtendedL2 = du.ExtendedL2
-			stats.DiskSnapshotCount = du.SnapshotCount
-			stats.DiskBackingDepth = du.BackingDepth
-			stats.DiskBackingBroken = du.BackingBroken
-			stats.DiskBackingDepthWarn = du.BackingDepth >= host.BackingChainWarnDepth || du.BackingBroken
-		}
-	}
+	pid := stats.PID
 	hosted := driver.IsHosted(vm.Capabilities)
 	var pids []uint32
 	if !hosted {
-		pids = a.vmProcessPIDs(ref, pid)
+		pids = a.vmProcesses().PIDs(ref, pid)
 	}
 	if stats.Running && !hosted && (pid > 0 || len(pids) > 0) {
 		if len(pids) > 0 {
@@ -81,6 +97,9 @@ func (a *App) GetVMStats(driverID, name string) (VMStats, error) {
 		if sample, err := host.SampleProcessStats(samplePID); err == nil {
 			a.mu.Lock()
 			prev := a.vm.procSamples[ref.Key()]
+			if a.vm.procSamples == nil {
+				a.vm.procSamples = make(map[string]host.ProcessSample)
+			}
 			a.vm.procSamples[ref.Key()] = sample
 			a.mu.Unlock()
 			stats.CPUPercent = host.ComputeCPUPercent(prev, sample, runtime.NumCPU())

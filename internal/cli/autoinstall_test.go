@@ -13,6 +13,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/control"
+	"github.com/Nwflower/reims-go/internal/coreipc"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
@@ -95,7 +96,7 @@ func TestVMAutoInstallResumeAndStopOfflineSafety(t *testing.T) {
 	callDesktopAutoInstall = func(_ context.Context, _ control.AutoInstallRequest, _ any) error {
 		return os.ErrNotExist
 	}
-	desktopPIDForAutoInstall = func() uint32 { return 0 }
+	desktopPIDForAutoInstall = func(context.Context) (uint32, error) { return 0, nil }
 	if err := cmdVMAutoInstall(cfg, i18n.EnUS, []string{"resume", "tahoe"}); err == nil || !strings.Contains(err.Error(), "desktop app") {
 		t.Fatalf("expected resume refusal when desktop is not running, got %v", err)
 	}
@@ -112,7 +113,7 @@ func TestVMAutoInstallResumeAndStopOfflineSafety(t *testing.T) {
 	callDesktopAutoInstall = func(_ context.Context, _ control.AutoInstallRequest, _ any) error {
 		return os.ErrNotExist
 	}
-	desktopPIDForAutoInstall = func() uint32 { return 9999 }
+	desktopPIDForAutoInstall = func(context.Context) (uint32, error) { return 9999, nil }
 	if err := cmdVMAutoInstall(cfg, i18n.EnUS, []string{"stop", "tahoe"}); err == nil || !strings.Contains(err.Error(), "desktop app is running") {
 		t.Fatalf("expected stop split-brain refusal when desktop PID active, got %v", err)
 	}
@@ -129,7 +130,7 @@ func TestVMAutoInstallStatusOfflineReadsPersistedCheckpoints(t *testing.T) {
 	callDesktopAutoInstall = func(_ context.Context, _ control.AutoInstallRequest, _ any) error {
 		return os.ErrNotExist
 	}
-	desktopPIDForAutoInstall = func() uint32 { return 0 }
+	desktopPIDForAutoInstall = func(context.Context) (uint32, error) { return 0, nil }
 
 	cfg := config.Default()
 	cfg.DataRoot = t.TempDir()
@@ -161,5 +162,21 @@ func TestVMAutoInstallStatusOfflineReadsPersistedCheckpoints(t *testing.T) {
 	}
 	if !strings.Contains(out, vmKey) || !strings.Contains(out, "paused_for_user") {
 		t.Fatalf("offline status must report persisted checkpoint instead of empty runs, got:\n%s", out)
+	}
+}
+
+func TestOfflineStopRequiresConfirmedAbsence(t *testing.T) {
+	oldCall, oldOwner := callDesktopAutoInstall, desktopPIDForAutoInstall
+	defer func() { callDesktopAutoInstall = oldCall; desktopPIDForAutoInstall = oldOwner }()
+	callDesktopAutoInstall = func(context.Context, control.AutoInstallRequest, any) error { return os.ErrNotExist }
+	cfg := &config.Config{DataRoot: t.TempDir()}
+	for _, cause := range []error{coreipc.ErrAuth, context.DeadlineExceeded, os.ErrPermission} {
+		desktopPIDForAutoInstall = func(context.Context) (uint32, error) { return 0, cause }
+		if err := cmdVMAutoInstall(cfg, i18n.EnUS, []string{"stop", "guest"}); !errors.Is(err, cause) {
+			t.Fatalf("discovery %v: %v", cause, err)
+		}
+	}
+	if entries, err := os.ReadDir(cfg.DataRoot); err != nil || len(entries) != 0 {
+		t.Fatalf("local fallback: %v %v", entries, err)
 	}
 }

@@ -16,7 +16,12 @@ func describePermission(perm string) (LocalizedText, LocalizedText) {
 			EnUS: fmt.Sprintf("Allows outbound network requests to %s.", host),
 		}
 	}
+	if strings.HasPrefix(perm, "device:") {
+		return LocalizedText{ZhCN: "实验性设备后端", EnUS: "Experimental device backend"}, LocalizedText{ZhCN: "仅声明对应设备权限：" + perm, EnUS: "Requests a scoped device permission: " + perm}
+	}
 	switch perm {
+	case PermRawLaunchArgs:
+		return LocalizedText{ZhCN: "原始启动参数", EnUS: "Raw launch arguments"}, LocalizedText{ZhCN: "仅允许以下已审核的参数组。参数变化后需要重新确认。", EnUS: "Only the listed groups are permitted. Changes require renewed approval."}
 	case "ui:script":
 		return LocalizedText{ZhCN: "运行交互主题脚本", EnUS: "Run interactive theme script"},
 			LocalizedText{
@@ -55,7 +60,7 @@ func describePermission(perm string) (LocalizedText, LocalizedText) {
 			LocalizedText{ZhCN: "可读取或修改你的 Windows 系统剪贴板内容。", EnUS: "Can read or modify your Windows clipboard contents."}
 	case "vm:intent":
 		return LocalizedText{ZhCN: "参与虚拟机启动参数", EnUS: "Participate in VM launch intent"},
-			LocalizedText{ZhCN: "在虚拟机启动前声明受控的设备或启动参数建议。", EnUS: "Contributes governed launch arguments before VM startup."}
+			LocalizedText{ZhCN: "可请求本机回环端口转发、环境变量和启动检查。", EnUS: "Requests loopback forwarding, environment settings and startup checks."}
 	case "runtime:source":
 		return LocalizedText{ZhCN: "添加运行时下载源", EnUS: "Add runtime download source"},
 			LocalizedText{ZhCN: "为便携运行时提供额外镜像或索引地址。", EnUS: "Adds an extra mirror or index source for portable runtimes."}

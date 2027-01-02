@@ -26,6 +26,7 @@ import { Button } from '../../ui/controls'
 import { ConfirmDialog } from '../../ui/dialog'
 import { ActionMenu } from '../../ui/menu'
 import { HostIcon } from '../../ui/themeVisuals'
+import { NativeModeItem } from './NativeModeItem'
 
 export function ShutdownButton({
   locale,
@@ -87,6 +88,7 @@ interface MoreMenuProps {
   locale: Locale
   vmKey: string
   running: boolean
+  canStartNative: boolean
   suspended: boolean
   transitioning: boolean
   busy: boolean
@@ -112,6 +114,7 @@ interface MoreMenuProps {
   onStartRename: () => void
   onSettings?: () => void
   onOpenAffinity: () => void
+  onOpenFyRunMigrate?: () => void
   onViewLogs: () => void
   onDelete: () => void
   onAction: (action: VMAction) => void
@@ -122,6 +125,7 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
   locale,
   vmKey,
   running,
+  canStartNative,
   suspended,
   transitioning,
   busy,
@@ -140,6 +144,7 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
   onStartRename,
   onSettings,
   onOpenAffinity,
+  onOpenFyRunMigrate,
   onViewLogs,
   onDelete,
   onAction,
@@ -151,6 +156,7 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
   return (
     <>
     <ActionMenu key={vmKey} locale={locale} label={tr('more')} onCloseFocus={onCloseFocus}>
+      {canStartNative && <NativeModeItem locale={locale} busy={busy} onAction={onAction} />}
       {running && (
         <>
           {canSuspend && (
@@ -217,6 +223,11 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
       {features.affinity && (
         <Menu.Item className="menu-item rg-p-menu-item" onSelect={onOpenAffinity}>
           <Cpu size={14} /> {tr('affinityMenu')}
+        </Menu.Item>
+      )}
+      {isMacOSDriver && onOpenFyRunMigrate && (
+        <Menu.Item className="menu-item rg-p-menu-item" disabled={running || transitioning || busy} onSelect={onOpenFyRunMigrate}>
+          <RotateCw size={14} /> {tr('fyrunMigrateMenu')}
         </Menu.Item>
       )}
       <Menu.Item className="menu-item rg-p-menu-item" onSelect={onStartRename}>

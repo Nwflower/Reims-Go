@@ -9,8 +9,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Nwflower/reims-go/pkg/atomicfile"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 func TestCreateValidationRejectsExternalAndUnsafeInputs(t *testing.T) {

@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	contract "github.com/Nwflower/reims-go/internal/contracts/driver"
 )
 
 // Endpoint kinds are a closed list. The host runs one fixed command template
@@ -21,17 +23,7 @@ const (
 // DefaultRDPPort is used when an rdp endpoint omits its port.
 const DefaultRDPPort = 3389
 
-// VMEndpoint is one way to reach a running guest.
-type VMEndpoint struct {
-	Kind   string `json:"kind"`
-	Host   string `json:"host,omitempty"`
-	Port   int    `json:"port,omitempty"`
-	User   string `json:"user,omitempty"`
-	Distro string `json:"distro,omitempty"`
-	VM     string `json:"vm,omitempty"`
-	Serial string `json:"serial,omitempty"`
-	Ready  bool   `json:"ready"`
-}
+type VMEndpoint = contract.VMEndpoint
 
 var (
 	reEndpointHost   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/draw"
 )
 
 // ConsoleFrameImages supplies host image operations to an in-process guest driver.
@@ -26,6 +27,29 @@ type ConsoleRegion struct {
 	Y      int `json:"y"`
 	Width  int `json:"width"`
 	Height int `json:"height"`
+}
+
+// CropConsoleFrame crops img to region in guest pixels.
+func CropConsoleFrame(img image.Image, region *ConsoleRegion) (image.Image, error) {
+	if region == nil {
+		return img, nil
+	}
+	if region.Width <= 0 || region.Height <= 0 || region.X < 0 || region.Y < 0 {
+		return nil, fmt.Errorf("invalid screenshot region %+v", *region)
+	}
+	bounds := img.Bounds()
+	cropRect := image.Rect(
+		bounds.Min.X+region.X,
+		bounds.Min.Y+region.Y,
+		bounds.Min.X+region.X+region.Width,
+		bounds.Min.Y+region.Y+region.Height,
+	).Intersect(bounds)
+	if cropRect.Empty() {
+		return nil, fmt.Errorf("screenshot region %+v lies outside %dx%d frame", *region, bounds.Dx(), bounds.Dy())
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, cropRect.Dx(), cropRect.Dy()))
+	draw.Draw(dst, dst.Bounds(), img, cropRect.Min, draw.Src)
+	return dst, nil
 }
 
 // ConsoleScreenshotRequest asks a driver for one frame of the guest screen.

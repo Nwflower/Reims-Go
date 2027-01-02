@@ -61,7 +61,7 @@ var HostMethods = map[string]MethodSpec{
 		Summary: "Show a host notification.",
 	},
 	"host/audit": {
-		Status: StatusStable,
+		Status:  StatusStable,
 		Summary: "Append one line to the plugin's audit log (rate limited).",
 	},
 	"host/vm.spawn": {
@@ -73,7 +73,7 @@ var HostMethods = map[string]MethodSpec{
 		Summary: "Terminate a process this plugin started, by pid or by VM ref.",
 	},
 	"host/vm.isRunning": {
-		Status: StatusStable,
+		Status:  StatusStable,
 		Summary: "Report whether a process this plugin started is still alive.",
 	},
 	"host/vm.reportState": {
@@ -119,6 +119,10 @@ var HostMethods = map[string]MethodSpec{
 	"host/session.end": {
 		Status: StatusStable, Permissions: []string{"qmp:write"}, Feature: "host.session", StrictParams: true,
 		Summary: "End an active remote-control session on a VM.",
+	},
+	"host/vmuse.diagnostics": {
+		Status: StatusStable, Permissions: []string{"vm:read"}, StrictParams: true,
+		Summary: "Read host VM Use capabilities, bridge activity and aggregate timings.",
 	},
 	"host/vm.list": {
 		Status: StatusStable, Permissions: []string{"vm:read"}, StrictParams: true,
@@ -175,6 +179,10 @@ var HostMethods = map[string]MethodSpec{
 	"host/vm.telemetry": {
 		Status: StatusStable, Permissions: []string{"vm:read", "log:read"}, Feature: "host.vm.telemetry", StrictParams: true,
 		Summary: "Read structured, redacted runtime telemetry for an authorized VM.",
+	},
+	"host/console.batch": {
+		Status: StatusStable, StrictParams: true,
+		Summary: "Run an ordered console batch. Each input requires qmp:write and each capture requires vm:screen.",
 	},
 	"host/console.screenshot": {
 		Status: StatusStable, Permissions: []string{"vm:screen"}, StrictParams: true,

@@ -101,7 +101,7 @@ func ValidateThemeContribution(th ThemeContribution, rootDir string) error {
 		}
 	}
 	for _, f := range th.Fonts {
-		if !reSafeFontFamily.MatchString(strings.TrimSpace(f.Family)) || strings.Contains(strings.ToLower(f.Family), "</style") {
+		if !reSafeFontFamily().MatchString(strings.TrimSpace(f.Family)) || strings.Contains(strings.ToLower(f.Family), "</style") {
 			return fmt.Errorf("invalid theme font family %q", f.Family)
 		}
 		if err := validateSafeManifestAsset(f.File, rootDir); err != nil {

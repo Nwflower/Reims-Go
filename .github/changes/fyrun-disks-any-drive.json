@@ -1,0 +1,9 @@
+{
+  "group": "fixes",
+  "order": 65,
+  "authors": [
+    "Nwflower"
+  ],
+  "zh": "FyRun 虚拟机的目录、附加磁盘或克隆来源可以放在数据目录以外，包括其他硬盘。启动时不再提示磁盘不在允许的目录内。",
+  "en": "A FyRun VM folder, its extra disks, and the disk it was cloned from can be outside the data folder, including on other drives. Starting such a VM no longer fails because a disk is outside the permitted folder."
+}

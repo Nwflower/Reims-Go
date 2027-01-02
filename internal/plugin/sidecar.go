@@ -23,10 +23,13 @@ import (
 
 // SidecarOptions configures an L3 supervised child process (§8).
 type SidecarOptions struct {
+	Sandbox        string
+	Now            func() time.Time // crash window clock, defaults to time.Now
 	PluginID       string
 	ExePath        string
 	Args           []string
 	DataDir        string
+	QueryWorkDir   string // disposable cwd for read-only host queries
 	AppDataRoot    string
 	Broker         *Broker
 	Registry       *Registry
@@ -62,14 +65,16 @@ type SidecarSupervisor struct {
 	mu           sync.Mutex
 	cur          *sidecarInstance
 	stopped      bool
-	crashCount   int
-	lastCrash    time.Time
+	crashes      []time.Time
 	lastActivity time.Time
 	idleCancel   context.CancelFunc
 	capabilities map[string]any
 }
 
 func NewSidecarSupervisor(opts SidecarOptions) *SidecarSupervisor {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
 	if opts.MaxRestarts <= 0 {
 		opts.MaxRestarts = 3
 	}
@@ -77,6 +82,22 @@ func NewSidecarSupervisor(opts SidecarOptions) *SidecarSupervisor {
 		opts:         opts,
 		lastActivity: time.Now(),
 	}
+}
+
+const crashWindow = 10 * time.Minute
+
+// Caller holds mu. Both handshake failures and unexpected exits use this window.
+func (s *SidecarSupervisor) recentCrashes(now time.Time, record bool) int {
+	for len(s.crashes) > 0 && now.Sub(s.crashes[0]) >= crashWindow {
+		s.crashes = s.crashes[1:]
+	}
+	if record {
+		s.crashes = append(s.crashes, now)
+		if len(s.crashes) > s.opts.MaxRestarts {
+			s.crashes = s.crashes[1:]
+		}
+	}
+	return len(s.crashes)
 }
 
 // EnsureStarted lazily launches the Sidecar process and performs the
@@ -100,15 +121,17 @@ func (s *SidecarSupervisor) EnsureStarted(ctx context.Context) error {
 			return nil
 		}
 	}
-	if s.crashCount >= s.opts.MaxRestarts {
+	now := s.opts.Now()
+	crashes := s.recentCrashes(now, false)
+	if crashes >= s.opts.MaxRestarts {
 		s.mu.Unlock()
-		return fmt.Errorf("sidecar %s circuit-broken after %d crashes", s.opts.PluginID, s.crashCount)
+		return fmt.Errorf("sidecar %s circuit-broken after %d crashes", s.opts.PluginID, crashes)
 	}
 	// Exponential backoff after prior crash.
 	backoff := time.Duration(0)
-	if s.crashCount > 0 {
-		backoff = time.Duration(200*(1<<(s.crashCount-1))) * time.Millisecond
-		if elapsed := time.Since(s.lastCrash); elapsed < backoff {
+	if crashes > 0 {
+		backoff = time.Duration(200*(1<<min(crashes-1, 8))) * time.Millisecond
+		if elapsed := now.Sub(s.crashes[crashes-1]); elapsed < backoff {
 			backoff -= elapsed
 		} else {
 			backoff = 0
@@ -130,9 +153,7 @@ func (s *SidecarSupervisor) EnsureStarted(ctx context.Context) error {
 		// don't spin infinitely on every hook call.
 		s.mu.Lock()
 		if !s.stopped {
-			s.crashCount++
-			s.lastCrash = time.Now()
-			crashes := s.crashCount
+			crashes := s.recentCrashes(s.opts.Now(), true)
 			s.mu.Unlock()
 			if crashes >= s.opts.MaxRestarts && s.opts.Registry != nil {
 				s.opts.Registry.MarkFailed(s.opts.PluginID, fmt.Sprintf("sidecar failed to start %d times: %v", crashes, err))
@@ -162,13 +183,10 @@ func (s *SidecarSupervisor) EnsureStarted(ctx context.Context) error {
 }
 
 func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance, map[string]any, error) {
-	if s.opts.DataDir != "" {
-		if err := os.MkdirAll(s.opts.DataDir, 0o755); err != nil {
-			return nil, nil, err
-		}
-	}
 	cmd := exec.Command(s.opts.ExePath, s.opts.Args...)
-	cmd.Dir = s.opts.DataDir
+	if err := s.opts.setWorkingDirectory(cmd); err != nil {
+		return nil, nil, err
+	}
 	sidecarproc.ConfigureSidecarCmd(cmd)
 
 	stdin, err := cmd.StdinPipe()
@@ -195,18 +213,13 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		return nil, nil, err
 	}
 
-	if err := cmd.Start(); err != nil {
+	cleanup, err := sidecarproc.Start(cmd, job, s.opts.Sandbox, s.opts.PluginID)
+	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
 		_ = stderr.Close()
 		job.Close()
 		return nil, nil, fmt.Errorf("start sidecar %s: %w", s.opts.PluginID, err)
-	}
-	if err := job.Assign(cmd.Process.Pid); err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		job.Close()
-		return nil, nil, fmt.Errorf("assign sidecar %s to job: %w", s.opts.PluginID, err)
 	}
 
 	rpcConn := sidecarproc.NewRPCConn(stdout, stdin)
@@ -266,6 +279,9 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		<-rpcConn.Done()
 		<-stderrDone
 		err := cmd.Wait()
+		if cleanup != nil {
+			cleanup()
+		}
 		rpcConn.Close()
 		job.Close()
 		<-rpcConn.WriterDone()
@@ -285,10 +301,14 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		"pluginApi": PluginAPIVersion,
 		"uiApi":     UIAPIVersion,
 		"bridgeApi": BridgeAPIVersion,
-		"features":  HostFeatures(),
+		"features":  rpcConn.RegisteredFeatures(HostFeatures()),
 		"dataDir":   s.opts.DataDir,
 	}
-	if s.opts.AppDataRoot != "" {
+	if s.opts.Sandbox != "" {
+		initParams["sandbox"] = s.opts.Sandbox
+		delete(initParams, "dataDir")
+	}
+	if s.opts.AppDataRoot != "" && s.opts.Sandbox == "" {
 		initParams["appDataRoot"] = s.opts.AppDataRoot
 	}
 	if s.opts.LocaleProvider != nil {
@@ -304,6 +324,9 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		}
 	}
 	err = rpcConn.Call(initCtx, "plugin/initialize", initParams, &initResp)
+	if err == nil {
+		err = pluginproto.CheckPluginAPI(PluginAPIVersion, initResp.PluginAPI)
+	}
 	if err != nil {
 		s.terminateInstance(inst)
 		return nil, nil, fmt.Errorf("sidecar %s handshake failed: %w", s.opts.PluginID, err)
@@ -439,6 +462,9 @@ func (s *SidecarSupervisor) registerReverseHostAPI(conn *RPCConn) {
 	for _, method := range ReverseHostAPIMethods() {
 		run := handlers[method]
 		conn.Handle(method, func(ctx context.Context, raw json.RawMessage) (any, error) {
+			if s.opts.QueryWorkDir != "" && (method == "host/vm.spawn" || method == "host/vm.stop") {
+				return nil, errors.New("read-only driver query")
+			}
 			spec, ok := pluginproto.Lookup(method)
 			if !ok {
 				return nil, &RPCError{Code: RPCMethodNotFound, Message: "method not found: " + method}
@@ -490,9 +516,7 @@ func (s *SidecarSupervisor) onInstanceExit(inst *sidecarInstance, exitErr error)
 	}
 	s.mu.Lock()
 	if !stopped && isCurrent {
-		s.crashCount++
-		s.lastCrash = time.Now()
-		crashes := s.crashCount
+		crashes := s.recentCrashes(s.opts.Now(), true)
 		s.mu.Unlock()
 		if s.opts.Broker != nil {
 			s.opts.Broker.Audit(s.opts.PluginID, "CRASH", fmt.Sprintf("sidecar exited unexpectedly (count=%d): %v", crashes, exitErr))
@@ -599,6 +623,29 @@ func (s *SidecarSupervisor) idleWatchLoop(ctx context.Context) {
 }
 
 const maxIdleProbeFailures = 3
+
+// OwnsProcess reports whether pid is kernel-verified to belong to the currently
+// running sidecar instance (its own PID or a child process inside its job/pgid).
+func (s *SidecarSupervisor) OwnsProcess(pid uint32) bool {
+	if s == nil || pid == 0 {
+		return false
+	}
+	s.mu.Lock()
+	inst := s.cur
+	s.mu.Unlock()
+	if inst == nil {
+		return false
+	}
+	select {
+	case <-inst.exited:
+		return false
+	default:
+	}
+	if inst.cmd != nil && inst.cmd.Process != nil && uint32(inst.cmd.Process.Pid) == pid {
+		return true
+	}
+	return inst.job != nil && inst.job.ContainsPID(pid)
+}
 
 func (s *SidecarSupervisor) hasActiveDriverSessions(ctx context.Context, inst *sidecarInstance) bool {
 	if inst == nil || inst.rpc == nil {

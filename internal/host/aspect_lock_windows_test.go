@@ -8,6 +8,8 @@ import (
 	"testing/synctest"
 	"time"
 	"unsafe"
+
+	"github.com/Nwflower/reims-go/internal/host/window"
 )
 
 func TestAspectLockHookLifecycle(t *testing.T) {
@@ -301,7 +303,10 @@ func TestAspectLockHandleSkipsWindowLockedByFullscreenToggle(t *testing.T) {
 		t.Fatal("expected initial drag snapshot before fullscreen lock")
 	}
 
-	releaseFullscreen := fullscreenState.lock(hwnd)
+	releaseFullscreen, locked := window.TryLock(hwnd)
+	if !locked {
+		t.Fatal("could not lock test window")
+	}
 	defer releaseFullscreen()
 
 	done := make(chan struct{})
@@ -391,3 +396,10 @@ func TestAspectLockReceivesRealWinEventCallback(t *testing.T) {
 		t.Fatalf("real WinEvent callback did not snap window: %v", err)
 	}
 }
+
+const (
+	wsCaption    = 0x00C00000
+	wsThickFrame = 0x00040000
+	wsSysMenu    = 0x00080000
+	wsVisible    = 0x10000000
+)

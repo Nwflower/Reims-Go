@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { I18nKey, parseAppError, t } from '../i18n'
-import { isMacOSDriver, primaryVMAccess, vmFeatures, type VMFeatures } from './endpoints'
+import { canStartNativeMode, isMacOSDriver, primaryVMAccess, vmFeatures, type VMFeatures } from './endpoints'
+import { isFyRunMigrationBlockedError, isFyRunRuntimeMissingError } from './fyrunMigration'
 import type { useVMBusy } from './useVMBusy'
 import { vmRefKey } from './vmRef'
 import { resolveVMSettingsTarget } from './vmSettingsFlow'
 import { refreshVMStats } from './vmStats'
 import type { AppState, DiagnosticsExportResult, Locale, VMAction, VMBusyAction, VMDetail, VMListItem } from '../types'
-import type { ToastInput } from '../ui/toast'
+import { errorToast, type ToastInput } from '../ui/toast'
 import { api } from '../wails'
 
 const errText = (e: unknown) => parseAppError(e).summary
 
 const failKey: Record<VMBusyAction, I18nKey> = {
   start: 'failStart',
+  startNativeMode: 'failStart',
   suspend: 'failSuspend',
   resume: 'failResume',
   discardSuspend: 'failDiscardSuspend',
@@ -52,6 +54,7 @@ export function useVMActions(opts: {
   selectedVM: VMListItem | undefined
   selectedFeatures: VMFeatures
   locale: Locale
+  hostPageID?: string
   showReadOnly: boolean
   vmBusy: ReturnType<typeof useVMBusy>
   canSuspendVM: (vm: VMListItem | undefined) => boolean
@@ -64,7 +67,7 @@ export function useVMActions(opts: {
   fail: (title: string, error: unknown) => void
 }) {
   const {
-    state, vms, selected, selectedVM, locale, showReadOnly, vmBusy,
+    state, vms, selected, selectedVM, locale, hostPageID, showReadOnly, vmBusy,
     canSuspendVM, findVM, setSelected, setDetail, refresh, pushToast, fail,
   } = opts
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
@@ -91,6 +94,7 @@ export function useVMActions(opts: {
   const [cloneSource, setCloneSource] = useState<{ name: string; driverID: string } | null>(null)
   const [onlineRecoveryTarget, setOnlineRecoveryTarget] = useState<string | null>(null)
   const [sendTextTarget, setSendTextTarget] = useState<string | null>(null)
+  const [fyrunMigrateTarget, setFyrunMigrateTarget] = useState<{ name: string; driverID: string; autoStart: boolean } | null>(null)
 
   const [diagResult, setDiagResult] = useState<DiagnosticsExportResult | null>(null)
   const [diagExporting, setDiagExporting] = useState(false)
@@ -224,8 +228,29 @@ export function useVMActions(opts: {
     ) {
       return
     }
+    const runLaunch = (launchAction: 'start' | 'restart', fn: () => Promise<void>) => runVMAction(key, launchAction, async () => {
+      try {
+        await fn()
+      } catch (e) {
+        if (isMacOSDriver(actionDriverID) && isFyRunRuntimeMissingError(e)) {
+          pushToast({
+            ...errorToast(locale, tr(failKey[launchAction]), e),
+            action: hostPageID ? { label: tr('hostRuntime'), onClick: () => setSelected(hostPageID) } : undefined,
+          })
+          return
+        }
+        if (isMacOSDriver(actionDriverID) && isFyRunMigrationBlockedError(e)) {
+          setFyrunMigrateTarget({ name, driverID: actionDriverID, autoStart: true })
+          return
+        }
+        throw e
+      }
+    })
     switch (action) {
-      case 'start': return runVMAction(key, action, () => api.StartVM(actionDriverID, name))
+      case 'start': return runLaunch('start', () => api.StartVM(actionDriverID, name))
+      case 'startNativeMode':
+        if (showReadOnly || state?.quit_mode || !canStartNativeMode(actionVM, state?.transitions[key] ?? actionVM?.state, features)) return
+        return runVMAction(key, action, () => api.StartVMNativeMode(actionDriverID, name))
       case 'suspend': return runVMAction(key, action, () => api.SuspendVM(actionDriverID, name), tr('toastSuspended', { name }))
       case 'resume': return runVMAction(key, action, () => api.ResumeVM(actionDriverID, name), tr('toastResumed', { name }))
       case 'discardSuspend': return setDiscardSuspendTarget(key)
@@ -238,7 +263,7 @@ export function useVMActions(opts: {
       case 'screenshot': return runVMAction(key, action, () => api.CopyVMScreenshot(actionDriverID, name), tr('toastScreenshotCopied'))
       case 'stop': return runVMAction(key, action, () => api.StopVM(actionDriverID, name, false), tr('toastStopped', { name }))
       case 'forceStop': return runVMAction(key, action, () => api.StopVM(actionDriverID, name, true), tr('toastStopped', { name }))
-      case 'restart': return runVMAction(key, action, () => api.RestartVM(actionDriverID, name))
+      case 'restart': return runLaunch('restart', () => api.RestartVM(actionDriverID, name))
       case 'eject': return runVMAction(key, action, () => api.EjectInstaller(actionDriverID, name), tr('toastEjected'))
       case 'finishInstall': return runVMAction(key, action, () => api.FinishInstall(name), tr(isRunning ? 'toastExitRecoveryNextStart' : 'toastInstallFinished'))
       case 'enterRecovery': return runVMAction(key, action, () => api.EnterRecovery(name), tr(isRunning ? 'toastEnterRecoveryNextStart' : 'toastEnterRecovery'))
@@ -416,6 +441,7 @@ export function useVMActions(opts: {
     cloneSource, setCloneSource,
     onlineRecoveryTarget, setOnlineRecoveryTarget,
     sendTextTarget, setSendTextTarget,
+    fyrunMigrateTarget, setFyrunMigrateTarget,
     diagResult, setDiagResult,
     diagExporting, diagCopyingFile, diagRevealingFile,
     runVMAction,

@@ -1,0 +1,9 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": [
+    "Nwflower"
+  ],
+  "zh": "插件可在一次可取消的控制台调用中执行多步键鼠操作，并在按下、移动和释放时分别截取原分辨率局部图。截屏可只返回元数据，或在画面未变化时省略图片。用户接管或暂停会中断正在执行的操作，批处理会报告已完成步数和输入释放状态。",
+  "en": "Plugins can group keyboard and pointer actions in one cancelable console call and capture native-resolution regions during a gesture. Screenshots can return metadata only or omit unchanged images. User takeover and pause interrupt active operations. Batches report the completed prefix and input release status."
+}

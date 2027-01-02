@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -13,11 +12,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
+	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
@@ -109,6 +108,14 @@ func (a *App) activeQemuPath() string {
 	if cfg.DataRoot == "" {
 		return ""
 	}
+	if a.usesFyRunMacOS() {
+		if active, err := macOSRuntime(&cfg); err == nil {
+			return active.ControlPath()
+		}
+		if a.driverFor(driver.VMInfo{DriverID: guest.IDDriver}) != nil {
+			return ""
+		}
+	}
 	active, err := rt.ResolveActive(&cfg)
 	if err != nil || active == nil {
 		return ""
@@ -133,6 +140,9 @@ func (a *App) npcapPluginEnabled() bool {
 // 仅对桥接 VM 获取共享启动锁并准备 Npcap/管理通道；NAT 与无网络 VM 零锁直通。
 func (a *App) prepareManagedVMNetwork(ctx context.Context, name string, resume bool) (release func(), err error) {
 	defer a.localizeNetworkError(&err)
+	if a.usesFyRunMacOS() {
+		return nil, nil
+	}
 	c, err := a.client()
 	if err != nil {
 		return nil, err
@@ -224,9 +234,13 @@ func (a *App) restoreVMNetworkChannels(ctx context.Context, c *reims.Client, d r
 	if err := a.preparePacketNetwork(ctx, c, d, record, true); err != nil {
 		return err
 	}
+	defer a.lockGuestToolsVM(d.Name)()
 	cfg, ok := guesttools.ReadVMConfig(d.Directory)
 	hasMgmt := (cfg.ManagementOutSock != "" && cfg.ManagementInSock != "") || (cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0)
-	if ok && hasMgmt && a.guestToolsEnabled() {
+	if choice := guestChoice(a, d.Name); choice != nil && !*choice {
+		return nil
+	}
+	if ok && cfg.IntegrationAllowed() && hasMgmt && a.guestToolsEnabled() {
 		srv, _, err := a.ensureGuestToolsBridge()
 		if err != nil {
 			return err
@@ -236,8 +250,10 @@ func (a *App) restoreVMNetworkChannels(ctx context.Context, c *reims.Client, d r
 		if _, err := srv.EnsureManagementNetwork(cfg); err != nil {
 			return err
 		}
-		validated, _ := a.validatedShareConfig(cfg)
-		srv.RegisterVM(validated)
+		if err := a.registerGuestToolsConfig(srv, d.Directory, cfg); err != nil {
+			srv.StopManagementNetwork(d.Name)
+			return err
+		}
 	}
 	return nil
 }
@@ -254,7 +270,7 @@ func requireExistingUnixNetwork(d reims.VMDetail) error {
 	if err != nil {
 		return networkmsg.Error("management_channel", err)
 	}
-	if ok && (cfg.ManagementOutSock != "" || cfg.ManagementInSock != "" || cfg.ManagementOutPort != 0 || cfg.ManagementInPort != 0) {
+	if ok && cfg.IntegrationAllowed() && (cfg.ManagementOutSock != "" || cfg.ManagementInSock != "" || cfg.ManagementOutPort != 0 || cfg.ManagementInPort != 0) {
 		if err := packetbridge.RequireUnixEndpoint(cfg.ManagementOutSock, cfg.ManagementOutPort); err != nil {
 			return err
 		}
@@ -271,6 +287,9 @@ func (a *App) InstallNpcap() (err error) {
 	}
 	ctx, cancel := context.WithTimeout(a.baseCtx(), 20*time.Minute)
 	defer cancel()
+	if a.usesFyRunMacOS() {
+		return a.ensureNpcap(ctx, nil)
+	}
 	cfg := a.runtimeConfig()
 	if _, err := rt.ResolveActive(&cfg); errors.Is(err, rt.ErrNoActiveRuntime) {
 		return a.ensureNpcap(ctx, nil)
@@ -445,40 +464,7 @@ func normalizeSocketPath(p string) string {
 	return filepath.Clean(filepath.FromSlash(p))
 }
 
-func clearManagedNetworkLedger(vmDir string) {
-	if strings.TrimSpace(vmDir) == "" {
-		return
-	}
-	ledger, err := plugin.LoadArgLedger(vmDir)
-	if err != nil || ledger == nil || len(ledger.Owners) == 0 {
-		return
-	}
-	changed := false
-	if _, ok := ledger.Owners[builtin.IDNpcapBridge]; ok {
-		delete(ledger.Owners, builtin.IDNpcapBridge)
-		changed = true
-	}
-	if frags, ok := ledger.Owners[builtin.IDGuestTools]; ok {
-		kept := frags[:0]
-		for _, f := range frags {
-			if f.Key == "guest-tools-network" {
-				changed = true
-				continue
-			}
-			kept = append(kept, f)
-		}
-		if len(kept) == 0 {
-			delete(ledger.Owners, builtin.IDGuestTools)
-		} else {
-			ledger.Owners[builtin.IDGuestTools] = kept
-		}
-	}
-	if changed {
-		if err := plugin.SaveArgLedger(vmDir, ledger); err != nil {
-			log.Printf("[app] save plugin arg ledger failed (%s): %v", vmDir, err)
-		}
-	}
-}
+func clearManagedNetworkLedger(vmDir string) { macosdriver.ClearManagedNetworkLedger(vmDir) }
 
 func resolveVMNetworkMAC(ctx context.Context, c networkControlClient, d reims.VMDetail) (string, error) {
 	if mac, err := reims.ReadVMNetworkMAC(d.Directory); err == nil {
@@ -505,7 +491,18 @@ func selectPacketUplink(adapters []packetbridge.Adapter, guid string) (packetbri
 
 func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter, mac, socketPath string, port int) (*packetbridge.Bridge, error) {
 	cfgCopy := a.runtimeConfig()
+	peerPath := ""
 	active, err := rt.ResolveActive(&cfgCopy)
+	if err == nil {
+		peerPath = active.QemuPath()
+	}
+	if a.usesFyRunMacOS() {
+		if native, nativeErr := macOSRuntime(&cfgCopy); nativeErr == nil {
+			peerPath, err = native.ControlPath(), nil
+		} else if err != nil {
+			err = nativeErr
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -528,7 +525,7 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 			sameSocketPath(cfg.SocketPath, socketPath) &&
 			cfg.Port == port &&
 			cfg.VMDir == d.Directory &&
-			cfg.QEMUPath == active.QemuPath() {
+			cfg.QEMUPath == peerPath {
 			return existing, nil
 		}
 		existing.Close()
@@ -542,7 +539,7 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 		Port:         port,
 		SocketPath:   socketPath,
 		VMDir:        d.Directory,
-		QEMUPath:     active.QemuPath(),
+		QEMUPath:     peerPath,
 		Wireless:     &wireless,
 	})
 	if err != nil {
@@ -656,7 +653,7 @@ func (a *App) preparePacketNetwork(ctx context.Context, c networkControlClient, 
 }
 
 func (a *App) registerExistingPacketBridges(ctx context.Context) {
-	if ctx.Err() != nil || !a.npcapPluginEnabled() {
+	if ctx.Err() != nil || !a.npcapPluginEnabled() || a.usesFyRunMacOS() {
 		return
 	}
 	c, err := a.client()
@@ -692,48 +689,4 @@ func (a *App) registerExistingPacketBridges(ctx context.Context) {
 			a.emitVMLog(vm.Name, networkmsg.Text(a.locale(), "log.packet_restore_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
 		}
 	}
-}
-
-// checkLiveMacOSVMsStopped re-verifies live VM power/suspend state directly
-// against the source data folder while holding the final cross-process
-// migration locks (after plugins were shut down in Phase 2), covering Reims
-// vGPU, built-in Stambha, and native Apple VZ inventories.
-func (a *App) checkLiveMacOSVMsStopped(ctx context.Context, loc i18n.Locale, cfg *config.Config, prevVMs []driver.VMInfo) error {
-	for _, vm := range prevVMs {
-		if vm.Directory != "" && reims.HasSuspendState(vm.Directory) {
-			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
-		}
-	}
-	// Check every built-in VM inventory (including native apple-vz) so VMs
-	// started directly by CLI between Phase 1 and Phase 3 cannot be relocated
-	// while running or in an unverified state.
-	for _, inv := range guest.VMInventories() {
-		if inv.DriverID == guest.IDDriver {
-			active, err := rt.ResolveActive(cfg)
-			if err == nil && active != nil {
-				listCtx, cancel := context.WithTimeout(ctx, quitVMTimeout)
-				vms, lerr := reims.NewClient(cfg, *active).List(listCtx)
-				cancel()
-				if lerr != nil {
-					return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, lerr)
-				}
-				for _, vm := range vms {
-					if vm.State != "stopped" || (vm.PID != nil && *vm.PID > 0) || (vm.Dir != "" && reims.HasSuspendState(vm.Dir)) {
-						return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
-					}
-				}
-				continue
-			}
-		}
-		vms, err := inv.List(cfg.DataRoot)
-		if err != nil {
-			return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, err)
-		}
-		for _, vm := range vms {
-			if vm.State != "stopped" || (vm.PID != nil && *vm.PID > 0) || (vm.Directory != "" && reims.HasSuspendState(vm.Directory)) {
-				return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
-			}
-		}
-	}
-	return nil
 }

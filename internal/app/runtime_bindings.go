@@ -5,7 +5,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -17,10 +16,15 @@ import (
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func (a *App) baseCtx() context.Context {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.baseCtxLocked()
+}
+
+func (a *App) baseCtxLocked() context.Context {
 	if a.ctx != nil {
 		return a.ctx
 	}
@@ -35,9 +39,21 @@ func (a *App) includeAlpha() bool {
 
 const updateCacheTTL = 5 * time.Minute
 
+func (a *App) runtimeSource() *runtimesvc.Service {
+	if !fyRunMacOSHost() {
+		return &a.updates.remote
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.updates.fyRun == nil {
+		a.updates.fyRun = runtimesvc.NewForHost()
+	}
+	return a.updates.fyRun
+}
+
 // ListRemoteRuntimes lists published runtimes for the configured channel.
 func (a *App) ListRemoteRuntimes() ([]rt.Remote, error) {
-	return a.updates.remote.ListRemote(a.baseCtx(), a.includeAlpha(), true)
+	return a.runtimeSource().ListRemote(a.baseCtx(), a.includeAlpha(), true)
 }
 
 // SetRuntimeChannel picks "stable" or "alpha" for online installs
@@ -47,7 +63,7 @@ func (a *App) SetRuntimeChannel(channel string) error {
 	if err != nil {
 		return err
 	}
-	return a.setPreference(func(cfg *config.Config) { cfg.RuntimeChannel = normalized })
+	return runtimeChanged(a, a.setPreference(func(cfg *config.Config) { cfg.RuntimeChannel = normalized }))
 }
 
 // InstallRuntimeOnline downloads, verifies and installs a published runtime
@@ -88,7 +104,7 @@ func (a *App) InstallRuntimeOnline(commit string) (string, error) {
 			a.emitLog("runtime", "Runtime install error: "+err.Error())
 			a.tasks.mgr.finish(id, "", err)
 		}
-		a.emitStateChanged()
+		a.emitStateChangedScope("runtime")
 	}()
 	return id, nil
 }
@@ -98,7 +114,7 @@ func (a *App) installRuntime(ctx context.Context, cfg *config.Config, commit, ta
 		a.emitLog("runtime", msg)
 		a.tasks.mgr.update(taskID, host.Update{Kind: host.KindStep, Message: msg, Percent: -1})
 	}
-	res, err := a.updates.remote.FetchAndInstall(ctx, cfg, commit, rt.NormalizeChannel(cfg.RuntimeChannel) == rt.ChannelAlpha, runtimesvc.FetchOptions{
+	res, err := a.runtimeSource().FetchAndInstall(ctx, cfg, commit, rt.NormalizeChannel(cfg.RuntimeChannel) == rt.ChannelAlpha, runtimesvc.FetchOptions{
 		OnLookup: func() {
 			step("Looking up runtime releases")
 		},
@@ -218,9 +234,5 @@ func (a *App) OpenURL(raw string) error {
 	if err != nil {
 		return err
 	}
-	if a.ctx == nil {
-		return errors.New("window context not ready")
-	}
-	wailsRuntime.BrowserOpenURL(a.ctx, clean)
-	return nil
+	return a.ui.Current().BrowserOpenURL(clean)
 }

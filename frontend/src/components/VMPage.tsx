@@ -16,7 +16,9 @@ import { supportsAutoInstallerForVM } from '../lib/autoInstallDraft'
 import { hasVisibleDialog } from '../lib/dialogState'
 import { isWindowsRawDevicePath } from '../lib/diskPaths'
 import {
+  arm64MacOSLabel,
   canShowMacOSRestorePoints,
+  canStartNativeMode,
   defaultEndpointAction,
   endpointKey,
   guestFamilyOf,
@@ -100,6 +102,7 @@ interface Props {
   onSettings?: () => void
   onRetryDetail?: () => void
   onOpenAffinity?: () => void
+  onOpenFyRunMigrate?: () => void
   onDelete?: () => void
   onViewLogs?: () => void
   onCopy?: (text: string) => void
@@ -152,6 +155,7 @@ export const VMPage: React.FC<Props> = ({
   onOpenHost,
   onRetryDetail = noop,
   onOpenAffinity = noop,
+  onOpenFyRunMigrate,
   onDelete = noop,
   onViewLogs = noop,
   onCopy = noop,
@@ -240,7 +244,8 @@ export const VMPage: React.FC<Props> = ({
   const headlessOverride = headlessRestore ? { fullscreen: false, screenshot: false } : headlessRunning ? { fullscreen: false, window: false } : {}
   const features = { ...available, affinity: available.affinity && caps.cpu_affinity, ...headlessOverride }
   const guestFamily = guestFamilyOf({ driver_id: driverID, guest_os: vmInfo?.guest_os })
-  const guestArt = !isMacOSDriver && hasGuestArt(guestFamily)
+  const guestArt = !isMacOSDriver && hasGuestArt(guestFamily, driverID)
+  const osLabel = arm64MacOSLabel(driverID, vmInfo?.guest_os?.version)
   const phase = vmInfo?.phase
   const access = running ? primaryVMAccess(features, vmInfo?.endpoints) : undefined
   const promotedEndpoint = access?.kind === 'endpoint' ? access.endpoint : undefined
@@ -288,7 +293,7 @@ export const VMPage: React.FC<Props> = ({
   if (state === 'stopped' && features.runnerReady) {
     primary = (
       <Tip label={tr('start')} shortcut={PRIMARY_SHORTCUT}>
-        <Button variant="primary" icon={<Play size={14} aria-hidden="true" />} busy={busyAction === 'start'} disabled={busy} onClick={() => onAction('start')}>
+        <Button variant="primary" icon={<Play size={14} aria-hidden="true" />} busy={busyAction === 'start' || busyAction === 'startNativeMode'} disabled={busy} onClick={() => onAction('start')}>
           {tr('start')}
         </Button>
       </Tip>
@@ -444,6 +449,7 @@ export const VMPage: React.FC<Props> = ({
               </h1>
             )}
 
+            {osLabel && <span className="badge rg-p-badge">{osLabel}</span>}
             <div className={`vm-stage-pill${pillClass}`} role="status" title={uptimeTip}>
               <StatusShape kind={statusKind(state)} />
               <span>{tr(`state_${state}` as I18nKey)}</span>
@@ -479,6 +485,7 @@ export const VMPage: React.FC<Props> = ({
               locale={locale}
               vmKey={vmKey}
               running={running}
+              canStartNative={canStartNativeMode(vmInfo, state, features)}
               suspended={suspended}
               transitioning={transitioning}
               busy={busy}
@@ -502,6 +509,7 @@ export const VMPage: React.FC<Props> = ({
               onStartRename={() => { renameFromMenu.current = true; startRename() }}
               onSettings={onSettings}
               onOpenAffinity={onOpenAffinity}
+              onOpenFyRunMigrate={onOpenFyRunMigrate}
               onViewLogs={onViewLogs}
               onDelete={onDelete}
               onAction={onAction}

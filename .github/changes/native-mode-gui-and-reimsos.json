@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 1,
+  "authors": ["Nwflower"],
+  "zh": "桌面端新增原生模式冷启动交接入口（冻结并发变更、全驱动活动会话交叉核验与认证遮罩回执），同时新增宿主级退出热键、QEMU QMP 适配器、WAL 一次性 Clean Login 编排，以及 ReimsOS 只读 UEFI/ESP/db/dbx 探测与确认门控 BootNext 事务引擎。",
+  "en": "Add desktop native-mode cold-start handoff (concurrent mutation freeze, authoritative multi-driver active-session cross-check, and authenticated overlay ACK), host-level exit hotkey, QEMU QMP adapter, WAL-guarded Clean Login enrollment, and ReimsOS read-only UEFI/ESP/db/dbx probe with confirmation-gated BootNext transactions."
+}

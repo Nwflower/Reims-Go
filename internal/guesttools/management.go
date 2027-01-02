@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,7 +22,7 @@ const maxEarlyManagementFrames = 32
 type managementPeerAuth func(ctx context.Context, conn net.Conn, vmDir, qemuPath string) error
 
 // managementRelay 只过滤独立管理网卡的 DHCP 响应，桥接主网卡不经过此通道。
-// 与主桥接通道执行同等级的对端身份鉴权（AF_UNIX 对端 PID + QEMU 路径 + qemu.pid）。
+// 与主桥接通道共用进程、可执行文件和 VM 运行状态校验。
 type managementRelay struct {
 	out, in         net.Listener
 	outSock, inSock string
@@ -55,12 +57,29 @@ func listenManagementEndpoint(sockPath string, port int) (net.Listener, string, 
 	return l, sockPath, 0, nil
 }
 
+// VMConfig.QEMUPath is the launcher's runtime-only executable path for
+// both engines. Select the verifier before accepting any client. A missing
+// FyRun state must never fall back to a matching legacy pidfile.
+func managementVerifier(exe string) managementPeerAuth {
+	base := filepath.Base(exe)
+	if strings.EqualFold(base, "fyrun.exe") || strings.EqualFold(base, "fyrun") {
+		return packetbridge.AuthorizeFyRunPeer
+	}
+	if override := strings.TrimSpace(os.Getenv("REIMS_FYRUN_EXE")); override != "" {
+		path, err := filepath.Abs(override)
+		if err == nil && strings.EqualFold(filepath.Clean(exe), path) {
+			return packetbridge.AuthorizeFyRunPeer
+		}
+	}
+	return packetbridge.AuthorizeQEMUPeer
+}
+
 func newManagementRelay(outSock, inSock string, outPort, inPort int, vmDir, qemuPath string, authFn managementPeerAuth) (*managementRelay, error) {
 	if err := requireUnixManagement(outSock, inSock, outPort, inPort); err != nil {
 		return nil, err
 	}
 	if authFn == nil {
-		authFn = packetbridge.AuthorizeQEMUPeer
+		authFn = managementVerifier(qemuPath)
 	}
 	if vmDir == "" || qemuPath == "" {
 		return nil, networkmsg.Error("packet_peer", nil)
@@ -233,8 +252,8 @@ func (r *managementRelay) writePacket(target net.Conn, packet []byte) bool {
 }
 
 func (r *managementRelay) forward(conn net.Conn) {
+	var size [4]byte
 	for {
-		var size [4]byte
 		if _, err := io.ReadFull(conn, size[:]); err != nil {
 			return
 		}
@@ -242,14 +261,12 @@ func (r *managementRelay) forward(conn net.Conn) {
 		if n < 14 || n > 65536 {
 			return
 		}
-		frame := make([]byte, n)
-		if _, err := io.ReadFull(conn, frame); err != nil {
+		packet := make([]byte, 4+n)
+		copy(packet, size[:])
+		if _, err := io.ReadFull(conn, packet[4:]); err != nil {
 			return
 		}
-		stripManagementRoutes(frame)
-		packet := make([]byte, 4+len(frame))
-		copy(packet[:4], size[:])
-		copy(packet[4:], frame)
+		stripManagementRoutes(packet[4:])
 		r.mu.Lock()
 		target := r.inConn
 		if target == nil && !r.closed {
@@ -350,6 +367,9 @@ func (s *Server) EnsureManagementNetwork(cfg VMConfig) (VMConfig, error) {
 	key := vmRegistryKey(cfg.DriverID, cfg.VMName)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.retired || !s.allowedManagementLocked(key, cfg) {
+		return cfg, ErrIntegrationDisabled
+	}
 	if existing := s.management[key]; existing != nil {
 		if existing.matches(cfg) {
 			cfg.ManagementOutSock = existing.outSock
@@ -382,6 +402,14 @@ func (s *Server) EnsureManagementNetwork(cfg VMConfig) (VMConfig, error) {
 	cfg.ManagementOutPort = relay.outPort
 	cfg.ManagementInPort = relay.inPort
 	return cfg, nil
+}
+
+func (s *Server) allowedManagementLocked(key string, cfg VMConfig) bool {
+	// Standalone relay users can provision endpoints without a bridge.
+	if !s.managed && cfg.IntegrationEnabled == nil && cfg.Token == "" && s.policies[key] == (policyStamp{}) {
+		return true
+	}
+	return s.allowedLocked(key, cfg)
 }
 
 func (s *Server) StopManagementNetwork(vmName string) {

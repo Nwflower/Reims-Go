@@ -170,8 +170,8 @@ func TestDrainRejectsAlreadyReadRequestWithHostShuttingDown(t *testing.T) {
 
 	enc := json.NewEncoder(conn)
 	if err := enc.Encode(Request{
-		PluginID:  "p",
-		Channel:   "mcp",
+		PluginID:  HostPluginID,
+		Channel:   ChannelAutoInstall,
 		Message:   json.RawMessage(`{"op":"first"}`),
 		RequestID: json.RawMessage("1"),
 	}); err != nil {
@@ -199,8 +199,8 @@ func TestDrainRejectsAlreadyReadRequestWithHostShuttingDown(t *testing.T) {
 	// Send request #2 while s.closing=true and before Drain sets the read deadline,
 	// guaranteeing serveConn reads request #2 and must reply with ErrHostShuttingDown.
 	if err := enc.Encode(Request{
-		PluginID:  "p",
-		Channel:   "mcp",
+		PluginID:  HostPluginID,
+		Channel:   ChannelAutoInstall,
 		Message:   json.RawMessage(`{"op":"second"}`),
 		RequestID: json.RawMessage("2"),
 	}); err != nil {
@@ -246,7 +246,7 @@ func TestDrainRejectsAlreadyReadRequestWithHostShuttingDown(t *testing.T) {
 	}
 	select {
 	case targets := <-ended:
-		if len(targets) != 1 || targets[0] != (Target{PluginID: "p", Channel: "mcp"}) {
+		if len(targets) != 1 || targets[0] != (Target{PluginID: HostPluginID, Channel: ChannelAutoInstall}) {
 			t.Fatalf("OnSessionEnd targets = %+v", targets)
 		}
 	case <-time.After(2 * time.Second):
@@ -285,8 +285,8 @@ func TestDrainClosesUnreadRequestsAfterReadLoopExits(t *testing.T) {
 
 	enc := json.NewEncoder(conn)
 	if err := enc.Encode(Request{
-		PluginID:  "p",
-		Channel:   "mcp",
+		PluginID:  HostPluginID,
+		Channel:   ChannelAutoInstall,
 		Message:   json.RawMessage(`{"op":"first"}`),
 		RequestID: json.RawMessage("1"),
 	}); err != nil {
@@ -308,8 +308,8 @@ func TestDrainClosesUnreadRequestsAfterReadLoopExits(t *testing.T) {
 	// Wait for Drain to apply the read deadline and exit serveConn's read loop.
 	time.Sleep(60 * time.Millisecond)
 	_ = enc.Encode(Request{
-		PluginID:  "p",
-		Channel:   "mcp",
+		PluginID:  HostPluginID,
+		Channel:   ChannelAutoInstall,
 		Message:   json.RawMessage(`{"op":"unread"}`),
 		RequestID: json.RawMessage("2"),
 	})
@@ -368,8 +368,8 @@ func TestDrainEscalatesToCloseOnTimeout(t *testing.T) {
 	defer conn.Close()
 
 	if err := json.NewEncoder(conn).Encode(Request{
-		PluginID:  "p",
-		Channel:   "mcp",
+		PluginID:  HostPluginID,
+		Channel:   ChannelAutoInstall,
 		Message:   json.RawMessage(`{"op":"hang"}`),
 		RequestID: json.RawMessage("1"),
 	}); err != nil {
@@ -422,8 +422,8 @@ func TestDrainReturnsPromptlyWhenStuckHandlerIgnoresCancel(t *testing.T) {
 	defer conn.Close()
 
 	if err := json.NewEncoder(conn).Encode(Request{
-		PluginID:  "p",
-		Channel:   "mcp",
+		PluginID:  HostPluginID,
+		Channel:   ChannelAutoInstall,
 		Message:   json.RawMessage(`{"op":"ignore-cancel"}`),
 		RequestID: json.RawMessage("1"),
 	}); err != nil {
@@ -515,8 +515,8 @@ func TestOnSessionStartBindsAtAcceptBeforeServeConn(t *testing.T) {
 	close(releaseServe)
 
 	if err := json.NewEncoder(conn).Encode(Request{
-		PluginID:  "p",
-		Channel:   "mcp",
+		PluginID:  HostPluginID,
+		Channel:   ChannelAutoInstall,
 		Message:   json.RawMessage(`{}`),
 		RequestID: json.RawMessage("1"),
 	}); err != nil {
@@ -575,8 +575,8 @@ func TestDrainSendsHostShuttingDownToAlreadyReadIdleConnRequest(t *testing.T) {
 	defer conn.Close()
 
 	if err := json.NewEncoder(conn).Encode(Request{
-		PluginID:  "p",
-		Channel:   "mcp",
+		PluginID:  HostPluginID,
+		Channel:   ChannelAutoInstall,
 		Message:   json.RawMessage(`{"op":"raced"}`),
 		RequestID: json.RawMessage("1"),
 	}); err != nil {
@@ -684,8 +684,8 @@ func TestSetGenerationAtomicWithAcceptRegistration(t *testing.T) {
 
 	enc := json.NewEncoder(conn)
 	if err := enc.Encode(Request{
-		PluginID:  "p",
-		Channel:   "mcp",
+		PluginID:  HostPluginID,
+		Channel:   ChannelAutoInstall,
 		Message:   json.RawMessage(`{}`),
 		RequestID: json.RawMessage("1"),
 	}); err != nil {

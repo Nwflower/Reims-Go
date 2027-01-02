@@ -3,22 +3,27 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
-	"github.com/Nwflower/reims-go/pkg/atomicfile"
+	contract "github.com/Nwflower/reims-go/internal/contracts/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 const (
 	// BuiltinReimsMacOSDriverID is the default driver for all unmarked/existing VMs.
-	BuiltinReimsMacOSDriverID = "builtin.driver.reims-macos"
+	BuiltinReimsMacOSDriverID = contract.BuiltinReimsMacOSDriverID
 	// BuiltinStambhaDriverID is the ARM64 macOS driver's persisted ID.
 	BuiltinStambhaDriverID = "builtin.driver.stambha"
+	// BuiltinFyRunArm64DriverID is the native FyRun ARM64 vmapple macOS driver ID.
+	BuiltinFyRunArm64DriverID = "builtin.driver.macos-arm64-fyrun"
 	// OwnerMarkerFile persists the owning driver ID inside a VM directory.
 	OwnerMarkerFile = ".reims-go-driver"
 )
@@ -39,27 +44,24 @@ const (
 	CapCloudInit     = "cloud_init"
 	CapUEFIISO       = "uefi_iso"
 	CapSuspend       = "suspend"
+	CapResume        = "resume" // Existing saved state can be consumed independently of new saves.
 
 	// CapHosted marks VMs the driver runs itself: the host does not spawn,
 	// watch, pin or window-manage a process for them.
-	CapHosted     = "hosted"
-	CapWindow     = "window" // a hosted driver can bring its own viewer forward
-	CapConsole    = "console"
-	CapTPM        = "tpm"
-	CapRDP        = "rdp"
-	CapADB        = "adb"
-	CapUnattended = "unattended"
-	CapCreatePlan = "create_plan"
+	CapHosted           = contract.CapHosted
+	CapWindow           = contract.CapWindow // a hosted driver can bring its own viewer forward
+	CapNativeDisplay    = contract.CapNativeDisplay
+	CapGracefulShutdown = "graceful_shutdown"
+	CapConsole          = "console"
+	CapTPM              = "tpm"
+	CapRDP              = "rdp"
+	CapADB              = "adb"
+	CapUnattended       = "unattended"
+	CapCreatePlan       = "create_plan"
 )
 
-// HasCapability reports whether caps contains capability.
 func HasCapability(caps []string, capability string) bool {
-	for _, c := range caps {
-		if c == capability {
-			return true
-		}
-	}
-	return false
+	return contract.HasCapability(caps, capability)
 }
 
 // SupportsCapability is HasCapability for a listed VM. A list that carries no
@@ -68,8 +70,7 @@ func SupportsCapability(caps []string, capability string) bool {
 	return len(caps) == 0 || HasCapability(caps, capability)
 }
 
-// IsHosted reports whether caps marks a driver-hosted VM.
-func IsHosted(caps []string) bool { return HasCapability(caps, CapHosted) }
+func IsHosted(caps []string) bool { return contract.IsHosted(caps) }
 
 // Guest OS families reported in GuestOSInfo.Family.
 const (
@@ -79,13 +80,7 @@ const (
 	GuestFamilyAndroid = "android"
 )
 
-// GuestOSInfo describes the guest operating system of a VM.
-type GuestOSInfo struct {
-	Family  string `json:"family,omitempty"`
-	Distro  string `json:"distro,omitempty"`
-	Version string `json:"version,omitempty"`
-	Arch    string `json:"arch,omitempty"`
-}
+type GuestOSInfo = contract.GuestOSInfo
 
 // Guest phases reported by PhaseReporter and VMInfo.Phase.
 const (
@@ -124,29 +119,7 @@ type ValidationIssue struct {
 	Message string         `json:"message"`
 }
 
-// VMListItem is the poll-facing process and state summary shared with the UI.
-type VMListItem struct {
-	Name         string       `json:"name"`
-	DriverID     string       `json:"driver_id,omitempty"`
-	Dir          string       `json:"dir"`
-	PID          *int         `json:"pid"`
-	State        string       `json:"state"`
-	Headless     bool         `json:"headless,omitempty"`
-	Capabilities []string     `json:"capabilities,omitempty"`
-	GuestOS      *GuestOSInfo `json:"guest_os,omitempty"`
-	Phase        string       `json:"phase,omitempty"`
-	Ready        *bool        `json:"ready,omitempty"`
-	Endpoints    []VMEndpoint `json:"endpoints,omitempty"`
-}
-
-// RunningPID is the VM's process ID, or 0 when it is not running or has no
-// process on this host.
-func (vm VMListItem) RunningPID() int {
-	if vm.State != "running" || vm.PID == nil || *vm.PID <= 0 {
-		return 0
-	}
-	return *vm.PID
-}
+type VMListItem = contract.VMListItem
 
 // VMInfo is the generic cross-driver VM model (§5.3).
 type VMInfo struct {
@@ -171,22 +144,26 @@ type VMInfo struct {
 	// Ready tells whether the guest finished booting; nil means unknown.
 	Ready     *bool        `json:"ready,omitempty"`
 	Endpoints []VMEndpoint `json:"endpoints,omitempty"`
+	// ListIncludesSession opts a driver/list row into skipping driver/show.
+	// The row must include the same live session details as Show, including
+	// readiness and endpoints. Older sidecars omit it and retain the fallback.
+	ListIncludesSession bool `json:"list_includes_session,omitempty"`
 }
 
 // DriverSummary exposes metadata and schemas for the creation wizard and UI.
 type DriverSummary struct {
-	ID              string                 `json:"id"`
-	Name            plugin.LocalizedText   `json:"name"`
-	RuntimeKind     string                 `json:"runtime_kind"`
-	RuntimeAPIRange string                 `json:"runtime_api_range,omitempty"`
-	Capabilities    []string               `json:"capabilities,omitempty"`
-	CreateSchema    *plugin.SettingsSchema `json:"create_schema,omitempty"`
+	ID                string                 `json:"id"`
+	Name              plugin.LocalizedText   `json:"name"`
+	RuntimeKind       string                 `json:"runtime_kind"`
+	RuntimeAPIRange   string                 `json:"runtime_api_range,omitempty"`
+	Capabilities      []string               `json:"capabilities,omitempty"`
+	CreateSchema      *plugin.SettingsSchema `json:"create_schema,omitempty"`
 	SettingsSchema    *plugin.SettingsSchema `json:"settings_schema,omitempty"`
 	Builtin           bool                   `json:"builtin,omitempty"`
 	FilePickerAllowed bool                   `json:"file_picker_allowed,omitempty"`
 	ConsoleEndpoint   string                 `json:"console_endpoint,omitempty"`
-	PasteCombo      string                 `json:"paste_combo,omitempty"`
-	Keymap          string                 `json:"keymap,omitempty"`
+	PasteCombo        string                 `json:"paste_combo,omitempty"`
+	Keymap            string                 `json:"keymap,omitempty"`
 }
 
 // CreateRequest is a driver-agnostic VM creation request.
@@ -253,10 +230,24 @@ type ActionDriver interface {
 	InvokeAction(ctx context.Context, vmName, action string, params map[string]any) (any, error)
 }
 
-// WindowDriver lets a hosted driver bring its own guest viewer forward.
-type WindowDriver interface {
-	ShowWindow(context.Context, string) error
+var (
+	ErrGracefulShutdownTimeout   = contract.ErrGracefulShutdownTimeout
+	ErrSessionGenerationMismatch = contract.ErrSessionGenerationMismatch
+	ErrVMNotRunning              = contract.ErrVMNotRunning
+	ErrStopSuperseded            = errors.New("shutdown superseded by a forced stop")
+)
+
+type NativeDisplayState = contract.NativeDisplayState
+type NativeDisplayDriver = contract.NativeDisplayDriver
+
+// GracefulShutdownDriver separates non-killing graceful ACPI/guest shutdown
+// requests from explicit user-confirmed, session-generation-bound force stops.
+type GracefulShutdownDriver interface {
+	RequestGracefulShutdown(ctx context.Context, name string, waitTimeout time.Duration) error
+	ForceStop(ctx context.Context, name string, expectedSessionGen uint64) error
 }
+
+type WindowDriver = contract.WindowDriver
 
 // LogDriver exposes driver-owned serial and QEMU logs.
 type LogDriver interface {
@@ -302,20 +293,9 @@ type SuspendDriver interface {
 	DiscardSuspend(ctx context.Context, name string) error
 }
 
-// RenamedDriverIDs maps a driver ID that VM owner markers may still carry
-// to the ID that now provides that driver, for when a driver moves to
-// another plugin (e.g. the built-in macOS driver becoming a market plugin,
-// which cannot keep the reserved "builtin." prefix). Markers are not
-// rewritten, so a downgrade still finds its own ID.
-var RenamedDriverIDs = map[string]string{}
+var RenamedDriverIDs = contract.RenamedDriverIDs
 
-// CanonicalDriverID follows RenamedDriverIDs.
-func CanonicalDriverID(id string) string {
-	if to, ok := RenamedDriverIDs[id]; ok && to != "" {
-		return to
-	}
-	return id
-}
+func CanonicalDriverID(id string) string { return contract.CanonicalDriverID(id) }
 
 // ReadOwnerDriver returns the owning driver ID recorded in `<vmDir>/.reims-go-driver`.
 // Unmarked legacy VMs automatically belong to builtin.driver.reims-macos (§5.3).

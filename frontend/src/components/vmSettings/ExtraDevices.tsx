@@ -11,6 +11,7 @@ interface Props {
   locale: Locale
   running: boolean
   windowsRuntime: boolean
+  fyrunEngine?: boolean
   disabled: boolean
   stagedDirty: boolean
   onBusy: (busy: boolean) => void
@@ -62,7 +63,7 @@ function nextSubnet(devices: Devices) {
   return ''
 }
 
-export function ExtraDevices({ name, locale, running, windowsRuntime, disabled, stagedDirty, onBusy, onSaved }: Props) {
+export function ExtraDevices({ name, locale, running, windowsRuntime, fyrunEngine = false, disabled, stagedDirty, onBusy, onSaved }: Props) {
   const tr = (key: I18nKey) => t(locale, key)
   const [devices, setDevices] = useState<Devices | null>(null)
   const [subnet, setSubnet] = useState('')
@@ -77,6 +78,10 @@ export function ExtraDevices({ name, locale, running, windowsRuntime, disabled, 
   const stoppedOnly = { disabled: locked || running || !devices, reason }
 
   useEffect(() => {
+    if (fyrunEngine) {
+      setDevices([])
+      return
+    }
     let active = true
     api.GetVMExtraDevices(name).then((items) => {
       if (active) {
@@ -85,7 +90,7 @@ export function ExtraDevices({ name, locale, running, windowsRuntime, disabled, 
       }
     }).catch((e) => { if (active) setError(parseAppError(e).summary) })
     return () => { active = false }
-  }, [name])
+  }, [name, fyrunEngine])
 
   const change = async (action: 'disk' | 'new-disk' | 'nat' | 'detach', value: string) => {
     if (stoppedOnly.disabled) return
@@ -138,32 +143,34 @@ export function ExtraDevices({ name, locale, running, windowsRuntime, disabled, 
   ))
 
   return <>
-    <SetGroup title={tr('extraDisks')} note={tr('extraDiskHint')}>
-      {rows('disk')}
-      <SetRow {...stoppedOnly} title={tr('diskSize')} control={<div className="hstack">
-        <NumberField label={tr('diskSize')} min={1} max={65536} value={size} unit="GB" onChange={setSize} />
-        <Button onClick={() => change('new-disk', `${size}G`)}>{tr('extraDiskNew')}</Button>
-      </div>} />
-      <SetRow {...stoppedOnly} title="QCOW2 / RAW" desc={image && <span className="mono path-text">{image}</span>}
-        control={<Button onClick={pick}>{tr('extraDiskPick')}</Button>}
-        block={image && <div className="stack-2">
-          <div className="warn-text">{tr('extraDiskConfirm')}</div>
-          <div className="hstack">
-            <Button onClick={() => setImage('')}>{tr('cancel')}</Button>
-            <Button variant="primary" onClick={() => change('disk', image)}>{tr('confirm')}</Button>
-          </div>
+    {!fyrunEngine && <>
+      <SetGroup title={tr('extraDisks')} note={tr('extraDiskHint')}>
+        {rows('disk')}
+        <SetRow {...stoppedOnly} title={tr('diskSize')} control={<div className="hstack">
+          <NumberField label={tr('diskSize')} min={1} max={65536} value={size} unit="GB" onChange={setSize} />
+          <Button onClick={() => change('new-disk', `${size}G`)}>{tr('extraDiskNew')}</Button>
         </div>} />
-    </SetGroup>
-    {error && <div className="notice notice-error" role="alert">{error}</div>}
-    <SetGroup title={tr('extraNAT')} note={tr('extraNATHint')}>
-      {rows('nat')}
-      <SetRow {...stoppedOnly} title={tr('extraSubnet')} control={<div className="hstack">
-        <input className="input rg-p-input mono input-compact" aria-label={tr('extraSubnet')}
-          value={subnet} spellCheck={false} onChange={(e) => setSubnet(e.target.value)} />
-        <Button disabled={!subnet.trim()} onClick={() => change('nat', subnet)}>{tr('extraNATAdd')}</Button>
-      </div>} />
-    </SetGroup>
-    <SetGroup title={tr('usbDevices')} note={tr('usbDeviceHint')}>
+        <SetRow {...stoppedOnly} title="QCOW2 / RAW" desc={image && <span className="mono path-text">{image}</span>}
+          control={<Button onClick={pick}>{tr('extraDiskPick')}</Button>}
+          block={image && <div className="stack-2">
+            <div className="warn-text">{tr('extraDiskConfirm')}</div>
+            <div className="hstack">
+              <Button onClick={() => setImage('')}>{tr('cancel')}</Button>
+              <Button variant="primary" onClick={() => change('disk', image)}>{tr('confirm')}</Button>
+            </div>
+          </div>} />
+      </SetGroup>
+      {error && <div className="notice notice-error" role="alert">{error}</div>}
+      <SetGroup title={tr('extraNAT')} note={tr('extraNATHint')}>
+        {rows('nat')}
+        <SetRow {...stoppedOnly} title={tr('extraSubnet')} control={<div className="hstack">
+          <input className="input rg-p-input mono input-compact" aria-label={tr('extraSubnet')}
+            value={subnet} spellCheck={false} onChange={(e) => setSubnet(e.target.value)} />
+          <Button disabled={!subnet.trim()} onClick={() => change('nat', subnet)}>{tr('extraNATAdd')}</Button>
+        </div>} />
+      </SetGroup>
+    </>}
+    <SetGroup title={tr('usbDevices')} note={tr(fyrunEngine ? 'usbDeviceFyRunHint' : 'usbDeviceHint')}>
       <SetRow title={tr('usbList')} error={usbError} disabled={locked} reason={stagedDirty ? tr('bridgeSaveOther') : undefined}
         desc={usb && (usb.message || (!usb.devices?.length && tr('usbEmpty')))}
         control={<Button onClick={() => updateUSB()}>{tr(usb ? 'refresh' : 'usbList')}</Button>} />

@@ -78,7 +78,7 @@ func (d *Driver) ListSnapshots(ctx context.Context, name string) ([]driver.DiskS
 }
 
 // RunSnapshot performs offline snapshot create/restore/delete for a stopped
-// reims-vmm VM using sparse RAW disk copies.
+// fyrun VM using sparse RAW disk copies.
 func (d *Driver) RunSnapshot(ctx context.Context, name, operation, snapName string, _, _ io.Writer) error {
 	cleanSnap, err := driver.ValidateSnapshotName(snapName)
 	if err != nil {
@@ -175,7 +175,7 @@ func (d *Driver) RunSnapshot(ctx context.Context, name, operation, snapName stri
 	}
 }
 
-// CloneCoWWithInfo clones a stopped reims-vmm VM and returns its VMInfo.
+// CloneCoWWithInfo clones a stopped fyrun VM and returns its VMInfo.
 func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName string, _, _ io.Writer) (driver.VMInfo, error) {
 	unlock := d.vmLocks.Lock(sourceName)
 	defer unlock()
@@ -192,7 +192,7 @@ func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName str
 		return driver.VMInfo{}, fmt.Errorf("invalid clone VM name %q", cloneName)
 	}
 	if _, _, err := d.findOwnedVM(target); err == nil {
-		return driver.VMInfo{}, fmt.Errorf("reims-vmm VM %q already exists", target)
+		return driver.VMInfo{}, fmt.Errorf("fyrun VM %q already exists", target)
 	}
 	cloneDir, err := CreateVMDirectory(d.dataRoot(), VMRoot, target, "")
 	if err != nil {

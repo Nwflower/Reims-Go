@@ -93,13 +93,10 @@ func viewerWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 		return result
 	case viewerWmFrame:
 		v.pending.Store(false)
-		bitmap, epoch := v.latest.Load(), v.move.Load()
-		if bitmap == nil || epoch%2 != 0 || bitmap.moveEpoch != epoch {
-			return 0
+		if v.acceptLatest() {
+			v.updateRegion()
+			viewerInvalidateRect.Call(hwnd, 0, 0)
 		}
-		v.bitmap = bitmap
-		v.updateRegion()
-		viewerInvalidateRect.Call(hwnd, 0, 0)
 	case viewerWmEnterSizeMove:
 		if v.move.Load()%2 == 0 {
 			v.move.Add(1)
@@ -205,7 +202,7 @@ func (v *nativeViewer) frameTag() uint64 {
 	if v.displayed != nil {
 		return v.displayed.tag
 	}
-	if first := v.latest.Load(); first != nil {
+	if first := v.bitmap; first != nil {
 		return first.tag
 	}
 	return 0

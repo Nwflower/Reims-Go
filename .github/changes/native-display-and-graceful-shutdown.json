@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "为托管型原生显示虚拟机（如 reims-vmm 图形窗口）打通无边框全屏切换、窗口聚焦与可配置退出热键支持，并将优雅关机请求与用户显式确认的强停流程分离，避免关机超时静默强杀客体。",
+  "en": "Enable borderless fullscreen toggling, display window focusing, and configurable exit hotkeys for hosted native-display VMs (such as reims-vmm graphical windows), and separate graceful ACPI shutdown requests from explicit session-verified forced stops so timeouts never silently kill guests."
+}

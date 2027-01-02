@@ -305,7 +305,7 @@ func TestPublishDataRootAtomicallyFencesOldGeneration(t *testing.T) {
 	a := &App{cfg: cfg1}
 	a.controlGen = 1
 
-	if err := a.publishDataRoot(cfg2, dataroot.Status{Dir: root2}); err != nil {
+	if err := a.publishDataRoot(cfg2, dataroot.Status{Dir: root2}, nil); err != nil {
 		t.Fatalf("publishDataRoot failed: %v", err)
 	}
 

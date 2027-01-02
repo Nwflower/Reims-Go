@@ -15,7 +15,7 @@ const MAX_LOG_LINES = 2000
 const ERROR_RE = /\b(error|failed|fatal|panic)\b/i
 const WARN_RE = /\bwarn(ing)?\b/i
 // Successful vGPU precision notes include the Metal selector's error: argument.
-const PRECISION_NOTE_PREFIX = /^(?:\[QEMU\] )?reims-vgpu: [\w:]+: metal2vulkan-runtime made it with a precision note \(metal2vulkan-degrade-[a-z0-9-]+\): /
+const PRECISION_NOTE_PREFIX = /^(?:\[(?:QEMU|FyRun)\] )?reims-vgpu: [\w:]+: metal2vulkan-runtime made it with a precision note \(metal2vulkan-degrade-[a-z0-9-]+\): /
 
 let nextId = 1
 
@@ -72,7 +72,57 @@ export function formatSelectedLogRows(rows: ReadonlyArray<{ ts: string; source: 
   )
 }
 
-export function appendLog(prev: LogLine[], line: LogLine): LogLine[] {
-  const next = [...prev, line]
-  return next.length > MAX_LOG_LINES ? next.slice(next.length - MAX_LOG_LINES) : next
+/** Capture every event, publish immutable snapshots only while visible. */
+export class LogBuffer {
+  private lines: LogLine[] = []
+  private cursor = 0
+  private open = false
+  private errors = 0
+  private timer?: number
+
+  constructor(private publish: (lines: LogLine[]) => void, private count: (errors: number) => void) {}
+
+  push(entry: LogEntry) {
+    const line = createLogLine(entry)
+    this.lines[this.cursor] = line
+    this.cursor = (this.cursor + 1) % MAX_LOG_LINES
+    if (!this.open) {
+      if (line.level !== 'error') return
+      this.errors++
+    }
+    if (this.timer === undefined) {
+      this.timer = window.setTimeout(() => {
+        this.timer = undefined
+        if (this.open) this.publish(this.snapshot())
+        else this.count(this.errors)
+      }, 75)
+    }
+  }
+
+  private snapshot() {
+    if (this.lines.length < MAX_LOG_LINES || !this.cursor) return this.lines.slice()
+    return this.lines.slice(this.cursor).concat(this.lines.slice(0, this.cursor))
+  }
+
+  setOpen(open: boolean) {
+    this.cancel()
+    this.open = open
+    this.errors = 0
+    this.count(0)
+    if (open) this.publish(this.snapshot())
+  }
+
+  clear() {
+    this.cancel()
+    this.lines = []
+    this.cursor = 0
+    this.errors = 0
+    this.count(0)
+    this.publish([])
+  }
+
+  cancel() {
+    if (this.timer !== undefined) window.clearTimeout(this.timer)
+    this.timer = undefined
+  }
 }

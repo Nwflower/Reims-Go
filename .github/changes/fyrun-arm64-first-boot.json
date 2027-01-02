@@ -1,0 +1,9 @@
+{
+  "group": "fixes",
+  "order": 61,
+  "authors": [
+    "Nwflower"
+  ],
+  "zh": "修复 FyRun ARM64 从 IPSW 还原后首次启动重复报错、重启仍加载旧配置和手动停止后又自动启动的问题。列表和详情显示苹果图标及已知的 macOS 版本，诊断包使用 fyrun.log。VM use 在客体重启后重置指针状态，并在无法直接键入中文时提示使用客体拼音输入法。还原后会临时保存稀疏磁盘副本，以便首次启动中断时恢复，完成后自动清理。",
+  "en": "Fix repeated startup errors, stale boot configuration and unwanted restarts after stopping an ARM64 FyRun VM restored from IPSW. Show an Apple icon and the recorded macOS version when available. Name the diagnostic log fyrun.log. Reset VM use pointer state after reboot and explain how to use Pinyin when direct Chinese typing is unavailable. A temporary sparse disk copy allows recovery from interrupted first boot and is removed after initialization."
+}

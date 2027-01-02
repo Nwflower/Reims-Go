@@ -6,6 +6,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/nativemode/displayctl"
 )
 
 type FullscreenHotkeyConfig struct {
@@ -35,7 +36,7 @@ func (a *App) GetFullscreenHotkey() FullscreenHotkeyStatus {
 	defer a.mu.Unlock()
 	return FullscreenHotkeyStatus{
 		Enabled:       a.cfg.FullscreenHotkeyEnabled,
-		Hotkey:        effectiveFullscreenHotkey(a.cfg.FullscreenHotkey),
+		Hotkey:        displayctl.EffectiveHotkey(a.cfg.FullscreenHotkey),
 		DefaultHotkey: host.DefaultFullscreenHotkey,
 		HookActive:    a.display.fullscreenHotkey.HookActive(),
 	}
@@ -51,7 +52,7 @@ func (a *App) SetFullscreenHotkey(req FullscreenHotkeyConfig) (FullscreenHotkeyS
 	}
 	if err := a.setPreference(func(cfg *config.Config) {
 		if req.Enabled != cfg.FullscreenHotkeyEnabled && strings.TrimSpace(req.Hotkey) == "" {
-			canonical = effectiveFullscreenHotkey(cfg.FullscreenHotkey)
+			canonical = displayctl.EffectiveHotkey(cfg.FullscreenHotkey)
 		}
 		cfg.FullscreenHotkeyEnabled = req.Enabled
 		cfg.FullscreenHotkey = canonical
@@ -62,14 +63,6 @@ func (a *App) SetFullscreenHotkey(req FullscreenHotkeyConfig) (FullscreenHotkeyS
 	a.syncFullscreenHotkeyTargets()
 	a.emitStateChanged()
 	return a.GetFullscreenHotkey(), nil
-}
-
-func effectiveFullscreenHotkey(raw string) string {
-	_, canonical, err := host.ParseFullscreenHotkey(raw)
-	if err != nil {
-		return host.DefaultFullscreenHotkey
-	}
-	return canonical
 }
 
 func (a *App) syncFullscreenHotkeyTargets() {
@@ -101,14 +94,25 @@ func (a *App) syncFullscreenHotkeyTargets() {
 }
 
 func (a *App) fullscreenHotkeyTargets(vms []driver.VMListItem, cached map[fullscreenHotkeyVM]bool) ([]host.IMETarget, map[fullscreenHotkeyVM]bool) {
+	a.mu.Lock()
+	router := a.driverRouter
+	a.mu.Unlock()
 	var targets []host.IMETarget
 	support := make(map[fullscreenHotkeyVM]bool, len(cached))
 	for _, vm := range vms {
-		pid := vm.RunningPID()
-		if pid == 0 || vm.Headless {
+		if vm.State != "running" || vm.Headless {
 			continue
 		}
-		target := host.IMETarget{VMName: vm.Name, VMDir: vm.Dir, PID: uint32(pid)}
+		if driver.IsHosted(vm.Capabilities) {
+			if target, ok := displayctl.ResolveHostedTarget(a.baseCtx(), router, vm); ok {
+				targets = append(targets, target)
+			}
+			continue
+		}
+		target, ok := displayctl.BuildLocalTarget(vm)
+		if !ok {
+			continue
+		}
 		key := fullscreenHotkeyVM{driverID: vm.DriverID, target: target}
 		supported, known := cached[key]
 		if !known {
@@ -137,18 +141,11 @@ func (a *App) onFullscreenHotkey(target host.IMETarget, hwnd uintptr) {
 		a.mu.Unlock()
 		return
 	}
-	for _, vm := range a.vm.lastVMs {
-		if vm.Name != target.VMName || vm.Dir != target.VMDir || vm.RunningPID() == 0 || vm.RunningPID() != int(target.PID) {
-			continue
-		}
-		a.mu.Unlock()
-		if !host.IsForegroundDisplayWindow(hwnd, target.PID) {
-			return
-		}
-		if _, err := a.ToggleVMFullscreen(vm.DriverID, target.VMName); err != nil {
-			a.emitVMLogForDriver(vm.DriverID, target.VMName, err.Error())
-		}
-		return
-	}
+	vms, router := append([]driver.VMListItem(nil), a.vm.lastVMs...), a.driverRouter
 	a.mu.Unlock()
+	if vm, ok := displayctl.MatchHotkeyTrigger(a.baseCtx(), router, vms, target, hwnd); ok {
+		if _, err := a.ToggleVMFullscreen(vm.DriverID, vm.Name); err != nil {
+			a.emitVMLogForDriver(vm.DriverID, vm.Name, err.Error())
+		}
+	}
 }

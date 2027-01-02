@@ -61,12 +61,12 @@ test('handleBridgePendingCreateError awaits refresh before pushing toast and ope
 test('resolveVMSettingsTarget prioritizes exact composite key and limits empty-driver fallback to macOS refs', () => {
   const macExplicit = { name: 'dev', driver_id: 'builtin.driver.reims-macos', state: 'stopped' }
   const macLegacy = { name: 'legacy-mac', driver_id: '', state: 'stopped' }
-  const linux = { name: 'dev', driver_id: 'reims.driver.linux-vmm', state: 'stopped' }
+  const linux = { name: 'dev', driver_id: 'reims.driver.linux-fyrun', state: 'stopped' }
   const list = [linux, macExplicit, macLegacy]
 
-  assert.equal(resolveVMSettingsTarget(list, 'reims.driver.linux-vmm:dev'), linux)
+  assert.equal(resolveVMSettingsTarget(list, 'reims.driver.linux-fyrun:dev'), linux)
   assert.equal(resolveVMSettingsTarget(list, 'builtin.driver.reims-macos:dev'), macExplicit)
   assert.equal(resolveVMSettingsTarget(list, 'builtin.driver.reims-macos:legacy-mac'), macLegacy)
-  assert.equal(resolveVMSettingsTarget(list, 'reims.driver.linux-vmm:legacy-mac'), undefined)
+  assert.equal(resolveVMSettingsTarget(list, 'reims.driver.linux-fyrun:legacy-mac'), undefined)
   assert.equal(resolveVMSettingsTarget(list, 'legacy-mac'), macLegacy)
 })

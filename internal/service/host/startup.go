@@ -1,5 +1,7 @@
 package host
 
+import "context"
+
 // Startup tracks the desktop client's launch. A nil Startup is a finished one.
 type Startup struct {
 	rootOpened chan struct{}
@@ -16,10 +18,29 @@ func (s *Startup) RootOpened() { close(s.rootOpened) }
 // Finish records that the drivers were published or failed to. Call it once.
 func (s *Startup) Finish() { close(s.finished) }
 
-// WaitRoot blocks until RootOpened.
-func (s *Startup) WaitRoot() {
-	if s != nil {
-		<-s.rootOpened
+// RootReady is the nonblocking gate for writes and event callbacks.
+func (s *Startup) RootReady() bool {
+	if s == nil {
+		return true
+	}
+	select {
+	case <-s.rootOpened:
+		return true
+	default:
+		return false
+	}
+}
+
+// WaitRoot returns false when startup was canceled before publication.
+func (s *Startup) WaitRoot(ctx context.Context) bool {
+	if s.RootReady() {
+		return true
+	}
+	select {
+	case <-s.rootOpened:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 

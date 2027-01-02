@@ -27,9 +27,9 @@ func TestArchiveActivationCanRetryWithoutImport(t *testing.T) {
 		exeExt = ".exe"
 	}
 	if err := w.AddFS(fstest.MapFS{
-		"manifest.json":                         {Data: []byte(`{"commit":"candidate"}`)},
-		"bin/reims-ctl" + exeExt:                {Data: []byte("ctl")},
-		"qemu/bin/qemu-system-x86_64" + exeExt:  {Data: []byte("qemu")},
+		"manifest.json":                        {Data: []byte(`{"commit":"candidate"}`)},
+		"bin/reims-ctl" + exeExt:               {Data: []byte("ctl")},
+		"qemu/bin/qemu-system-x86_64" + exeExt: {Data: []byte("qemu")},
 	}); err != nil {
 		t.Fatal(err)
 	}

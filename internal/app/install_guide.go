@@ -10,7 +10,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/installguide"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // getInstallGuideManager returns the active VM-window install guide manager
@@ -43,8 +42,8 @@ func (a *App) guidePreferences() (i18n.Locale, installguide.Theme) {
 	return i18n.EffectiveLocale(rawLoc), installguide.Theme(th)
 }
 
-func (a *App) bindGuideEvents(ctx context.Context) {
-	wailsRuntime.EventsOn(ctx, "reims:theme", func(data ...any) {
+func (a *App) bindGuideEvents() {
+	a.ui.Current().EventsOn("reims:theme", func(data ...any) {
 		if len(data) != 1 {
 			return
 		}
@@ -203,7 +202,7 @@ func (a *App) restoreManualInstallGuideFallback(driverID, vmName string) bool {
 		}
 	}
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return a.installGuideEnabled()
 }
 
@@ -422,7 +421,7 @@ func (a *App) buildInstallGuide(ctx context.Context, g installguide.Guide, d rei
 	// The panel may have been open across a shutdown. Re-list instead of
 	// using the poll cache before acting on a VM addressed by name.
 	checkBoot := func() error {
-		vms, err := a.listVMsInternal(ctx)
+		vms, err := recheckVMs(a, ctx)
 		if err != nil {
 			return err
 		}

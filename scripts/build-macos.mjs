@@ -64,7 +64,7 @@ try {
   }
   run('pnpm', ['--dir', 'frontend', 'run', skipFrontendInstall ? 'bundle' : 'build'])
   const client = path.join(directory, 'reims-go')
-  run('go', ['build', '-trimpath', '-tags', 'desktop,production', '-o', client, '.'])
+  run('go', ['build', '-trimpath', '-ldflags', '-s -w', '-tags', 'desktop,production', '-o', client, '.'])
   verifyClient(client)
   if (helper) fs.renameSync(helper, path.join(output, 'nivfold'))
   fs.renameSync(client, path.join(output, 'reims-go'))

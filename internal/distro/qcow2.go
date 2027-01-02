@@ -297,43 +297,43 @@ func copyQCOW2Clusters(ctx context.Context, src io.ReaderAt, fileSize uint64, ds
 				return err
 			}
 			l1Entry := binary.BigEndian.Uint64(batchSlice[relIdx*8 : (relIdx+1)*8])
-		l2Offset := l1Entry & qcow2L1OffsetMask
-		if l2Offset == 0 {
+			l2Offset := l1Entry & qcow2L1OffsetMask
+			if l2Offset == 0 {
+				if onProgress != nil {
+					done := min((l1Idx+1)*l2EntriesPerTable*hdr.ClusterSize, hdr.VirtualSize)
+					onProgress(int64(done), totalBytes)
+				}
+				continue
+			}
+			if l2Offset < hdr.ClusterSize || l2Offset%hdr.ClusterSize != 0 || l2Offset > fileSize || hdr.ClusterSize > fileSize-l2Offset {
+				return fmt.Errorf("%w: invalid L2 table offset 0x%x at L1[%d]", ErrQCOW2Corrupt, l2Offset, l1Idx)
+			}
+			if _, err := src.ReadAt(l2Raw, int64(l2Offset)); err != nil {
+				return fmt.Errorf("%w: read L2 table at 0x%x: %v", ErrQCOW2Corrupt, l2Offset, err)
+			}
+
+			for l2Idx := uint64(0); l2Idx < l2EntriesPerTable; l2Idx++ {
+				guestOffset := (l1Idx*l2EntriesPerTable + l2Idx) * hdr.ClusterSize
+				if guestOffset >= hdr.VirtualSize {
+					break
+				}
+				if l2Idx&63 == 0 {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+				}
+				copyLen := min(hdr.ClusterSize, hdr.VirtualSize-guestOffset)
+				l2Entry := binary.BigEndian.Uint64(l2Raw[l2Idx*8 : (l2Idx+1)*8])
+
+				if err := copyOneQCOW2Cluster(src, fileSize, dst, hdr, l2Entry, guestOffset, copyLen, clusterBuf, &compressedBuf); err != nil {
+					return err
+				}
+			}
+
 			if onProgress != nil {
 				done := min((l1Idx+1)*l2EntriesPerTable*hdr.ClusterSize, hdr.VirtualSize)
 				onProgress(int64(done), totalBytes)
 			}
-			continue
-		}
-		if l2Offset < hdr.ClusterSize || l2Offset%hdr.ClusterSize != 0 || l2Offset > fileSize || hdr.ClusterSize > fileSize-l2Offset {
-			return fmt.Errorf("%w: invalid L2 table offset 0x%x at L1[%d]", ErrQCOW2Corrupt, l2Offset, l1Idx)
-		}
-		if _, err := src.ReadAt(l2Raw, int64(l2Offset)); err != nil {
-			return fmt.Errorf("%w: read L2 table at 0x%x: %v", ErrQCOW2Corrupt, l2Offset, err)
-		}
-
-		for l2Idx := uint64(0); l2Idx < l2EntriesPerTable; l2Idx++ {
-			guestOffset := (l1Idx*l2EntriesPerTable + l2Idx) * hdr.ClusterSize
-			if guestOffset >= hdr.VirtualSize {
-				break
-			}
-			if l2Idx&63 == 0 {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-			}
-			copyLen := min(hdr.ClusterSize, hdr.VirtualSize-guestOffset)
-			l2Entry := binary.BigEndian.Uint64(l2Raw[l2Idx*8 : (l2Idx+1)*8])
-
-			if err := copyOneQCOW2Cluster(src, fileSize, dst, hdr, l2Entry, guestOffset, copyLen, clusterBuf, &compressedBuf); err != nil {
-				return err
-			}
-		}
-
-		if onProgress != nil {
-			done := min((l1Idx+1)*l2EntriesPerTable*hdr.ClusterSize, hdr.VirtualSize)
-			onProgress(int64(done), totalBytes)
-		}
 		}
 	}
 

@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
-	"sort"
+	"errors"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/service/vmuse"
 )
 
 // heldInputIdleTimeout bounds how long a plugin may leave a key or a pointer
@@ -25,143 +27,47 @@ var heldReleaseRetryTimeout = 30 * time.Second
 // that held the input may already be gone.
 const heldReleaseTimeout = 5 * time.Second
 
-// heldInputs is what one plugin currently holds in one guest. QEMU and a
-// driver's own console keep a pressed key or button down in the guest until a
-// release arrives, and that state does not depend on the connection, so the
-// host has to remember what it pressed and lift it when the plugin can no
-// longer do so.
-type heldInputs struct {
-	keys    map[string]bool
-	buttons map[string]bool
-	touched time.Time
-	timer   *time.Timer
-	// generation counts every change to this record. A release that finishes
-	// after the plugin pressed something new compares it with the generation it
-	// snapshotted, so it never deletes a press it did not lift.
-	generation uint64
-}
+type heldInputs = vmuse.Held
 
-// noteHeldKey records or forgets one key transition. code must already be a
-// QKeyCode.
-func (a *App) noteHeldKey(pluginID, vmKey, code string, down bool) {
-	a.hostAPI.heldMu.Lock()
-	defer a.hostAPI.heldMu.Unlock()
-	held := a.heldLocked(pluginID, vmKey)
-	if down {
-		held.keys[code] = true
-	} else {
-		delete(held.keys, code)
-	}
-	a.touchHeldLocked(pluginID, vmKey, held)
+func (a *App) noteHeldKey(id, key, code string, down bool, route ...consoleRoute) {
+	noteInput(a, id, key, code, false, down, route)
 }
-
-// noteHeldButton records or forgets one pointer button transition.
-func (a *App) noteHeldButton(pluginID, vmKey, button string, down bool) {
-	a.hostAPI.heldMu.Lock()
-	defer a.hostAPI.heldMu.Unlock()
-	held := a.heldLocked(pluginID, vmKey)
-	if down {
-		held.buttons[button] = true
-	} else {
-		delete(held.buttons, button)
-	}
-	a.touchHeldLocked(pluginID, vmKey, held)
+func (a *App) noteHeldButton(id, key, name string, down bool, route ...consoleRoute) {
+	noteInput(a, id, key, name, true, down, route)
 }
-
-// heldLocked returns the record for one plugin and VM, creating it when
-// needed. The caller holds computerUseHeldMu.
-func (a *App) heldLocked(pluginID, vmKey string) *heldInputs {
-	if a.hostAPI.computerUseHeld == nil {
-		a.hostAPI.computerUseHeld = map[string]map[string]*heldInputs{}
+func noteInput(a *App, id, key, name string, button, down bool, routes []consoleRoute) {
+	var release vmuse.ReleaseOnly
+	var b vmuse.Binding
+	if len(routes) > 0 {
+		b = routes[0].binding
 	}
-	byVM := a.hostAPI.computerUseHeld[pluginID]
-	if byVM == nil {
-		byVM = map[string]*heldInputs{}
-		a.hostAPI.computerUseHeld[pluginID] = byVM
-	}
-	held := byVM[vmKey]
-	if held == nil {
-		held = &heldInputs{keys: map[string]bool{}, buttons: map[string]bool{}}
-		byVM[vmKey] = held
-	}
-	return held
-}
-
-// touchHeldLocked marks the record as changed, drops it when it holds nothing
-// and rearms its idle timer otherwise. The caller holds computerUseHeldMu.
-func (a *App) touchHeldLocked(pluginID, vmKey string, held *heldInputs) {
-	held.generation++
-	held.touched = time.Now()
-	if len(held.keys)+len(held.buttons) == 0 {
-		a.pruneHeldLocked(pluginID, vmKey)
-		return
-	}
-	a.armHeldTimerLocked(pluginID, vmKey, held, heldInputIdleTimeout)
-}
-
-// armHeldTimerLocked replaces the record's timer with one that fires after d.
-// The caller holds computerUseHeldMu.
-func (a *App) armHeldTimerLocked(pluginID, vmKey string, held *heldInputs, d time.Duration) {
-	if held.timer != nil {
-		held.timer.Stop()
-	}
-	held.timer = time.AfterFunc(d, func() {
-		a.releaseHeldForVM(pluginID, vmKey)
-	})
-}
-
-// pruneHeldLocked drops a record that holds nothing, so an idle plugin leaves
-// no state behind. The caller holds computerUseHeldMu.
-func (a *App) pruneHeldLocked(pluginID, vmKey string) {
-	byVM := a.hostAPI.computerUseHeld[pluginID]
-	if byVM == nil {
-		return
-	}
-	if held := byVM[vmKey]; held != nil {
-		if held.timer != nil {
-			held.timer.Stop()
-			held.timer = nil
+	if down && len(routes) > 0 && routes[0].kind == consoleRouteQMP {
+		r := routes[0]
+		service := a.computerUseInternalService()
+		release = func(ctx context.Context, keys, buttons []string) error {
+			if err := r.guard.Identity(); err != nil {
+				return err
+			}
+			return service.ReleaseInputs(console.Bind(ctx, r.guard.Instance, r.guard.Identity), r.vm.Directory, keys, buttons)
 		}
-		delete(byVM, vmKey)
 	}
-	if len(byVM) == 0 {
-		delete(a.hostAPI.computerUseHeld, pluginID)
-	}
-}
+	h := &a.hostAPI
+	h.heldMu.Lock()
 
-// heldSnapshot returns what one plugin holds in one VM, sorted, with the
-// generation it was read at.
-func (a *App) heldSnapshot(pluginID, vmKey string) (keys, buttons []string, generation uint64) {
-	a.hostAPI.heldMu.Lock()
-	defer a.hostAPI.heldMu.Unlock()
-	byVM := a.hostAPI.computerUseHeld[pluginID]
-	if byVM == nil {
-		return nil, nil, 0
+	if h.computerUseHeld == nil {
+		h.computerUseHeld = vmuse.HeldMap{}
 	}
-	held := byVM[vmKey]
-	if held == nil {
-		return nil, nil, 0
+	ledger := vmuse.HeldMap(h.computerUseHeld)
+	retire := ledger.Note(id, key, name, button, down, release, b)
+	ledger.Arm(id, key, heldInputIdleTimeout, a.releaseHeldGeneration)
+	h.heldMu.Unlock()
+	if retire != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
+		defer cancel()
+		if err := retire(ctx); err != nil && !errors.Is(err, vmuse.ErrEnded) {
+			a.emitLog("plugin", "release_unconfirmed: "+key)
+		}
 	}
-	for code := range held.keys {
-		keys = append(keys, code)
-	}
-	for button := range held.buttons {
-		buttons = append(buttons, button)
-	}
-	sort.Strings(keys)
-	sort.Strings(buttons)
-	return keys, buttons, held.generation
-}
-
-// heldGeneration returns the record's current generation, or 0 when there is
-// no record.
-func (a *App) heldGeneration(pluginID, vmKey string) uint64 {
-	a.hostAPI.heldMu.Lock()
-	defer a.hostAPI.heldMu.Unlock()
-	if held := a.hostAPI.computerUseHeld[pluginID][vmKey]; held != nil {
-		return held.generation
-	}
-	return 0
 }
 
 // heldVMs lists the VMs one plugin currently holds input in.
@@ -175,69 +81,35 @@ func (a *App) heldVMs(pluginID string) map[string]bool {
 	return out
 }
 
-// dropHeld forgets the named keys and buttons of one plugin and VM. It is used
-// when the caller itself named what it lifted, so there is no snapshot to
-// compare with.
-func (a *App) dropHeld(pluginID, vmKey string, keys, buttons []string) {
-	a.hostAPI.heldMu.Lock()
-	defer a.hostAPI.heldMu.Unlock()
-	held := a.hostAPI.computerUseHeld[pluginID][vmKey]
-	if held == nil {
-		return
-	}
-	for _, code := range keys {
-		delete(held.keys, code)
-	}
-	for _, button := range buttons {
-		delete(held.buttons, button)
-	}
-	a.touchHeldLocked(pluginID, vmKey, held)
+func (a *App) dropHeld(id, key string, keys, buttons []string, instance ...vmuse.Binding) {
+	a.dropHeldIfGeneration(id, key, keys, buttons, 0, instance...)
 }
 
-// dropHeldIfGeneration forgets the named keys and buttons only when the record
-// has not changed since generation was read. A record that changed in the
-// meantime may hold a press this release did not lift, so it keeps everything
-// and its timer releases it later.
-func (a *App) dropHeldIfGeneration(pluginID, vmKey string, keys, buttons []string, generation uint64) bool {
+func (a *App) dropHeldIfGeneration(id, key string, keys, buttons []string, generation uint64, instance ...vmuse.Binding) bool {
 	a.hostAPI.heldMu.Lock()
 	defer a.hostAPI.heldMu.Unlock()
-	held := a.hostAPI.computerUseHeld[pluginID][vmKey]
-	if held == nil {
+	ledger := vmuse.HeldMap(a.hostAPI.computerUseHeld)
+	if len(instance) > 0 && !ledger[id][key].Matches(instance[0]) {
 		return false
 	}
-	if held.generation != generation {
+	if !ledger.Drop(id, key, keys, buttons, generation) {
 		return false
 	}
-	for _, code := range keys {
-		delete(held.keys, code)
-	}
-	for _, button := range buttons {
-		delete(held.buttons, button)
-	}
-	a.touchHeldLocked(pluginID, vmKey, held)
+	ledger.Arm(id, key, heldInputIdleTimeout, a.releaseHeldGeneration)
 	return true
 }
-
-// rearmHeld schedules another fallback release for a record whose release
-// failed while the VM is still running.
-func (a *App) rearmHeld(pluginID, vmKey string) {
+func (a *App) rearmHeld(id, key string, expected ...uint64) {
 	a.hostAPI.heldMu.Lock()
 	defer a.hostAPI.heldMu.Unlock()
-	held := a.hostAPI.computerUseHeld[pluginID][vmKey]
-	if held == nil || len(held.keys)+len(held.buttons) == 0 {
+	if r := a.hostAPI.computerUseHeld[id][key]; len(expected) > 0 && (r == nil || r.Generation != expected[0]) {
 		return
 	}
-	a.armHeldTimerLocked(pluginID, vmKey, held, heldReleaseRetryTimeout)
+	vmuse.HeldMap(a.hostAPI.computerUseHeld).Arm(id, key, heldReleaseRetryTimeout, a.releaseHeldGeneration)
 }
-
-// forgetHeld drops the record of one plugin and VM without touching the
-// guest. It is for a VM that is not running: nothing in a powered-off guest
-// can still be held, and a release sent later could lift a key the user is
-// pressing after the VM starts again.
-func (a *App) forgetHeld(pluginID, vmKey string) {
+func (a *App) forgetHeld(id, key string) {
 	a.hostAPI.heldMu.Lock()
 	defer a.hostAPI.heldMu.Unlock()
-	a.pruneHeldLocked(pluginID, vmKey)
+	vmuse.HeldMap(a.hostAPI.computerUseHeld).Forget(id, key)
 }
 
 // heldConsoleRoute resolves the console a held release has to go through. It
@@ -267,45 +139,32 @@ func (a *App) heldConsoleRoute(vmKey string) (consoleRoute, bool) {
 	return route, true
 }
 
-// releaseHeldForVM lifts everything one plugin still holds in one VM. It is the
-// fallback for a plugin that can no longer release: its process exited, its
-// scope was disposed, or it stopped calling. A VM that is not running has
-// nothing held, so its record is dropped instead of retried. A release that
-// fails while the VM is running keeps its record and is retried.
-func (a *App) releaseHeldForVM(pluginID, vmKey string) {
-	keys, buttons, generation := a.heldSnapshot(pluginID, vmKey)
-	if len(keys)+len(buttons) == 0 {
-		a.forgetHeld(pluginID, vmKey)
+// For QMP, an unknown identity must never fall through to a fresh route.
+func (a *App) releaseHeldForVM(id, key string) { a.releaseHeldGeneration(id, key, 0) }
+func (a *App) releaseHeldGeneration(id, key string, expected uint64) {
+	a.hostAPI.heldMu.Lock()
+	r := a.hostAPI.computerUseHeld[id][key]
+	if r == nil || expected != 0 && r.Generation != expected {
+		a.hostAPI.heldMu.Unlock()
 		return
 	}
-	route, ok := a.heldConsoleRoute(vmKey)
-	if !ok {
-		a.forgetHeld(pluginID, vmKey)
-		return
-	}
-	// The plugin may have pressed something since the snapshot; lifting now
-	// would undo that press, so wait for the record to settle instead.
-	if a.heldGeneration(pluginID, vmKey) != generation {
-		a.rearmHeld(pluginID, vmKey)
-		return
-	}
+	release := r.Release
+	keys, buttons, gen := vmuse.HeldMap(a.hostAPI.computerUseHeld).Snapshot(id, key)
+	a.hostAPI.heldMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), heldReleaseTimeout)
 	defer cancel()
-	if err := a.consoleRelease(ctx, route, keys, buttons); err != nil {
-		// The VM may have stopped while the release was in flight.
-		if _, stillRunning := a.heldConsoleRoute(vmKey); !stillRunning {
-			a.forgetHeld(pluginID, vmKey)
-			return
-		}
-		a.emitLog("plugin", "Could not release input held by "+pluginID+" in "+vmKey+": "+err.Error())
-		a.rearmHeld(pluginID, vmKey)
+	var err error
+	if release != nil {
+		err = release(ctx, keys, buttons)
+	} else if route, ok := a.heldConsoleRoute(key); ok && route.kind == consoleRouteDriver {
+		err = a.consoleRelease(ctx, route, keys, buttons)
+	}
+	if err != nil && !errors.Is(err, vmuse.ErrEnded) {
+		a.emitLog("plugin", "release_unconfirmed: "+key)
+		a.rearmHeld(id, key, gen)
 		return
 	}
-	if !a.dropHeldIfGeneration(pluginID, vmKey, keys, buttons, generation) {
-		// Something was pressed while the release was in flight. The record
-		// keeps it, and its timer lifts it if the plugin goes quiet again.
-		a.rearmHeld(pluginID, vmKey)
-	}
+	a.dropHeldIfGeneration(id, key, keys, buttons, gen)
 }
 
 // releaseHeldForPlugin lifts everything one plugin holds in any VM.

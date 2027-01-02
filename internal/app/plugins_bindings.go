@@ -43,11 +43,8 @@ type PluginUIContributions struct {
 func (a *App) getPluginMarket() *market.MarketClient {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.needsSetup {
-		// The first-run screen has not chosen a data folder yet (a.cfg holds
-		// only the default suggestion), so nothing may be cached or
-		// downloaded into it. A throwaway client keeps the index in memory;
-		// the first call after setup builds the real one.
+	if !a.dataRootUsableLocked() {
+		// Keep the index in memory until the data folder is writable.
 		return market.NewMarketClient(market.MarketClientOptions{HostVersion: version.Version})
 	}
 	if a.shell.pluginMarket != nil {
@@ -93,7 +90,7 @@ func (a *App) ListPlugins() []plugin.PluginInfo {
 	cfg := a.runtimeConfig()
 	reg := mgr.Registry()
 	infos := mgr.LocalizePluginInfos(reg.ListVisible())
-	active, _ := rt.ResolveActive(&cfg)
+	active, _ := macOSRuntime(&cfg)
 	if active == nil {
 		return infos
 	}
@@ -125,7 +122,7 @@ func (a *App) InstallPluginArchive(archivePath string) (*plugin.PluginInfo, erro
 	}
 	info, err := mgr.InstallLocalArchive(context.Background(), archivePath, plugin.PackageInstallOptions{})
 	if err == nil {
-		a.emitStateChanged()
+		a.emitStateChangedScope("plugins")
 	}
 	return info, err
 }
@@ -137,7 +134,7 @@ func (a *App) LinkPluginDev(dir string) (*plugin.PluginInfo, error) {
 	}
 	info, err := mgr.LinkDev(context.Background(), dir)
 	if err == nil {
-		a.emitStateChanged()
+		a.emitStateChangedScope("plugins")
 	}
 	return info, err
 }
@@ -181,6 +178,9 @@ func (a *App) GetPluginSettings(pluginID, vmKey string) map[string]any {
 	if mgr == nil {
 		return map[string]any{}
 	}
+	if pluginID == builtin.IDGuestTools {
+		vmKey = builtin.GuestSettingsKey(mgr, vmKey)
+	}
 	return mgr.GetSettings(pluginID, vmKey, true)
 }
 
@@ -189,7 +189,35 @@ func (a *App) SetPluginSettings(pluginID, vmKey string, values map[string]any) e
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
-	return mgr.SetDeclaredSettings(pluginID, vmKey, values)
+	return setDeclaredSettings(a, mgr, pluginID, vmKey, values)
+}
+
+func setDeclaredSettings(a *App, mgr *plugin.Manager, pluginID, key string, values map[string]any) error {
+	if _, changed := values[builtin.IntegrationSetting]; pluginID != builtin.IDGuestTools || !changed {
+		return mgr.SetDeclaredSettings(pluginID, key, values)
+	}
+	ref, ok := driver.ParseVMRef(driver.NormalizeVMKey(key))
+	if !ok || ref.DriverID != driver.BuiltinReimsMacOSDriverID {
+		return errors.New("invalid Guest Tools VM")
+	}
+	state := guestState(a, ref.Name)
+	state.choiceMu.Lock()
+	defer state.choiceMu.Unlock()
+	switch values[builtin.IntegrationSetting] {
+	case false, "false":
+		state.SetDisabling(true)
+		defer state.SetDisabling(false)
+	}
+	err := builtin.SaveGuestChoice(mgr, ref.Name, values)
+	if errors.Is(err, builtin.ErrGuestRevocationPending) {
+		a.mu.Lock()
+		srv, current := a.guestTools, a.pluginMgr == mgr
+		a.mu.Unlock()
+		if current && srv != nil {
+			srv.UnregisterVM(ref.Key())
+		}
+	}
+	return err
 }
 
 func (a *App) GetVMPluginSettings(vmKey string) map[string]map[string]any {
@@ -198,6 +226,9 @@ func (a *App) GetVMPluginSettings(vmKey string) map[string]map[string]any {
 		return map[string]map[string]any{}
 	}
 	out := mgr.GetAllVMSettings(vmKey)
+	if _, ok := out[builtin.IDGuestTools]; ok {
+		out[builtin.IDGuestTools] = mgr.GetSettings(builtin.IDGuestTools, builtin.GuestSettingsKey(mgr, vmKey), true)
+	}
 	if strings.TrimSpace(vmKey) == "" {
 		return out
 	}
@@ -253,6 +284,11 @@ func (a *App) InvokePluginCommand(pluginID, commandID string, args map[string]an
 	if mgr == nil {
 		return nil, errors.New("plugin manager not initialized")
 	}
+	if mgr.Registry().IsActive(pluginID) {
+		if out, handled, err := a.fyRunCommand(pluginID, commandID, args); handled {
+			return out, err
+		}
+	}
 	return mgr.Registry().InvokeCommand(context.Background(), pluginID, commandID, args)
 }
 
@@ -271,7 +307,7 @@ func (a *App) SetActiveTheme(themeID, schemeID string) error {
 	}
 	err := mgr.SetActiveTheme(themeID, schemeID)
 	if err == nil {
-		a.emitStateChanged()
+		a.emitStateChangedScope("plugins")
 	}
 	return err
 }
@@ -281,7 +317,11 @@ func (a *App) SaveCustomThemeScheme(scheme plugin.CustomThemeScheme) error {
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
-	return mgr.SaveCustomThemeScheme(scheme)
+	err := mgr.SaveCustomThemeScheme(scheme)
+	if err == nil {
+		a.emitStateChangedScope("plugins")
+	}
+	return err
 }
 
 func (a *App) DeleteCustomThemeScheme(schemeID string) error {
@@ -289,7 +329,11 @@ func (a *App) DeleteCustomThemeScheme(schemeID string) error {
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
-	return mgr.DeleteCustomThemeScheme(schemeID)
+	err := mgr.DeleteCustomThemeScheme(schemeID)
+	if err == nil {
+		a.emitStateChangedScope("plugins")
+	}
+	return err
 }
 
 // InspectPluginArchive runs the unified static security scanner on a local .zip
@@ -468,7 +512,7 @@ func (a *App) installMarketPlugin(pluginID, ver string, includeAlpha bool) (*plu
 		},
 	})
 	if err == nil {
-		a.emitStateChanged()
+		a.emitStateChangedScope("plugins")
 	}
 	return info, err
 }

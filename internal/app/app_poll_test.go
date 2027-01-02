@@ -3,8 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -12,6 +17,187 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 )
+
+type slowPollDriver struct {
+	appSecondDriver
+	startsAt []time.Time
+	cancel   context.CancelFunc
+}
+
+func (d *slowPollDriver) List(context.Context) ([]driver.VMInfo, error) {
+	d.startsAt = append(d.startsAt, time.Now())
+	if len(d.startsAt) == 1 {
+		time.Sleep(2 * pollSteady)
+	} else {
+		d.cancel()
+	}
+	return nil, errors.New("slow listing failed")
+}
+
+func TestSlowVMPollWaitsFullInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		d := &slowPollDriver{appSecondDriver: appSecondDriver{id: "test.slow"}, cancel: cancel}
+		p := vmPoller{a: newDisplayTestApp(t, d)}
+		timer := time.NewTimer(pollBusy)
+		defer timer.Stop()
+		p.run(ctx, timer)
+		if gap := d.startsAt[1].Sub(d.startsAt[0]) - 2*pollSteady; gap != pollSteady {
+			t.Fatalf("idle time after slow tick = %s, want %s", gap, pollSteady)
+		}
+	})
+}
+
+// Run the production loop with no timer tick due. Only a pending wake can
+// refresh subscriptions and publish a new interval.
+func consumePollWake(t *testing.T, a *App) {
+	t.Helper()
+	if len(a.pollWake) == 0 {
+		t.Fatal("missing inventory wake")
+	}
+	a.vm.pollInterval = 0
+	ctx, cancel := context.WithCancel(t.Context())
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	p := vmPoller{a: a, guides: a.newGuideTracker()}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.run(ctx, timer)
+	}()
+	defer func() { cancel(); <-done }()
+	waitFor(t, "poll after wake", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.vm.pollInterval > 0
+	})
+}
+
+type countingPollDriver struct {
+	appSecondDriver
+	lists int
+}
+
+func (d *countingPollDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
+	d.lists++
+	return d.appSecondDriver.List(ctx)
+}
+
+func TestIdlePollCacheFollowsInterval(t *testing.T) {
+	d := &countingPollDriver{appSecondDriver: appSecondDriver{id: "test.idle"}}
+	a := newDisplayTestApp(t, d)
+	a.cfg.DataRoot = t.TempDir()
+	a.pollWake = make(chan struct{}, 1)
+	a.vm.dirs.Wake = a.wakePoll
+	t.Cleanup(a.vm.dirs.Close)
+	check := func(age time.Duration, want int) {
+		t.Helper()
+		a.vm.lastVMsAt = time.Now().Add(-age)
+		if _, err := a.polledVMs(t.Context()); err != nil || d.lists != want {
+			t.Fatalf("age %s: %d lists, want %d, err=%v", age, d.lists, want, err)
+		}
+	}
+	a.wakePoll()
+	consumePollWake(t, a)
+	check(12*time.Second, 1)
+	check(14*time.Second, 2)
+	if runtime.GOOS != "windows" {
+		return
+	}
+	for _, dir := range []string{"data/reims-ctl/vms", "data/stambha/vms", "vms", "linux", "android"} {
+		if err := os.MkdirAll(filepath.Join(a.cfg.DataRoot, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.wakePoll()
+	consumePollWake(t, a)
+	check(14*time.Second, 3)
+	check(32*time.Second, 3)
+	check(34*time.Second, 4)
+	a.vm.lastVMsAt = time.Now()
+	a.wakePoll()
+	if _, err := a.polledVMs(t.Context()); err != nil || d.lists != 5 {
+		t.Fatalf("wake failed to invalidate cache: %d lists, err=%v", d.lists, err)
+	}
+}
+
+func TestCompletedOverlaysUseCurrentPollIndex(t *testing.T) {
+	a := &App{}
+	a.sessions.completedOverlays = make(map[string]completedOverlayEntry)
+	var rows []driver.VMListItem
+	var keep []string
+	for i := range 100 {
+		id, name := fmt.Sprintf("test.driver.%d", i), "shared"
+		key := vmKeyForDriver(id, name)
+		pid := i + 1
+		entry := completedOverlayEntry{driverID: id, vmName: name, pid: uint32(pid)}
+		row := driver.VMListItem{DriverID: id, Name: name, State: "running", PID: &pid}
+		switch i % 6 {
+		case 0:
+			keep = append(keep, key)
+		case 1:
+			entry.pid = 0
+			keep = append(keep, key)
+		case 2:
+			entry.pid++
+		case 3:
+			row.State = "stopped"
+		case 4:
+			row.PID = nil
+		case 5:
+			a.sessions.completedOverlays[key] = entry
+			continue
+		}
+		a.sessions.completedOverlays[key] = entry
+		rows = append(rows, row)
+	}
+	change := a.recordVMList(rows)
+	// A wake can invalidate the cache between recording and overlay cleanup.
+	a.wakePoll()
+	a.syncAgentSessionsOnPoll(change.live, time.Now(), a.vm.observed)
+	if len(a.sessions.completedOverlays) != len(keep) {
+		t.Fatalf("retained %d overlays, want %d", len(a.sessions.completedOverlays), len(keep))
+	}
+	for _, key := range keep {
+		if !a.isCompletedOverlay(key) {
+			t.Errorf("removed live overlay %q", key)
+		}
+	}
+}
+
+func TestStalePollDoesNotDismissNewerCompletedOverlay(t *testing.T) {
+	a := &App{}
+	const (
+		drvID  = "test.driver"
+		vmName = "restarted"
+	)
+	key := vmKeyForDriver(drvID, vmName)
+	oldPID, newPID := 1001, 2002
+	pollSampledAt := time.Now()
+	change := a.recordVMList([]driver.VMListItem{{DriverID: drvID, Name: vmName, State: "running", PID: &oldPID}})
+
+	// A concurrent restart finishes and creates a completed overlay after pollSampledAt.
+	a.sessions.completedOverlays = map[string]completedOverlayEntry{
+		key: {
+			driverID:    drvID,
+			vmName:      vmName,
+			pid:         uint32(newPID),
+			completedAt: pollSampledAt.Add(10 * time.Millisecond),
+		},
+	}
+	a.syncAgentSessionsOnPoll(change.live, pollSampledAt, a.vm.observed)
+	if !a.isCompletedOverlay(key) {
+		t.Fatal("stale poll dismissed a completed overlay created after the poll sample")
+	}
+
+	// A newer poll that observes the VM stopped clears the overlay as expected.
+	stopped := a.recordVMList([]driver.VMListItem{{DriverID: drvID, Name: vmName, State: "stopped"}})
+	a.syncAgentSessionsOnPoll(stopped.live, pollSampledAt.Add(time.Second), a.vm.observed)
+	if a.isCompletedOverlay(key) {
+		t.Fatal("newer poll did not clear completed overlay for stopped VM")
+	}
+}
 
 func TestPolledVMsReusesFreshPoll(t *testing.T) {
 	pid := 42

@@ -226,31 +226,12 @@ func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.Sta
 	if vmstart.Headless(ctx) {
 		return driver.StartResult{}, errors.New("headless mode is not supported by the Apple Virtualization driver")
 	}
-	if err := startIntents(req); err != nil {
-		return driver.StartResult{}, err
-	}
+	reportStartIntents(req)
 	bounds, err := d.probe(ctx)
 	if err != nil {
 		return driver.StartResult{}, err
 	}
 	return driver.StartResult{}, d.start(ctx, req.Ref.Name, bounds)
-}
-
-func startIntents(req driver.StartRequest) error {
-	for _, intent := range req.Intents {
-		if intent.BlockReason != "" {
-			return errors.New(intent.BlockReason)
-		}
-		if len(intent.Args)+len(intent.Env)+len(intent.ClearKeys)+len(intent.PostStart) != 0 {
-			return fmt.Errorf("plugin %q requested startup changes unsupported by Apple virtualization", intent.PluginID)
-		}
-		for _, warning := range intent.Warnings {
-			if _, err := fmt.Fprintln(orDiscard(req.Stderr), warning); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func (d *Driver) start(ctx context.Context, name string, bounds resourceBounds) error {

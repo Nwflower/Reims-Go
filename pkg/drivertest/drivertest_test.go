@@ -321,7 +321,12 @@ func TestHelperSidecar(t *testing.T) {
 			return fn(req, raw)
 		})
 	}
-	handle("driver/list", func(nameReq, json.RawMessage) (any, error) { return map[string]any{"vms": e.list()}, nil })
+	handle("driver/list", func(nameReq, json.RawMessage) (any, error) {
+		if got := srv.InitInfo().PluginAPI; got != pluginsdk.PluginAPIVersion {
+			return nil, fmt.Errorf("driver test host advertised pluginApi %q, want %q", got, pluginsdk.PluginAPIVersion)
+		}
+		return map[string]any{"vms": e.list()}, nil
+	})
 	handle("driver/show", func(r nameReq, _ json.RawMessage) (any, error) { return e.show(r.Name) })
 	handle("driver/validateCreate", func(_ nameReq, raw json.RawMessage) (any, error) {
 		var req CreateRequest

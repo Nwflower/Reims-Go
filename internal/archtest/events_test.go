@@ -32,7 +32,8 @@ func TestFrontendEventsMatch(t *testing.T) {
 		ast.Inspect(s.file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.SelectorExpr:
-				if n.Sel.Name == "EventsEmit" && s.rel != "internal/app/events.go" {
+				if n.Sel.Name == "EventsEmit" && s.rel != "internal/app/events.go" &&
+					s.rel != "internal/uihost/session.go" && s.rel != "internal/uihost/wailsadapter/wailsadapter.go" {
 					t.Errorf("%s calls EventsEmit: use App.emit", s.rel)
 				}
 			case *ast.BasicLit:

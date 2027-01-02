@@ -12,6 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/service/guestlink"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -155,8 +156,16 @@ func PrepareProvision[T ~struct {
 	if err := o.Validate(); err != nil {
 		return "", err
 	}
+	var staged guesttools.VMConfig
+	build := func() (string, error) {
+		path, err := o.Build()
+		if err != nil {
+			return path, err
+		}
+		return path, guesttools.RecordProvision(path, staged)
+	}
 	if !o.InstallTools {
-		return o.Build()
+		return build()
 	}
 	var srv *guesttools.Server
 	var port int
@@ -165,23 +174,31 @@ func PrepareProvision[T ~struct {
 		srv, port, err = o.Bridge()
 		if err != nil {
 			o.Log("Warning: skipped Guest Tools in REIMSPROV because Guest Tools bridge is unavailable: " + err.Error())
-			return o.Build()
+			return build()
 		}
 		if port <= 0 {
 			o.Log("Warning: skipped Guest Tools in REIMSPROV because Guest Tools bridge port is unavailable.")
-			return o.Build()
+			return build()
 		}
 	}
-	cfg, err := guesttools.LoadOrCreateVMConfig(o.Dir, o.Name, o.SharedDir, port)
+	cfg, err := guestlink.Stage(srv, o.Dir, o.Name, o.SharedDir, port)
 	if err != nil {
 		o.Log("Warning: could not stage Guest Tools in REIMSPROV: " + err.Error())
-		return o.Build()
+		return build()
+	}
+	staged = cfg
+	for _, file := range guesttools.ToolsProvisionFiles(cfg) {
+		*files = append(*files, T(file))
+	}
+	path, err := build()
+	if err != nil {
+		return path, err
+	}
+	if err := guestlink.CommitStage(o.Dir, cfg); err != nil {
+		return path, err
 	}
 	if srv != nil && o.Register != nil {
 		o.Register(srv, cfg)
 	}
-	for _, file := range guesttools.ToolsProvisionFiles(cfg) {
-		*files = append(*files, T(file))
-	}
-	return o.Build()
+	return path, nil
 }

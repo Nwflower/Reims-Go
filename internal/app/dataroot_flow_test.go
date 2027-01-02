@@ -2,13 +2,16 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/config"
@@ -163,6 +166,73 @@ func TestReadOnlyFolderSkipsCaptureProbe(t *testing.T) {
 	}
 }
 
+func TestCompleteSetupRejectsFrozenOrPublishedRoot(t *testing.T) {
+	for _, mode := range []string{"published", "quit", "migration", "frozen source", "frozen target"} {
+		t.Run(mode, func(t *testing.T) {
+			source, target := t.TempDir(), t.TempDir()
+			location := filepath.Join(t.TempDir(), "location.json")
+			t.Setenv("REIMS_GO_LOCATION_FILE", location)
+			a := &App{cfg: &config.Config{DataRoot: source}, needsSetup: mode != "published"}
+			switch mode {
+			case "quit":
+				a.shell.quitMode = "update"
+			case "migration":
+				a.shell.migratingData = true
+			case "frozen source", "frozen target":
+				root := source
+				if mode == "frozen target" {
+					root = target
+				}
+				thaw, err := config.FreezeVMAdmission(t.Context(), root, "test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer thaw()
+			}
+			if err := a.CompleteSetup(target); err == nil || a.cfg.DataRoot != source || a.shell.dataRootGen != 0 {
+				t.Fatalf("published forbidden target: %v", err)
+			}
+			if _, err := os.Stat(location); !os.IsNotExist(err) {
+				t.Fatal("changed location")
+			}
+		})
+	}
+}
+
+func TestRelocationHoldsBothRootAdmissions(t *testing.T) {
+	t.Setenv("REIMS_CTL_CONFIG_DIR", "")
+	source, target := t.TempDir(), t.TempDir()
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(t.TempDir(), "location.json"))
+	cfg := &config.Config{DataRoot: target}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	_, want := writeMovedVMRegistry(t, source, target)
+	a := &App{cfg: &config.Config{DataRoot: source}}
+	err := a.publishDataRoot(cfg, dataroot.Open(target, version.Version), func() {
+		for _, root := range []string{source, target} {
+			if thaw, err := config.TryFreezeVMAdmission(root, "during relocation"); !errors.Is(err, config.ErrVMAdmissionFrozen) {
+				if thaw != nil {
+					thaw()
+				}
+				t.Fatal("relocation lost admission", err)
+			}
+		}
+		a.relocateRegisteredVMs(target, source)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRegisteredVMDir(t, target, want)
+	for _, root := range []string{source, target} {
+		thaw, err := config.TryFreezeVMAdmission(root, "after relocation")
+		if err != nil {
+			t.Fatal(err)
+		}
+		thaw()
+	}
+}
+
 func TestSetDataRoot_RelocatesMovedVMRegistry(t *testing.T) {
 	t.Setenv("REIMS_CTL_CONFIG_DIR", "")
 	base := t.TempDir()
@@ -187,14 +257,35 @@ func TestSetDataRoot_RelocatesMovedVMRegistry(t *testing.T) {
 	_, newVMDir := writeMovedVMRegistry(t, oldRoot, newRoot)
 
 	a := &App{
-		cfg:  &config.Config{DataRoot: oldRoot, Locale: "zh-CN"},
-		root: dataroot.Open(oldRoot, version.Version),
+		cfg:      &config.Config{DataRoot: oldRoot, Locale: "zh-CN"},
+		root:     dataroot.Open(oldRoot, version.Version),
+		pollWake: make(chan struct{}, 1),
 	}
+	a.vm.dirs.Wake = a.wakePoll
+	t.Cleanup(a.vm.dirs.Close)
+	if err := os.MkdirAll(datamigrate.VMRoot(oldRoot), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a.vm.dirs.Refresh(a.dataRootUsable, a.currentDataRoot)
 	noopASLR := func(context.Context, string, string) error { return nil }
 	if err := a.setDataRoot(newRoot, noopASLR); err != nil {
 		t.Fatalf("setDataRoot: %v", err)
 	}
 	assertRegisteredVMDir(t, newRoot, newVMDir)
+	if runtime.GOOS == "windows" {
+		if err := os.Rename(oldRoot, filepath.Join(base, "retired")); err != nil {
+			t.Fatal(err)
+		}
+		drainWake(a.pollWake)
+		if err := os.Mkdir(filepath.Join(datamigrate.VMRoot(newRoot), "external"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-a.pollWake:
+		case <-time.After(3 * time.Second):
+			t.Fatal("new root did not wake the inventory poll")
+		}
+	}
 }
 
 func TestOpenDataRoot_RepairsPreviouslySelectedVMRegistry(t *testing.T) {

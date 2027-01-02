@@ -62,7 +62,10 @@ func TestLegacyOwnerPreventsCoreStartup(t *testing.T) {
 		"unreachable after takeover": {},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := Run(id, nil, w, false, func() { t.Fatal("started another desktop") })
+			err := Run(id, nil, w, false, func() { t.Fatal("started another desktop") }, func() string {
+				t.Fatal("prepared WebView2 while a legacy desktop owns the mutex")
+				return ""
+			})
 			if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 				t.Fatalf("got %v", err)
 			}

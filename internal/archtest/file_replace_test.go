@@ -36,6 +36,7 @@ var renameOwners = map[string]bool{
 	"internal/selfupdate/selfupdate.go":               true, // running executable
 	"pkg/atomicfile/retry_other.go":                   true, // atomicfile replacement implementation (D5)
 	"pkg/atomicfile/retry_windows.go":                 true, // atomicfile replacement implementation (D5)
+	"webview_windows.go":                              true, // WebView2 user data directory migration
 }
 
 func TestSmallFilesAreReplacedThroughAtomicfile(t *testing.T) {

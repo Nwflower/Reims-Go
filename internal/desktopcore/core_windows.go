@@ -119,7 +119,7 @@ func reserveLegacy(id string, focus chan<- struct{}) (func(), error) {
 
 // Run owns the instance through shutdown. In particular, closing the
 // instance releases any committed update's native recovery/session locks.
-func Run(id string, icon []byte, launch appwindow.WindowArgs, isolated bool, releaseStartup func()) (result error) {
+func Run(id string, icon []byte, launch appwindow.WindowArgs, isolated bool, releaseStartup func(), prepareWebview func() string) (result error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var lock *corectl.InstanceLock
@@ -145,7 +145,7 @@ func Run(id string, icon []byte, launch appwindow.WindowArgs, isolated bool, rel
 		defer func() { result = errors.Join(result, lock.Close()) }()
 	}
 	a, h := app.New(icon, launch)
-	m := newManager(ctx, a, h)
+	m := newManager(ctx, a, h, prepareWebview)
 	if !launch.Background {
 		// Native driver probes have process lifetime. They cannot be canceled
 		// and must never hold up the UI job, tray or instance lock on exit.

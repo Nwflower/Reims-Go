@@ -24,7 +24,7 @@ $settings = @{
     HTTP_PROXY = 'http://127.0.0.1:0'
     HTTPS_PROXY = 'http://127.0.0.1:0'
     NO_PROXY = ''
-    # The Wails loader uses APPDATA for its default WebView2 profile.
+    # Isolate both AppData roots; REIMS_GO_FIRST_RUN places its WebView2 profile next to REIMS_GO_LOCATION_FILE.
     APPDATA = (Join-Path $scratch 'roaming')
     LOCALAPPDATA = (Join-Path $scratch 'local')
 }
@@ -194,6 +194,14 @@ try {
     foreach ($file in @($location, (Join-Path $dataRoot 'reims-go.json'))) {
         $saved = Get-Content -Raw -Encoding UTF8 -LiteralPath $file | ConvertFrom-Json
         if ($saved.data_root -cne $dataRoot) { throw "Unexpected data folder in $file" }
+    }
+    $isolatedWebview = Join-Path $scratch 'webview2\EBWebView'
+    if (!(Test-Path -LiteralPath $isolatedWebview)) {
+        throw "Expected isolated WebView2 profile at $isolatedWebview"
+    }
+    $legacyRoamingProfile = Join-Path $settings.APPDATA (Split-Path -Leaf $Executable)
+    if (Test-Path -LiteralPath $legacyRoamingProfile) {
+        throw "Unexpected legacy per-executable WebView2 folder in APPDATA: $legacyRoamingProfile"
     }
     $passed = $true
 } finally {

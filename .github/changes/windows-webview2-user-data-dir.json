@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["ELDment"],
+  "zh": "固定 Windows 版 WebView2 用户数据目录到 LocalAppData 下的统一位置，避免每次升级或重命名客户端都在 AppData\\Roaming 中遗留同名 .exe 文件夹并丢失界面偏好设置，同时在升级后自动复制迁移最近状态并保留旧目录副本。",
+  "en": "Pin the Windows WebView2 user data directory to a single location under LocalAppData so client updates and renamed builds no longer leave per-executable .exe folders in AppData\\Roaming or reset UI preferences, while automatically copying the latest legacy profile and preserving legacy folders."
+}

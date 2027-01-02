@@ -16,7 +16,7 @@ import (
 func TestWindowConfiguration(t *testing.T) {
 	s := &Shell{}
 	a := &app.App{}
-	opts := s.options(nil, a)
+	opts := s.options(nil, a, "")
 	if opts.SingleInstanceLock != nil || len(opts.Bind) != 1 || opts.Bind[0] != a || opts.AssetServer.Handler == nil {
 		t.Fatal("invalid view ownership")
 	}
@@ -26,6 +26,16 @@ func TestWindowConfiguration(t *testing.T) {
 	}
 	if opts.OnStartup == nil || opts.OnDomReady == nil || opts.OnBeforeClose == nil || opts.OnShutdown == nil || opts.Windows.OnSuspend == nil || opts.Windows.OnResume == nil {
 		t.Fatal("missing lifecycle callback")
+	}
+	const wantPath = `C:\Users\demo\AppData\Local\reims-go\webview2`
+	optsWithPath := s.options(nil, a, wantPath)
+	if optsWithPath.Windows.WebviewUserDataPath != wantPath {
+		t.Fatalf("default Windows WebviewUserDataPath = %q, want %q", optsWithPath.Windows.WebviewUserDataPath, wantPath)
+	}
+	custom := &Shell{Windows: &windows.Options{Theme: windows.Dark}}
+	customOpts := custom.options(nil, a, wantPath)
+	if customOpts.Windows.WebviewUserDataPath != wantPath {
+		t.Fatalf("custom Windows WebviewUserDataPath = %q, want %q", customOpts.Windows.WebviewUserDataPath, wantPath)
 	}
 }
 

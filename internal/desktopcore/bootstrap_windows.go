@@ -17,7 +17,7 @@ const UIArg = "--desktop-ui"
 func readBootstrap(in io.ReadCloser) (uishell.Credentials, error) {
 	defer in.Close()
 	var c uishell.Credentials
-	if err := json.NewDecoder(io.LimitReader(in, 4096)).Decode(&c); err != nil ||
+	if err := json.NewDecoder(io.LimitReader(in, 8192)).Decode(&c); err != nil ||
 		c.Core.PID != os.Getppid() || c.Core.PID <= 0 || c.Core.CreateTime100ns <= 0 ||
 		c.Token == (coreipc.Token{}) || c.AssetToken == (coreipc.Token{}) || c.Token == c.AssetToken {
 		return uishell.Credentials{}, coreipc.ErrAuth

@@ -25,16 +25,19 @@ import (
 const closeTimeout = 2 * time.Second
 
 type manager struct {
-	ctx     context.Context
-	quit    context.CancelFunc
-	app     *app.App
-	hooks   app.Lifecycle
-	bridge  corehost.Bridge
-	session atomic.Pointer[uihost.Session]
+	ctx            context.Context
+	quit           context.CancelFunc
+	app            *app.App
+	hooks          app.Lifecycle
+	prepareWebview func() string
+	bridge         corehost.Bridge
+	session        atomic.Pointer[uihost.Session]
 
 	// Only launchers take this lock. Neither RPCs nor the reaper need it.
-	mu      sync.Mutex
-	current *generation
+	mu              sync.Mutex
+	current         *generation
+	webviewPrepared bool
+	webviewPath     string
 }
 
 type generation struct {
@@ -48,9 +51,9 @@ type generation struct {
 	done     chan struct{}
 }
 
-func newManager(parent context.Context, a *app.App, h app.Lifecycle) *manager {
+func newManager(parent context.Context, a *app.App, h app.Lifecycle, prepareWebview func() string) *manager {
 	ctx, quit := context.WithCancel(parent)
-	m := &manager{ctx: ctx, quit: quit, app: a, hooks: h}
+	m := &manager{ctx: ctx, quit: quit, app: a, hooks: h, prepareWebview: prepareWebview}
 	h.Core.Quit = quit
 	h.Core.OnSuspend, h.Core.OnResume = h.OnSuspend, h.OnResume
 	h.Core.AcquireVMMutation = config.AcquireVMMutation
@@ -92,6 +95,13 @@ func (m *manager) EnsureUI() error {
 	if err := m.ctx.Err(); err != nil {
 		return err
 	}
+	if !m.webviewPrepared && m.prepareWebview != nil {
+		m.webviewPath = m.prepareWebview()
+		m.webviewPrepared = true
+	}
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
 	g, err := m.launch()
 	if err != nil {
 		return fmt.Errorf("start desktop UI: %w", err)
@@ -115,7 +125,10 @@ func (m *manager) launch() (*generation, error) {
 		return nil, err
 	}
 	g := &generation{job: job, attached: make(chan struct{}), exited: make(chan struct{}), closing: make(chan struct{}), done: make(chan struct{})}
-	c := uishell.Credentials{Core: coreipc.Peer{PID: int(id.PID), CreateTime100ns: id.CreateTime100ns}}
+	c := uishell.Credentials{
+		Core:                coreipc.Peer{PID: int(id.PID), CreateTime100ns: id.CreateTime100ns},
+		WebviewUserDataPath: m.webviewPath,
+	}
 	c.Token.Generate()
 	c.AssetToken.Generate()
 	m.bridge.AssetToken = c.AssetToken

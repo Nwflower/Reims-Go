@@ -29,10 +29,11 @@ import (
 
 // Credentials must be inherited privately, never parsed from command-line flags.
 type Credentials struct {
-	Endpoint   string
-	Token      coreipc.Token
-	AssetToken coreipc.Token
-	Core       coreipc.Peer
+	Endpoint            string
+	Token               coreipc.Token
+	AssetToken          coreipc.Token
+	Core                coreipc.Peer
+	WebviewUserDataPath string `json:"WebviewUserDataPath,omitempty"`
 }
 
 type Shell struct {
@@ -96,10 +97,10 @@ func (s *Shell) Run(ctx context.Context, credentials Credentials, assets fs.FS) 
 		return err
 	}
 	defer s.Close()
-	return wails.Run(s.options(assets, proxy))
+	return wails.Run(s.options(assets, proxy, credentials.WebviewUserDataPath))
 }
 
-func (s *Shell) options(assets fs.FS, proxy *app.App) *options.App {
+func (s *Shell) options(assets fs.FS, proxy *app.App, webviewUserDataPath string) *options.App {
 	opts := &options.App{
 		Title: "Reims-Go", Width: 1280, Height: 820, MinWidth: 960, MinHeight: 640,
 		Frameless:        !host.Platform().NativeTitleBar,
@@ -138,6 +139,9 @@ func (s *Shell) options(assets fs.FS, proxy *app.App) *options.App {
 		opts.Windows = s.Windows
 		opts.Windows.OnSuspend = func() { s.suspend(true) }
 		opts.Windows.OnResume = func() { s.suspend(false) }
+	}
+	if webviewUserDataPath != "" && opts.Windows != nil {
+		opts.Windows.WebviewUserDataPath = webviewUserDataPath
 	}
 	return opts
 }

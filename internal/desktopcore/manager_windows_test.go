@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,6 +110,9 @@ func testView() error {
 	if err != nil {
 		return err
 	}
+	if want := os.Getenv("TEST_EXPECT_WEBVIEW_PATH"); want != "" && c.WebviewUserDataPath != want {
+		return fmt.Errorf("WebviewUserDataPath = %q, want %q", c.WebviewUserDataPath, want)
+	}
 	if _, err = os.Stdin.Stat(); err == nil {
 		return errors.New("bootstrap left open")
 	}
@@ -163,7 +167,7 @@ func fixture(t *testing.T) (*manager, <-chan *uihost.Session) {
 		attached <- session
 		return session
 	}
-	m := newManager(t.Context(), a, h)
+	m := newManager(t.Context(), a, h, nil)
 	// Exercise the same WindowHide signal as App.beforeClose without installing
 	// a real system tray icon on the test machine.
 	m.hooks.OnBeforeClose = func(ctx context.Context) bool { m.bridge.WindowHide(ctx); return true }
@@ -483,4 +487,90 @@ func TestStuckViewBoundedClose(t *testing.T) {
 	}
 	m.app.QuitApp()
 	receive(t, m.ctx.Done())
+}
+
+func TestWebviewPreparePropagateAndPreserveLegacyThroughReady(t *testing.T) {
+	t.Run("prepares once and propagates path across reopens through ready", func(t *testing.T) {
+		wantPath := filepath.Join(t.TempDir(), "webview2")
+		t.Setenv("TEST_EXPECT_WEBVIEW_PATH", wantPath)
+
+		m, attached := fixture(t)
+		var prepareCalls atomic.Int32
+		m.prepareWebview = func() string {
+			prepareCalls.Add(1)
+			return wantPath
+		}
+
+		if err := m.EnsureUI(); err != nil {
+			t.Fatal(err)
+		}
+		receive(t, attached)
+		if readEvent(t, m) != "ready" {
+			t.Fatal("missing first renderer")
+		}
+		if prepareCalls.Load() != 1 {
+			t.Fatalf("prepareWebview calls = %d, want 1", prepareCalls.Load())
+		}
+
+		// Closing to tray and reopening must reuse the prepared path without re-preparing.
+		old := m.current
+		m.app.RequestClose()
+		receive(t, old.done)
+
+		if err := m.EnsureUI(); err != nil {
+			t.Fatal(err)
+		}
+		receive(t, attached)
+		if readEvent(t, m) != "ready" {
+			t.Fatal("missing second renderer")
+		}
+		if prepareCalls.Load() != 1 {
+			t.Fatalf("prepareWebview calls after reopen = %d, want 1", prepareCalls.Load())
+		}
+	})
+
+	t.Run("rollback writes new preferences then re-upgrade reaches ready without deleting legacy copy", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "local", "reims-go", "webview2")
+		targetPref := filepath.Join(target, "EBWebView", "Default", "Preferences")
+		if err := os.MkdirAll(filepath.Dir(targetPref), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(targetPref, []byte(`{"theme":"v1"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate rolling back to an older executable and writing newer preferences there.
+		legacyPref := filepath.Join(root, "roaming", "reims-go-v0.3.1-windows-amd64.exe", "EBWebView", "Default", "Preferences")
+		if err := os.MkdirAll(filepath.Dir(legacyPref), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(legacyPref, []byte(`{"theme":"rollback-new-pref"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Setenv("TEST_EXPECT_WEBVIEW_PATH", target)
+		m, attached := fixture(t)
+		m.prepareWebview = func() string { return target }
+
+		if err := m.EnsureUI(); err != nil {
+			t.Fatal(err)
+		}
+		receive(t, attached)
+		if readEvent(t, m) != "ready" {
+			t.Fatal("missing upgraded renderer")
+		}
+
+		gotLegacy, err := os.ReadFile(legacyPref)
+		if err != nil {
+			t.Fatalf("legacy profile written during rollback must remain intact after Ready: %v", err)
+		}
+		if string(gotLegacy) != `{"theme":"rollback-new-pref"}` {
+			t.Fatalf("legacy rollback preferences = %q, want %q", string(gotLegacy), `{"theme":"rollback-new-pref"}`)
+		}
+		gotTarget, err := os.ReadFile(targetPref)
+		if err != nil || string(gotTarget) != `{"theme":"v1"}` {
+			t.Fatalf("target preferences = %q (err=%v), want %q", string(gotTarget), err, `{"theme":"v1"}`)
+		}
+	})
 }

@@ -398,10 +398,6 @@ export function OpenDataRootFolder() {
   return window['go']['app']['App']['OpenDataRootFolder']();
 }
 
-export function OpenProcessorScheduling() {
-  return window['go']['app']['App']['OpenProcessorScheduling']();
-}
-
 export function OpenQQGroup() {
   return window['go']['app']['App']['OpenQQGroup']();
 }

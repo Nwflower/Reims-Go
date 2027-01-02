@@ -133,7 +133,7 @@ interface Props {
   onDiskChanged?: () => void
   onOpenAffinity?: () => void
   affinityVersion?: number
-  /** Re-probe the host, e.g. after Windows' processor scheduling may have changed. */
+  /** Re-probe the host after settings changes that affect host diagnostics. */
   onHostChanged?: () => void
   onToast: (toast: ToastInput) => void
   onClose: () => void
@@ -173,7 +173,6 @@ export const SettingsModal: React.FC<Props> = ({
   } = useVMHardwareForm(vmIdentity, base, FIELDS)
   const [err, setErr] = useState('')
   const [affinityStatus, setAffinityStatus] = useState<VMAffinityStatus | null>(null)
-  const [openingSched, setOpeningSched] = useState(false)
   const [forceCustomRes, setCustomRes] = useState(false)
   const [customLog, setCustomLog] = useState(!!form.log_level && !(LOG_LEVELS as readonly string[]).includes(form.log_level))
 
@@ -248,18 +247,6 @@ export const SettingsModal: React.FC<Props> = ({
       .catch((e) => console.warn('[settings] GetVMAffinity failed:', e))
     return () => { active = false }
   }, [driverID, detail.name, running, affinityVersion, affinitySupported])
-
-  const openScheduling = async () => {
-    setOpeningSched(true)
-    try {
-      await api.OpenProcessorScheduling()
-      onHostChanged?.()
-    } catch (e) {
-      setErr(parseAppError(e).summary)
-    } finally {
-      setOpeningSched(false)
-    }
-  }
 
   const handleSave = async () => {
     if (busy || display.isBusy() || timezone.isWriting() || !changedCount || localBlock) return
@@ -353,8 +340,8 @@ export const SettingsModal: React.FC<Props> = ({
     compute: (
       <ComputeSettingsPane
         locale={locale} host={host} detail={detail} form={form} base={base}
-        irqOpt={irqOpt} affinityStatus={affinityStatus} openingSched={openingSched}
-        onOpenAffinity={affinitySupported ? onOpenAffinity : undefined} onOpenScheduling={() => void openScheduling()}
+        irqOpt={irqOpt} affinityStatus={affinityStatus}
+        onOpenAffinity={affinitySupported ? onOpenAffinity : undefined}
         dirty={dirty} issueOf={issueOf} rowProps={rowProps} set={set}
       />
     ),

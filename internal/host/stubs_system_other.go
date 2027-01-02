@@ -89,15 +89,6 @@ func ApplyQEMUASLR(_, _ string) error { return errors.New("QEMU ASLR requires Wi
 
 func SyncQEMUASLR(ctx context.Context, _, _ string) error { return ctx.Err() }
 
-// ErrElevationDeclined: the person said no at the UAC prompt.
-var ErrElevationDeclined = errors.New("UAC prompt declined")
-
-func probeProcessorScheduling() string { return "" }
-
-func OpenPerformanceOptionsElevated() error {
-	return fmt.Errorf("processor scheduling is a Windows setting (current OS: %s)", runtime.GOOS)
-}
-
 func DetectHostTimezone() string {
 	if tz := os.Getenv("TZ"); tz != "Local" && ValidateIANATimezone(tz) {
 		return tz

@@ -185,16 +185,6 @@ export const HostView: React.FC<Props> = ({
       onAction: caps.hypervisor_boot && virtualization.canEnable ? () => setConfirmHypervisorEnable(true) : undefined,
     })
   }
-  if (adviceFlags.processorScheduling) {
-    advices.push({
-      id: 'sched',
-      icon: 'sparkles',
-      title: tr('optSchedTitle'),
-      desc: tr('optSchedNowPrograms'),
-      actionLabel: tr('optSchedOpen'),
-      onAction: () => { api.OpenProcessorScheduling().catch((e) => onError(tr('failGeneric'), e)) },
-    })
-  }
   if (adviceFlags.defenderExclusion) {
     advices.push({
       id: 'defender',

@@ -7,6 +7,9 @@ import (
 	"unicode/utf8"
 )
 
+// ErrElevationDeclined: the person said no at the UAC prompt.
+var ErrElevationDeclined = errors.New("UAC prompt declined")
+
 // The closed set of elevated actions a plugin may ask the host to run. The
 // host runs a fixed command for each; plugins never supply command lines.
 const (

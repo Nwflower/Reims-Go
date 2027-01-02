@@ -34,8 +34,7 @@ var (
 	procRegQueryValueExW = advapi32.NewProc("RegQueryValueExW")
 	procRegCloseKey      = advapi32.NewProc("RegCloseKey")
 
-	shell32           = syscall.NewLazyDLL("shell32.dll")
-	procShellExecuteW = shell32.NewProc("ShellExecuteW")
+	shell32 = syscall.NewLazyDLL("shell32.dll")
 )
 
 const (
@@ -43,6 +42,7 @@ const (
 	keyRead                        = 0x20019
 	regSZ                          = 1
 	regExpandSZ                    = 2
+	regDWORD                       = 4
 	regMultiSZ                     = 7
 	processSetInformation          = 0x0200
 	processQueryLimitedInformation = 0x1000
@@ -251,7 +251,6 @@ func inspectHardware(dataRoot string) Report {
 	rep.DisplayPresets, rep.RecommendedResolution = RecommendDisplayPresets(rep.PrimaryDisplay)
 	rep.HiDPIAdvice = HiDPIAdvice(rep.PrimaryDisplay, rep.DisplayPresets)
 	rep.FullscreenHiDPI = FullscreenStartsHiDPI(rep.PrimaryDisplay)
-	rep.ProcessorScheduling = probeProcessorScheduling()
 	rep.Audio = ProbeAudio()
 	return rep
 }
@@ -632,4 +631,28 @@ func regReadString(root uintptr, subKey, valueName string) (string, bool) {
 	}
 	// For REG_MULTI_SZ, take the first NUL-terminated entry (64-bit Vulkan ICD JSON).
 	return strings.TrimSpace(syscall.UTF16ToString(buf)), true
+}
+
+func regReadDWORD(root uintptr, subKey, valueName string) (uint32, bool) {
+	sk, err := syscall.UTF16PtrFromString(subKey)
+	if err != nil {
+		return 0, false
+	}
+	var hKey uintptr
+	if r, _, _ := procRegOpenKeyExW.Call(root, uintptr(unsafe.Pointer(sk)), 0, keyRead, uintptr(unsafe.Pointer(&hKey))); r != 0 {
+		return 0, false
+	}
+	defer procRegCloseKey.Call(hKey)
+	vn, err := syscall.UTF16PtrFromString(valueName)
+	if err != nil {
+		return 0, false
+	}
+	var typ uint32
+	var v uint32
+	size := uint32(unsafe.Sizeof(v))
+	r, _, _ := procRegQueryValueExW.Call(hKey, uintptr(unsafe.Pointer(vn)), 0, uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&v)), uintptr(unsafe.Pointer(&size)))
+	if r != 0 || typ != regDWORD {
+		return 0, false
+	}
+	return v, true
 }

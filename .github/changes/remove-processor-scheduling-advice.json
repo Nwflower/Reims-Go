@@ -1,0 +1,7 @@
+{
+  "authors": ["Nwflower"],
+  "group": "removals",
+  "order": 100,
+  "zh": "移除建议将 Windows 处理器调度改为「后台服务」的提示与入口；之前照建议改过的用户可在 Windows「性能选项 › 高级 › 处理器计划」里选回「程序」",
+  "en": "Remove the recommendation and shortcut to switch Windows processor scheduling to Background services; users who changed it previously can switch back to Programs in Windows Performance Options > Advanced > Processor scheduling"
+}

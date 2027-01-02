@@ -36,7 +36,7 @@ func RemoteAppMethods() []string {
 		"InstallRuntimeOnline", "InvokePluginCommand", "LinkPluginDev", "ListAutoInstallers",
 		"ListDistributions", "ListDrivers", "ListInstallers", "ListNetworkAdapters",
 		"ListOfflineReleases", "ListPhysicalInstallDisks", "ListPlugins", "ListRemoteRuntimes",
-		"ListSnapshots", "MigrateDataRoot", "OpenDataRootFolder", "OpenProcessorScheduling",
+		"ListSnapshots", "MigrateDataRoot", "OpenDataRootFolder",
 		"OpenQQGroup", "OpenSSHTerminal", "OpenSharedFolder", "OpenURL", "OpenVMEndpoint",
 		"OpenVMFolder", "OpenVSCodeSSH", "OpenWindowsCoreIsolation", "OpenWindowsSecurityExclusions",
 		"OptimizeVMDisk", "PanelBridgeCall", "PauseAgentSession", "PeekPluginMarket", "PickDirectory",

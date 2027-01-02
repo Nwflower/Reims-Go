@@ -33,7 +33,6 @@ func inspectHardware(dataRoot string) Report {
 		PrimaryDisplay:        primary,
 		RecommendedResolution: rec,
 		DisplayPresets:        presets,
-		ProcessorScheduling:   probeProcessorScheduling(),
 		Audio:                 ProbeAudio(),
 	}
 	inspectPlatformResources(&report)

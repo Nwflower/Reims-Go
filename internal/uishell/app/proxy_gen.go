@@ -601,10 +601,6 @@ func (a *App) OpenDataRootFolder() error {
 	return a.call("OpenDataRootFolder", []any{}, nil)
 }
 
-func (a *App) OpenProcessorScheduling() error {
-	return a.call("OpenProcessorScheduling", []any{}, nil)
-}
-
 func (a *App) OpenQQGroup() error {
 	return a.call("OpenQQGroup", []any{}, nil)
 }

@@ -68,7 +68,6 @@ export function hostCapabilities(host?: HostPlatform): HostCapabilities {
     credentials: windows ? 'dpapi' : mac ? 'keychain' : linux ? 'secret_service' : 'unsupported',
     cpu_affinity: windows,
     performance_cores: windows,
-    processor_scheduling: windows,
     hypervisor_boot: whpx,
     defender: windows,
     native_menu: mac,

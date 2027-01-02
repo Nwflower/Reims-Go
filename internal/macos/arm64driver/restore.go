@@ -396,6 +396,14 @@ func runRestoreHelper(ctx context.Context, helperExe, ipswPath, vmDir string, di
 		_, _ = io.Copy(io.Discard, outPipe)
 	}
 	waitErr := cmd.Wait()
+	// A canceled helper is killed, so its exit status says nothing useful.
+	if ctx.Err() != nil && waitErr != nil {
+		err := ctx.Err()
+		if gotReceipt {
+			err = errors.Join(errRestoreKeepDir, err)
+		}
+		return RestoreReceipt{}, err
+	}
 	if scanErr != nil {
 		err := fmt.Errorf("read reims-restore output: %w", scanErr)
 		if waitErr != nil {

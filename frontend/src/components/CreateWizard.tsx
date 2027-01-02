@@ -3,7 +3,7 @@ import React, { useState } from 'react'
 import { type I18nKey, t } from '../i18n'
 import { driverRunnerReady, isMacOSDriver } from '../lib/endpoints'
 import { defaultGuestDriver } from '../lib/guestDrivers'
-import { taskDetail, taskStopAction, taskTitle } from '../lib/tasks'
+import { taskDetail, taskStep, taskStopAction, taskTitle } from '../lib/tasks'
 import type {
   AutoInstallerProviderView, AutoInstallStartRequest, CreateOpts, DriverSummary, HostReport, Locale, ProvisionRequest, Task,
 } from '../types'
@@ -84,19 +84,19 @@ export const CreateWizard: React.FC<Props> = ({
         dismissable={!driverCreating && !slaConfirmOpen}
         onClose={onClose}
       >
+        {restoreTask && (
+          <div className="notice wizard-restore-progress">
+            <div className="hstack">
+              <span role="status">{taskTitle(locale, restoreTask)}</span>
+              {restoreTask.percent >= 0 && <span className="mono tnum">{Math.round(restoreTask.percent)}%</span>}
+            </div>
+            <progress aria-label={taskTitle(locale, restoreTask)} max={100} value={restoreTask.percent >= 0 ? restoreTask.percent : undefined} />
+            <div className="muted">{[taskStep(locale, restoreTask), taskDetail(restoreTask)].filter(Boolean).join(' · ') || tr('creatingPreparing')}</div>
+          </div>
+        )}
         <div className="dialog-body v2-wiz-body">
           {!runnerReady && !driverCreating && <div className="notice notice-warn" role="status">{tr('diagFindingNivfoldDesc')}</div>}
           {err && <div className="notice notice-error" role="alert">{err}</div>}
-          {restoreTask && (
-            <div className="notice wizard-restore-progress">
-              <div className="hstack">
-                <span role="status">{taskTitle(locale, restoreTask)}</span>
-                {restoreTask.percent >= 0 && <span className="mono tnum">{Math.round(restoreTask.percent)}%</span>}
-              </div>
-              <progress aria-label={taskTitle(locale, restoreTask)} max={100} value={restoreTask.percent >= 0 ? restoreTask.percent : undefined} />
-              <div className="muted">{[restoreTask.step, taskDetail(restoreTask)].filter(Boolean).join(' · ') || tr('creatingPreparing')}</div>
-            </div>
-          )}
 
           <div key={step} className="step-anim">
             {step === 1 || !legacyDriver ? (

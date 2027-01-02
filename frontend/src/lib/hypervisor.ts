@@ -51,12 +51,14 @@ export function hasHypervisorBlockingWork(
 
 export function buildHypervisorSettingsView(
   locale: Locale,
-  host: Pick<HostReport, 'whpx' | 'pending_hypervisor_boot' | 'hypervisor_boot_launch' | 'hvci_enabled' | 'vbs_running'>,
+  host: Pick<HostReport, 'whpx' | 'pending_hypervisor_boot' | 'hypervisor_boot_launch' | 'hvci_enabled' | 'vbs_running'>
+    & Partial<Pick<HostReport, 'capabilities' | 'os' | 'arch'>>,
   config: Pick<Config, 'enable_hypervisor_switch'>,
   hasBlockingWork: boolean,
 ): HypervisorSettingsView {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
-  const supported = host.whpx !== 'unsupported'
+  const supported = Boolean(host.whpx) && host.whpx !== 'unsupported'
+    && (host.capabilities?.hypervisor_boot ?? true)
   const gateEnabled = supported && Boolean(config.enable_hypervisor_switch)
   const pending = host.pending_hypervisor_boot === 'auto' || host.pending_hypervisor_boot === 'off'
     ? host.pending_hypervisor_boot

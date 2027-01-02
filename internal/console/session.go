@@ -143,6 +143,10 @@ func (s *Session) PointerAvailable() error {
 // of a fresh dial before sending a single release-only report.
 func (s *Session) Release(ctx context.Context, keys, buttons []string, verify func() error) error {
 	_ = s.conn.Close()
+	fy, isFyRun := fyRunConn(s.conn)
+	if isFyRun {
+		fy.identity = verify
+	}
 	if !s.releaseBy.IsZero() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, s.releaseBy)
@@ -154,15 +158,17 @@ func (s *Session) Release(ctx context.Context, keys, buttons []string, verify fu
 	if err := verify(); err != nil {
 		return err
 	}
-	dial := s.manager.dial
-	if dial == nil {
-		dial = func(ctx context.Context, dir string) (qmpSession, error) {
-			return qmp.Dial(ctx, "unix", (qmp.SocketLocation{Directory: dir}).Resolve())
-		}
+	if isFyRun {
+		// A new RPC connection is opened for each transition. Retain the
+		// original endpoint and pointer coordinates across recovery.
+		return qmp.ReleaseInputs(fy.recovery(ctx), keys, buttons)
 	}
-	conn, err := dial(ctx, s.dir)
+	conn, err := s.manager.dialSession(ctx, s.dir)
 	if err != nil {
 		return err
+	}
+	if _, changed := conn.(*fyRunSession); changed {
+		return errors.New("console transport changed during release")
 	}
 	_, _, err = runSession(ctx, conn, true, false, func(c qmpSession) error {
 		if err := verify(); err != nil {
@@ -221,6 +227,7 @@ func (m *Manager) boundInput(ctx context.Context, dir string, b binding, mouse b
 			}
 		}()
 		send := qmp.SendKey
+		fy, isFyRun := fyRunConn(c)
 		if mouse {
 			send = qmp.MouseButton
 		}
@@ -231,6 +238,12 @@ func (m *Manager) boundInput(ctx context.Context, dir string, b binding, mouse b
 			if down {
 				if err := b.check(ctx); err != nil {
 					return err
+				}
+				if isFyRun && !mouse {
+					// A rejected local code was never put on the wire.
+					if _, err := fy.client.HIDUsage(k); err != nil {
+						return err
+					}
 				}
 				held[k] = true
 			}

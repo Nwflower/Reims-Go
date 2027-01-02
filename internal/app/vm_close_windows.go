@@ -3,47 +3,40 @@
 package app
 
 import (
-	"slices"
+	"cmp"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/tray"
 )
 
 func (a *App) confirmVMWindowClose(name string) {
-	if _, pending := a.shell.vmClosePrompts.LoadOrStore(name, struct{}{}); pending {
+	ctx := a.baseCtx()
+	rows, err := recheckVMs(a, ctx)
+	ref, pid := vmsvc.CloseTarget(rows, name)
+	if err != nil || pid <= 0 {
 		return
 	}
-	defer a.shell.vmClosePrompts.Delete(name)
-	ctx := a.baseCtx()
-	pid := a.cachedVMPID(name)
 	owner := host.ProcessDisplayWindow(uint32(pid))
 	if owner == 0 {
-		pid = a.findRunningVMPID(ctx, name)
-		owner = host.ProcessDisplayWindow(uint32(pid))
+		return
 	}
-	if owner == 0 {
-		a.emitVMLog(name, "Could not locate the VM display window for close confirmation")
+	vm, err := a.resolveVMInfo(ref.DriverID, ref.Name)
+	if err != nil {
+		return
+	}
+	if _, pending := a.shell.vmClosePrompts.LoadOrStore(ref.Key(), struct{}{}); pending {
 		return
 	}
 	a.mu.Lock()
-	loc := i18n.EffectiveLocale(a.cfg.Locale)
-	theme := a.shell.themeMode
+	loc, theme := i18n.EffectiveLocale(a.cfg.Locale), a.shell.themeMode
 	a.mu.Unlock()
-
-	ref := driver.NewVMRef("", name)
-	canSuspend := false
-	if vm, err := a.resolveVMInfo("", name); err == nil {
-		ref = vm.Ref()
-		canSuspend = slices.Contains(vm.Capabilities, driver.CapSuspend)
-	}
-	label := strings.TrimSpace(a.getVMNote(ref.DriverID, ref.Name))
-	if label == "" {
-		label = ref.Name
-	}
-	choice, err := host.ConfirmVMClose(ctx, owner, label, loc, theme, canSuspend)
+	label := cmp.Or(strings.TrimSpace(a.getVMNote(ref.DriverID, ref.Name)), ref.Name)
+	choice, err := host.ConfirmVMClose(ctx, owner, label, loc, theme, driver.HasCapability(vm.Capabilities, driver.CapSuspend), vm.DriverData["fyrun_q35"] == true)
+	a.shell.vmClosePrompts.Delete(ref.Key())
 	if err != nil {
 		a.emitVMLogForDriver(ref.DriverID, ref.Name, err.Error())
 		return
@@ -51,17 +44,15 @@ func (a *App) confirmVMWindowClose(name string) {
 	if choice == host.VMCloseCancel {
 		return
 	}
-	vms, err := recheckVMs(a, ctx)
-	if err != nil {
-		a.emitVMLogForDriver(ref.DriverID, ref.Name, err.Error())
+	rows, err = recheckVMs(a, ctx)
+	if _, current := vmsvc.CloseTarget(rows, name); err != nil || current != pid {
 		return
 	}
-	if current := runningPIDByName(vms, ref.Name); current == 0 || current != pid {
-		return
-	}
+	action := tray.ActStop
 	if choice == host.VMCloseSuspend {
-		a.trayVMAction(ref.DriverID, ref.Name, tray.ActSuspend)
-	} else {
-		a.trayVMAction(ref.DriverID, ref.Name, tray.ActStop)
+		action = tray.ActSuspend
+	} else if choice == host.VMCloseForce {
+		action = tray.ActForceStop
 	}
+	a.trayVMAction(ref.DriverID, ref.Name, action)
 }

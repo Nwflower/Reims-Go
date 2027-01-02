@@ -38,7 +38,7 @@ func agentIPCFilePath(dataRoot string) string {
 
 func cmdProbeVMM(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("probe-vmm", flag.ContinueOnError)
-	vmmExe := fs.String("vmm-exe", "", "path to reims-vmm executable")
+	vmmExe := fs.String("vmm-exe", "", "path to fyrun executable")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -447,16 +447,16 @@ func (h *cliHostOps) RelaunchWails(ctx context.Context) error {
 
 func cmdRun(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	runtimeKind := fs.String("runtime", "reims-vmm", "runtime adapter (reims-vmm|qemu)")
+	runtimeKind := fs.String("runtime", "fyrun", "runtime adapter (fyrun|qemu)")
 	dataRoot := fs.String("data-root", "", "Reims data root directory")
 	handoffProofPath := fs.String("handoff-proof", "", "path to single-use Wails handoff admission proof (required)")
 	handoffAckPipe := fs.String("handoff-ack-pipe", "", "optional shell handoff ACK IPC endpoint")
 	handoffAckTicket := fs.String("handoff-ack-ticket", "", "optional 256-bit handoff ACK ticket")
 	vmName := fs.String("vm-name", "", "VM name")
 	vmDir := fs.String("vm-dir", "", "VM working directory")
-	vmmExe := fs.String("vmm-exe", "", "path to reims-vmm or QEMU executable")
+	vmmExe := fs.String("vmm-exe", "", "path to fyrun or QEMU executable")
 	vmmSHA256 := fs.String("vmm-sha256", "", "optional 64-hex SHA-256 of --vmm-exe (mandatory with --load-state)")
-	configPath := fs.String("config", "", "path to reims-vmm.json (for reims-vmm runtime)")
+	configPath := fs.String("config", "", "path to fyrun.json (for fyrun runtime)")
 	qmpNetwork := fs.String("qmp-network", "unix", "QMP transport network for qemu runtime (unix|tcp)")
 	qmpAddr := fs.String("qmp-addr", "", "QMP socket/address (for qemu runtime)")
 	qemuArgsJSON := fs.String("qemu-args-json", "", "path to JSON array of QEMU launch arguments (required for --runtime=qemu)")
@@ -477,6 +477,10 @@ func cmdRun(args []string, out io.Writer) error {
 	root := strings.TrimSpace(*dataRoot)
 	if root == "" || strings.TrimSpace(*vmmExe) == "" {
 		return errors.New("--data-root and --vmm-exe are required")
+	}
+	rtKind := strings.ToLower(strings.TrimSpace(*runtimeKind))
+	if rtKind != "" && rtKind != "fyrun" && rtKind != "qemu" {
+		return fmt.Errorf("unsupported --runtime %q (expected fyrun or qemu)", *runtimeKind)
 	}
 
 	proof, err := handoff.ConsumeHandoffProof(*handoffProofPath, root)
@@ -547,7 +551,7 @@ func cmdRun(args []string, out io.Writer) error {
 	name := strings.TrimSpace(*vmName)
 	dir := strings.TrimSpace(*vmDir)
 
-	switch strings.ToLower(strings.TrimSpace(*runtimeKind)) {
+	switch rtKind {
 	case "qemu":
 		if strings.TrimSpace(*qmpAddr) == "" {
 			return errors.New("--qmp-addr is required for --runtime=qemu")
@@ -584,9 +588,9 @@ func cmdRun(args []string, out io.Writer) error {
 		})
 		defer qa.Close()
 		rtAdapter = qa
-	default:
+	case "", "fyrun":
 		if strings.TrimSpace(*configPath) == "" {
-			return errors.New("--config is required for --runtime=reims-vmm")
+			return errors.New("--config is required for --runtime=fyrun")
 		}
 		rawCfg, err := os.ReadFile(*configPath)
 		if err != nil {
@@ -628,6 +632,8 @@ func cmdRun(args []string, out io.Writer) error {
 		})
 		defer va.Close()
 		rtAdapter = va
+	default:
+		return fmt.Errorf("unsupported --runtime %q (expected fyrun or qemu)", *runtimeKind)
 	}
 
 	hostOps := &cliHostOps{

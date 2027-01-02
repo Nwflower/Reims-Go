@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/downloader"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/fetch"
@@ -17,6 +18,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
+	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
@@ -27,6 +29,26 @@ import (
 )
 
 const pluginInitTimeout = 30 * time.Second
+
+func fyRunConsole(endpoint string) console.FyRunClient {
+	return fyrun.ConsoleClient{Endpoint: endpoint}
+}
+
+func newComputerUseService(resolve func(context.Context, string) string) builtin.ComputerUseService {
+	return console.NewManagerWithResolver(resolve).WithFyRun(fyRunConsole)
+}
+
+func liveFyRunPID(dir string) int {
+	state, _ := (fyrun.Manager{}).InspectRunning(dir)
+	return state.PID
+}
+
+func resolveFyRunConsole(_ context.Context, dir string) (string, bool) {
+	if liveFyRunPID(dir) == 0 {
+		return "", false
+	}
+	return fyrun.ControlEndpoint(dir), true
+}
 
 func (a *App) currentPlugins() pluginGeneration {
 	a.mu.Lock()
@@ -107,7 +129,9 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		},
 		VMInventories: guest.VMInventories(),
 		Callbacks: builtin.HostCallbacks{
-			GetConfig: a.runtimeConfig,
+			NewComputerUseService:  newComputerUseService,
+			ResolveConsoleEndpoint: resolveFyRunConsole,
+			GetConfig:              a.runtimeConfig,
 			Log: func(source, line string) {
 				a.emitLog(source, line)
 			},

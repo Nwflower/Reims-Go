@@ -8,26 +8,22 @@ export type WordmarkStroke =
   | { kind: 'dot'; cx: number; cy: number; r: number }
 
 /** viewBox of the wordmark, in generator units. */
-export const WORDMARK_VIEWBOX = { width: 539, height: 141 }
+export const WORDMARK_VIEWBOX = { width: 611, height: 109 }
 
 /** Translation that puts the generator's baseline frame into the viewBox. */
-export const WORDMARK_ORIGIN = { x: 4, y: 107 }
+export const WORDMARK_ORIGIN = { x: 4, y: 105 }
 
-export const WORDMARK_STROKE_WIDTH = 15
-
-/** Horizontal extent of the brand gradient on the baseline. */
-export const WORDMARK_GRADIENT = { x1: 376, x2: 531, stops: ['#3b8cff', '#6d5dfc', '#ff7a9a'] }
+export const WORDMARK_STROKE_WIDTH = 16
 
 /** Strokes in pen order, in the generator's baseline frame. */
 export const WORDMARK_STROKES: WordmarkStroke[] = [
-  { kind: 'path', ink: 'ink', d: 'M7.5 -7.5V-36A24 28.5 0 0 1 31.5 -64.5' },
-  { kind: 'path', ink: 'ink', d: 'M50.5 -36H107.5A28.5 28.5 0 1 0 100.18 -16.93' },
-  { kind: 'path', ink: 'ink', d: 'M133.5 -64.5V-7.5' },
-  { kind: 'dot', cx: 133.5, cy: -94, r: 9 },
-  { kind: 'path', ink: 'ink', d: 'M159.5 -7.5V-36A22 28.5 0 0 1 203.5 -36V-7.5M203.5 -36A22 28.5 0 0 1 247.5 -36V-7.5' },
-  { kind: 'path', ink: 'ink', d: 'M311.05 -59.02A21 14.25 0 0 0 273.5 -50.25A21 14.25 0 0 0 294.5 -36A21 14.25 0 0 1 315.5 -21.75A21 14.25 0 0 1 277.95 -12.98' },
-  { kind: 'path', ink: 'dash', d: 'M340.5 -36H358.5' },
-  { kind: 'path', ink: 'brand', d: 'M440.5 -36A28.5 28.5 0 1 1 440.5 -36.01' },
-  { kind: 'path', ink: 'brand', d: 'M440.5 -64.5V0A28.5 22.5 0 0 1 387.32 11.25' },
-  { kind: 'path', ink: 'brand', d: 'M523.5 -36A28.5 28.5 0 1 1 523.5 -36.01' },
+  { kind: 'path', ink: 'ink', d: 'M8 -8V-92H35A24 24 0 0 1 35 -44H8M34 -44L61 -8' },
+  { kind: 'path', ink: 'ink', d: 'M84.5 -36H140.5A28 28 0 1 0 133.31 -17.26' },
+  { kind: 'path', ink: 'ink', d: 'M167.5 -64V-8' },
+  { kind: 'dot', cx: 167.5, cy: -91, r: 10 },
+  { kind: 'path', ink: 'ink', d: 'M194.5 -8V-36A22 28 0 0 1 238.5 -36V-8M238.5 -36A22 28 0 0 1 282.5 -36V-8' },
+  { kind: 'path', ink: 'ink', d: 'M347.05 -58.62A21 14 0 0 0 309.5 -50A21 14 0 0 0 330.5 -36A21 14 0 0 1 351.5 -22A21 14 0 0 1 313.95 -13.38' },
+  { kind: 'path', ink: 'dash', d: 'M383.5 -36H401.5' },
+  { kind: 'path', ink: 'brand', d: 'M504.5 -78.5A39 42 0 1 0 513.5 -46H482.5' },
+  { kind: 'path', ink: 'brand', d: 'M595 -36A28 28 0 1 1 595 -36.01' },
 ]

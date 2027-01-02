@@ -50,7 +50,7 @@ func (h *HostAPIService) fallbackComputerUseMgr(a *App) *console.Manager {
 	h.fallbackComputerUseMu.Lock()
 	defer h.fallbackComputerUseMu.Unlock()
 	if h.fallbackComputerUse == nil {
-		h.fallbackComputerUse = builtin.NewComputerUseManager(a.runtimeConfig)
+		h.fallbackComputerUse = builtin.NewComputerUseManager(a.runtimeConfig).WithFyRun(fyRunConsole)
 	}
 	return h.fallbackComputerUse
 }

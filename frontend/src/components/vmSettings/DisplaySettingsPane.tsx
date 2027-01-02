@@ -36,6 +36,7 @@ interface Props {
   running: boolean
   busy: boolean
   aspectLockSupported: boolean
+  fyrunEngine?: boolean
   display: ReturnType<typeof useTargetDisplay>
   forceCustomRes: boolean
   setCustomRes: (v: boolean) => void
@@ -62,6 +63,7 @@ export const DisplaySettingsPane: React.FC<Props> = ({
   running,
   busy,
   aspectLockSupported,
+  fyrunEngine = false,
   display,
   forceCustomRes,
   setCustomRes,
@@ -258,19 +260,21 @@ export const DisplaySettingsPane: React.FC<Props> = ({
             </>
           }
         />
-        <SetRow
-          {...rowProps('displays')}
-          title={tr('displays')}
-          desc={connectedDisplays.length > 1 ? tr('multiDisplayHint', { n: connectedDisplays.length }) : undefined}
-          control={
-            <Segmented
-              label={tr('displays')}
-              value={form.displays ?? 1}
-              onChange={(displays) => set({ displays })}
-              options={DISPLAY_COUNTS}
-            />
-          }
-        />
+        {!fyrunEngine && (
+          <SetRow
+            {...rowProps('displays')}
+            title={tr('displays')}
+            desc={connectedDisplays.length > 1 ? tr('multiDisplayHint', { n: connectedDisplays.length }) : undefined}
+            control={
+              <Segmented
+                label={tr('displays')}
+                value={form.displays ?? 1}
+                onChange={(displays) => set({ displays })}
+                options={DISPLAY_COUNTS}
+              />
+            }
+          />
+        )}
       </SetGroup>
     </>
   )

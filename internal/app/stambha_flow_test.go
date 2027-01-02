@@ -470,3 +470,24 @@ func TestInstallSupervisorAlreadySupervisedLogsOnceAndRetriesAfterCooldown(t *te
 		t.Fatalf("already-supervised log lines after retry = %d, want 2; logs=%v", count, logs)
 	}
 }
+
+func TestInstallFailureBacksOffAndLogsCause(t *testing.T) {
+	pid := os.Getpid()
+	vm := driver.VMInfo{Name: "failed", DriverID: driver.BuiltinStambhaDriverID, Directory: t.TempDir(), State: "running", PID: &pid, Capabilities: []string{driver.CapHosted}}
+	drv := &fakeInstallSupervisorDriver{id: vm.DriverID, needsCont: true, vms: []driver.VMInfo{vm}, superviseFn: func(context.Context, string, driver.SuperviseOptions) error {
+		return errors.New("bad Preboot checksum")
+	}}
+	a, _ := newFakeInstallSupervisorApp(t, drv)
+	for range 5 {
+		a.ensureInstallSupervisorWithMode(vm, false)
+		waitSupervisorRegisteredCount(t, a, 0)
+	}
+	if calls := drv.superviseCalls.Load(); calls != 1 {
+		t.Errorf("immediate retries: %d calls", calls)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if count := strings.Count(strings.Join(a.obs.recentLogs, "\n"), "bad Preboot checksum"); count != 1 {
+		t.Fatalf("expected one visible diagnostic, got %d", count)
+	}
+}

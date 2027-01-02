@@ -223,6 +223,10 @@ func ActivateForKind(ctx context.Context, cfg *config.Config, kind, commit strin
 		return err
 	}
 	defer unlock()
+	return activateKindLocked(ctx, cfg, kind, want)
+}
+
+func activateKindLocked(ctx context.Context, cfg *config.Config, kind, want string) error {
 	release, err := lockRuntimeDirectoriesContext(ctx, cfg.RuntimesDir())
 	if err != nil {
 		return err
@@ -245,7 +249,7 @@ func ActivateForKind(ctx context.Context, cfg *config.Config, kind, commit strin
 		}
 	}
 	if matched == "" {
-		return fmt.Errorf("%w: %s/%s", ErrNotFound, kind, commit)
+		return fmt.Errorf("%w: %s/%s", ErrNotFound, kind, want)
 	}
 	state, err := LoadMultiKindState(&current)
 	if err != nil {

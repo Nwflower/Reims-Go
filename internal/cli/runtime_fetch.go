@@ -22,7 +22,7 @@ func cmdRuntimeAvailable(cfg *config.Config, loc i18n.Locale, args []string) err
 	if err := fs.Parse(flagsFirst(args)); err != nil {
 		return err
 	}
-	list, err := runtimesvc.New(nil).ListRemote(context.Background(), *alpha, false)
+	list, err := runtimesvc.NewForHost().ListRemote(context.Background(), *alpha, false)
 	if err != nil {
 		return err
 	}
@@ -57,7 +57,7 @@ func cmdRuntimeFetch(cfg *config.Config, loc i18n.Locale, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	var bar *progressLine
-	res, err := runtimesvc.New(nil).FetchAndInstall(ctx, cfg, want, *alpha, runtimesvc.FetchOptions{
+	res, err := runtimesvc.NewForHost().FetchAndInstall(ctx, cfg, want, *alpha, runtimesvc.FetchOptions{
 		OnDownloadStart: func(r rt.Remote) {
 			fmt.Println(i18n.T(loc, "runtime.remote.downloading", r.Commit, r.Channel, humanBytes(r.ArchiveSize)))
 			bar = newProgressLine()

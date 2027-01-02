@@ -1,5 +1,5 @@
 // Package vmmadapter bridges the frozen v1.5 native-mode Supervisor to the
-// concrete reims-vmm Control Plane v1 client, capability-probing CLI builder,
+// concrete fyrun Control Plane v1 client, capability-probing CLI builder,
 // and process-isolation/exit verification layers.
 package vmmadapter
 
@@ -20,16 +20,16 @@ import (
 )
 
 var (
-	// ErrUnsupportedLoadState indicates the target reims-vmm binary lacks the
+	// ErrUnsupportedLoadState indicates the target fyrun binary lacks the
 	// --load-state flag required to safely resume a suspended instance (v1.5 §8).
-	ErrUnsupportedLoadState = errors.New("reims-vmm binary does not support --load-state; refusing cold boot of suspended VM")
-	// ErrArtifactFingerprintMismatch indicates the target reims-vmm binary failed
+	ErrUnsupportedLoadState = errors.New("fyrun binary does not support --load-state; refusing cold boot of suspended VM")
+	// ErrArtifactFingerprintMismatch indicates the target fyrun binary failed
 	// SHA-256 verification required before resuming a suspended VM (v1.5 §8).
-	ErrArtifactFingerprintMismatch = errors.New("reims-vmm binary SHA-256 fingerprint verification failed")
+	ErrArtifactFingerprintMismatch = errors.New("fyrun binary SHA-256 fingerprint verification failed")
 )
 
 // BinaryCapabilities summarizes optional v1.5 native-mode CLI flags supported
-// by a specific reims-vmm executable (D3 capability probe + clean downgrade).
+// by a specific fyrun executable (D3 capability probe + clean downgrade).
 type BinaryCapabilities struct {
 	SHA256           string `json:"sha256,omitempty"`
 	NativeFullscreen bool   `json:"native_fullscreen"`
@@ -48,7 +48,7 @@ type NativeLaunchOptions struct {
 	LoadStatePath       string
 	SaveStateOnExitPath string
 	// ExpectedBinarySHA256, when non-empty (mandatory when LoadStatePath != ""),
-	// verifies the exact SHA-256 digest of the reims-vmm binary before launch.
+	// verifies the exact SHA-256 digest of the fyrun binary before launch.
 	ExpectedBinarySHA256 string
 }
 
@@ -65,7 +65,7 @@ var (
 )
 
 // ParseBootHelpCapabilities matches exact whitespace-delimited CLI option
-// tokens from `reims-vmm boot --help` output (never arbitrary substrings).
+// tokens from `fyrun boot --help` output (never arbitrary substrings).
 func ParseBootHelpCapabilities(helpText string) BinaryCapabilities {
 	var caps BinaryCapabilities
 	for _, field := range strings.Fields(helpText) {
@@ -101,7 +101,7 @@ func probeBinary(ctx context.Context, exePath, expected string, supplied *Binary
 	}
 	exePath = strings.TrimSpace(exePath)
 	if exePath == "" {
-		return BinaryCapabilities{}, fmt.Errorf("empty reims-vmm executable path")
+		return BinaryCapabilities{}, fmt.Errorf("empty fyrun executable path")
 	}
 	absPath, err := filepath.Abs(exePath)
 	if err != nil {
@@ -109,11 +109,11 @@ func probeBinary(ctx context.Context, exePath, expected string, supplied *Binary
 	}
 	info, err := os.Stat(absPath)
 	if err != nil {
-		return BinaryCapabilities{}, fmt.Errorf("stat reims-vmm (%s): %w", absPath, err)
+		return BinaryCapabilities{}, fmt.Errorf("stat fyrun (%s): %w", absPath, err)
 	}
 	digest, err := reclaim.HashFileSHA256(absPath)
 	if err != nil {
-		return BinaryCapabilities{}, fmt.Errorf("hash reims-vmm (%s): %w", absPath, err)
+		return BinaryCapabilities{}, fmt.Errorf("hash fyrun (%s): %w", absPath, err)
 	}
 	if expected != "" && !strings.EqualFold(digest, expected) {
 		return BinaryCapabilities{}, fmt.Errorf("%w: %s", ErrArtifactFingerprintMismatch, absPath)
@@ -133,7 +133,7 @@ func probeBinary(ctx context.Context, exePath, expected string, supplied *Binary
 
 	out, runErr := probe(ctx, absPath)
 	if runErr != nil {
-		return BinaryCapabilities{}, fmt.Errorf("probe reims-vmm boot --help (%s): %w", absPath, runErr)
+		return BinaryCapabilities{}, fmt.Errorf("probe fyrun boot --help (%s): %w", absPath, runErr)
 	}
 	caps := ParseBootHelpCapabilities(string(out))
 	caps.SHA256 = digest
@@ -152,7 +152,7 @@ func readBootHelp(ctx context.Context, path string) ([]byte, error) {
 	return executil.CommandHidden(probeCtx, path, "boot", "--help").CombinedOutput()
 }
 
-// BuildNativeBootArgs builds the reims-vmm boot argument list while gating new
+// BuildNativeBootArgs builds the fyrun boot argument list while gating new
 // v1.5 flags by probed BinaryCapabilities so older binaries downgrade cleanly,
 // and suspended instances fail closed when --load-state or binary SHA-256
 // verification fails (v1.5 §8).

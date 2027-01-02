@@ -72,8 +72,10 @@ const FIELD_CAT: Record<Field, Cat> = {
   disk_controller: 'storage',
   disk_cache: 'storage',
   network: 'storage',
+  wireless: 'storage',
   ssh_port: 'storage',
   capture: 'input',
+  trackpad: 'input',
   audio: 'input',
   audio_backend: 'input',
   logs: 'advanced',
@@ -105,6 +107,8 @@ function baseline(detail: VMDetail, host: HostReport): SetOpts {
     log_level: detail.log_level,
     audio: detail.audio,
     audio_backend: detail.audio_backend || 'auto',
+    trackpad: !!detail.trackpad,
+    wireless: !!detail.wireless,
     network: detail.network,
     ssh_port: detail.ssh_port,
     stop_timeout: detail.stop_timeout,
@@ -122,6 +126,7 @@ interface Props {
   fixedModeSupported?: boolean
   diskCacheSupported?: boolean
   aspectLockSupported?: boolean
+  fyrunEngine?: boolean
   optimizations?: Optimization[]
   running: boolean
   onCopy?: (text: string) => void
@@ -144,6 +149,7 @@ export const SettingsModal: React.FC<Props> = ({
   fixedModeSupported = false,
   diskCacheSupported = false,
   aspectLockSupported = false,
+  fyrunEngine = false,
   optimizations,
   running,
   onCopy,
@@ -356,6 +362,7 @@ export const SettingsModal: React.FC<Props> = ({
       <DisplaySettingsPane
         locale={locale} host={host} detail={detail} form={form} base={base}
         running={running} busy={busy} aspectLockSupported={aspectLockSupported}
+        fyrunEngine={fyrunEngine}
         display={display} forceCustomRes={forceCustomRes} setCustomRes={setCustomRes}
         resState={resState} dirty={dirty} reset={reset} issueOf={issueOf} rowProps={rowProps} set={set}
       />
@@ -364,6 +371,7 @@ export const SettingsModal: React.FC<Props> = ({
       <StorageSettingsPane
         locale={locale} host={host} detail={detail} stats={stats} form={form} base={base}
         running={running} busy={busy} changedCount={changed.length} diskCacheSupported={diskCacheSupported}
+        fyrunEngine={fyrunEngine}
         toolsVersion={toolsVersion} disk={disk} drives={drives} folders={folders}
         dirty={dirty} reset={reset} issueOf={issueOf} rowProps={rowProps} set={set}
         setBusy={setBusy} setErr={setErr} onCopy={onCopy} onSaved={() => onSaved()} onDevicesChanged={onDiskChanged}
@@ -371,13 +379,13 @@ export const SettingsModal: React.FC<Props> = ({
     ),
     input: (
       <InputAudioSettingsPane
-        locale={locale} host={host} detail={detail} form={form}
+        locale={locale} host={host} detail={detail} form={form} fyrunEngine={fyrunEngine}
         plugins={plugins} rowProps={rowProps} set={set}
       />
     ),
     advanced: (
       <AdvancedSettingsPane
-        locale={locale} form={form} customLog={customLog} setCustomLog={setCustomLog}
+        locale={locale} form={form} fyrunEngine={fyrunEngine} customLog={customLog} setCustomLog={setCustomLog}
         rowProps={rowProps} set={set}
       />
     ),

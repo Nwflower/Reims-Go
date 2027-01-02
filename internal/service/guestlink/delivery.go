@@ -18,6 +18,67 @@ const MaxHostDropTotalBytes int64 = 4 << 30
 
 const MaxHostDropFolderFiles = 256
 
+// CopyFileAtomic copies picked into sharedDir via a temporary file and
+// publishes it under a unique filename without overwriting existing files.
+func CopyFileAtomic(sharedDir, picked string) (string, error) {
+	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
+		return "", err
+	}
+	src, err := os.Open(picked)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	mode := os.FileMode(0o644)
+	if st, err := src.Stat(); err == nil {
+		mode |= st.Mode().Perm() & 0o111
+	}
+	base := filepath.Base(picked)
+	tmp, err := os.CreateTemp(sharedDir, ".reims-deliver-*")
+	if err != nil {
+		return "", err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	_ = tmp.Chmod(mode)
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	return AllocUniqueDropName(base, true, func(candidate string) (bool, error) {
+		err := publishNoReplace(os.Link, tmpName, filepath.Join(sharedDir, candidate))
+		if errors.Is(err, os.ErrExist) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+}
+
+// publishNoReplace moves a completed temporary file to dst without replacing an
+// existing entry. File systems without hard links (exFAT, some network shares)
+// reserve the name exclusively and then rename over the reservation.
+func publishNoReplace(link func(string, string) error, tmp, dst string) error {
+	err := link(tmp, dst)
+	if err == nil || errors.Is(err, os.ErrExist) {
+		return err
+	}
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	err = f.Close()
+	if err == nil {
+		err = os.Rename(tmp, dst)
+	}
+	if err != nil {
+		_ = os.Remove(dst)
+	}
+	return err
+}
+
 func DropSegment(s string) bool {
 	return filepath.IsLocal(s) && !strings.HasPrefix(s, ".") &&
 		!strings.ContainsAny(s, "/\\\x00:\u003c\u003e|\"?*\r\n")
@@ -188,7 +249,7 @@ func (n *Delivery) deliverHostFileUnique(dir, base, tmp string) (string, error) 
 	n.Lock.Lock()
 	defer n.Lock.Unlock()
 	return AllocUniqueDropName(base, true, func(candidate string) (bool, error) {
-		err := n.Publish(func() error { return os.Link(tmp, filepath.Join(dir, candidate)) })
+		err := n.Publish(func() error { return publishNoReplace(os.Link, tmp, filepath.Join(dir, candidate)) })
 		if errors.Is(err, os.ErrExist) {
 			return false, nil
 		}

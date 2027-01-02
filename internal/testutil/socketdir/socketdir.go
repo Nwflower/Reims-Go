@@ -22,6 +22,25 @@ func New(t testing.TB) string {
 	return ""
 }
 
+// NewAbsolute 供要求绝对路径的端点使用。Unix 上固定放在 /tmp，避免检出目录过长。
+func NewAbsolute(t testing.TB) string {
+	t.Helper()
+	base := ""
+	if os.PathSeparator == '/' {
+		base = "/tmp"
+	}
+	dir, err := os.MkdirTemp(base, "rg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("清理套接字测试目录: %v", err)
+		}
+	})
+	return dir
+}
+
 func preferredBase(t testing.TB) string {
 	t.Helper()
 	base := os.Getenv("REIMS_TMP_DIR")

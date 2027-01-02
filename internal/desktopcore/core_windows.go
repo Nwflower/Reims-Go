@@ -136,6 +136,13 @@ func Run(id string, icon []byte, launch appwindow.WindowArgs, isolated bool, rel
 			return err
 		}
 		defer release()
+	} else {
+		var err error
+		lock, err = corectl.AcquireInstanceLock(corectl.IsolatedCloseID(os.Getpid()))
+		if err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, lock.Close()) }()
 	}
 	a, h := app.New(icon, launch)
 	m := newManager(ctx, a, h)
@@ -144,9 +151,11 @@ func Run(id string, icon []byte, launch appwindow.WindowArgs, isolated bool, rel
 		// and must never hold up the UI job, tray or instance lock on exit.
 		go host.PrewarmStartup()
 	}
-	var start func(corectl.Options) error
-	if lock != nil {
-		start = lock.Start
+	start := lock.Start
+	if isolated {
+		start = func(opts corectl.Options) error {
+			return lock.Start(corectl.Options{DataRoot: opts.DataRoot, AppVersion: opts.AppVersion, CloseVM: opts.CloseVM})
+		}
 	}
 	return m.run(launch.Background, start, releaseStartup, focus)
 }

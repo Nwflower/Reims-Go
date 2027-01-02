@@ -35,7 +35,7 @@ func TestInventoryInterval(t *testing.T) {
 
 func TestDirWatcherNames(t *testing.T) {
 	root := t.TempDir()
-	candidate := filepath.Join(root, "vms", "linux-vmm")
+	candidate := filepath.Join(root, "vms", "linux-fyrun")
 	wakes := make(chan time.Time, 8)
 	w := &DirWatcher{Wake: func() { wakes <- time.Now() }}
 	defer w.Close()

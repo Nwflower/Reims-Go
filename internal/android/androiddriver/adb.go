@@ -1,5 +1,5 @@
 // Package androiddriver implements the Reims-Go Android guest driver backed by
-// the standalone Rust WHP runtime reims-vmm (zero QEMU), supporting UEFI
+// the standalone Rust WHP/KVM runtime FyRun (zero QEMU), supporting UEFI
 // x86_64 Android ISOs (Bliss OS / Android-x86), sparse persistent data disks,
 // virtio-gpu/input ConsoleDriver, and built-in ADB integration.
 package androiddriver

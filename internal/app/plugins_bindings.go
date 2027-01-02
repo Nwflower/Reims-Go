@@ -91,7 +91,7 @@ func (a *App) ListPlugins() []plugin.PluginInfo {
 	cfg := a.runtimeConfig()
 	reg := mgr.Registry()
 	infos := mgr.LocalizePluginInfos(reg.ListVisible())
-	active, _ := rt.ResolveActive(&cfg)
+	active, _ := macOSRuntime(&cfg)
 	if active == nil {
 		return infos
 	}
@@ -284,6 +284,11 @@ func (a *App) InvokePluginCommand(pluginID, commandID string, args map[string]an
 	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return nil, errors.New("plugin manager not initialized")
+	}
+	if mgr.Registry().IsActive(pluginID) {
+		if out, handled, err := a.fyRunCommand(pluginID, commandID, args); handled {
+			return out, err
+		}
 	}
 	return mgr.Registry().InvokeCommand(context.Background(), pluginID, commandID, args)
 }

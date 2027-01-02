@@ -39,9 +39,21 @@ func (a *App) includeAlpha() bool {
 
 const updateCacheTTL = 5 * time.Minute
 
+func (a *App) runtimeSource() *runtimesvc.Service {
+	if !fyRunMacOSHost() {
+		return &a.updates.remote
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.updates.fyRun == nil {
+		a.updates.fyRun = runtimesvc.NewForHost()
+	}
+	return a.updates.fyRun
+}
+
 // ListRemoteRuntimes lists published runtimes for the configured channel.
 func (a *App) ListRemoteRuntimes() ([]rt.Remote, error) {
-	return a.updates.remote.ListRemote(a.baseCtx(), a.includeAlpha(), true)
+	return a.runtimeSource().ListRemote(a.baseCtx(), a.includeAlpha(), true)
 }
 
 // SetRuntimeChannel picks "stable" or "alpha" for online installs
@@ -102,7 +114,7 @@ func (a *App) installRuntime(ctx context.Context, cfg *config.Config, commit, ta
 		a.emitLog("runtime", msg)
 		a.tasks.mgr.update(taskID, host.Update{Kind: host.KindStep, Message: msg, Percent: -1})
 	}
-	res, err := a.updates.remote.FetchAndInstall(ctx, cfg, commit, rt.NormalizeChannel(cfg.RuntimeChannel) == rt.ChannelAlpha, runtimesvc.FetchOptions{
+	res, err := a.runtimeSource().FetchAndInstall(ctx, cfg, commit, rt.NormalizeChannel(cfg.RuntimeChannel) == rt.ChannelAlpha, runtimesvc.FetchOptions{
 		OnLookup: func() {
 			step("Looking up runtime releases")
 		},

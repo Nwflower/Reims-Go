@@ -37,6 +37,16 @@ func New(src *rt.Source) *Service {
 	return &Service{source: src}
 }
 
+// NewForHost returns the Service for the runtime that runs VMs on this host:
+// FyRun on Windows x64, the default runtime elsewhere.
+func NewForHost() *Service {
+	source := rt.DefaultSource()
+	if rt.HostRuntimePlatform() == "windows-x86_64" {
+		source.Kind = rt.FyRunKind
+	}
+	return New(&source)
+}
+
 func (s *Service) remoteSource() rt.Source {
 	if s != nil && s.source != nil {
 		return *s.source
@@ -178,7 +188,11 @@ func (s *Service) FetchAndInstall(ctx context.Context, cfg *config.Config, commi
 		res.Commit = inst.Commit
 		res.Downloaded = true
 	}
-	active, err := runActivate(ctx, cfg, res.Commit, opts.Activate)
+	target := res.Commit
+	if picked.Kind == rt.FyRunKind {
+		target = rt.FyRunKind + "/" + target
+	}
+	active, err := runActivate(ctx, cfg, target, opts.Activate)
 	if err != nil {
 		return FetchResult{}, err
 	}

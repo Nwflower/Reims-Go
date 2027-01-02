@@ -29,16 +29,7 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 	preflight := collectDoctorPreflight(ctx, cfg, snap)
 
 	if *asJSON {
-		payload := map[string]any{
-			"host":      rep,
-			"config":    cfg,
-			"runtime":   active,
-			"data_root": root,
-		}
-		if len(preflight.Warnings) > 0 || len(preflight.Advices) > 0 {
-			payload["preflight"] = preflight
-		}
-		return printJSON(payload)
+		return printJSON(doctorJSONPayload(snap, preflight))
 	}
 
 	fmt.Printf("=== %s ===\n", i18n.T(loc, "doctor.title"))
@@ -103,6 +94,9 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 	} else if active != nil && needsRuntime {
 		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.runtime"), i18n.T(loc, "doctor.runtime.active", active.Commit, active.Dir))
 	}
+	if needsRuntime || snap.FyRun.Runtime != nil || snap.FyRun.State == host.Failed {
+		writeDoctorFyRun(os.Stdout, loc, snap.FyRun)
+	}
 	if len(rep.DeepBackingChains) > 0 {
 		fmt.Printf("%s:\n", i18n.T(loc, "doctor.cow_chain"))
 		for _, c := range rep.DeepBackingChains {
@@ -115,6 +109,84 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 	}
 	writeDoctorPreflight(os.Stdout, preflight)
 	return nil
+}
+
+func doctorJSONPayload(snap hostsvc.DoctorSnapshot, preflight plugin.PreflightResult) map[string]any {
+	payload := map[string]any{
+		"host":      snap.Host,
+		"config":    snap.Config,
+		"runtime":   snap.ActiveRuntime,
+		"fyrun":     snap.FyRun,
+		"data_root": snap.DataRoot,
+	}
+	if len(preflight.Warnings) > 0 || len(preflight.Advices) > 0 {
+		payload["preflight"] = preflight
+	}
+	return payload
+}
+
+func writeDoctorFyRun(w io.Writer, loc i18n.Locale, status hostsvc.FyRunStatus) {
+	zh := loc == i18n.ZhCN
+	runtimeLabel := "FyRun Runtime"
+	capLabel := "FyRun x86-macos-q35 (GPU/ROM)"
+	if zh {
+		runtimeLabel = "FyRun 运行时"
+		capLabel = "FyRun x86-macos-q35 (GPU/ROM)"
+	}
+
+	var runtimeVal string
+	switch status.State {
+	case host.Ready:
+		if status.Runtime != nil {
+			if zh {
+				runtimeVal = fmt.Sprintf("就绪 (%s, %s)", status.Runtime.Commit, status.Runtime.Dir)
+			} else {
+				runtimeVal = fmt.Sprintf("Ready (%s, %s)", status.Runtime.Commit, status.Runtime.Dir)
+			}
+		} else if zh {
+			runtimeVal = "就绪"
+		} else {
+			runtimeVal = "Ready"
+		}
+	case host.Failed:
+		if status.Runtime != nil {
+			if zh {
+				runtimeVal = fmt.Sprintf("异常 (%s, %s)", status.Runtime.Commit, status.Runtime.Dir)
+			} else {
+				runtimeVal = fmt.Sprintf("Failed (%s, %s)", status.Runtime.Commit, status.Runtime.Dir)
+			}
+		} else if zh {
+			runtimeVal = "异常"
+		} else {
+			runtimeVal = "Failed"
+		}
+	default:
+		if zh {
+			runtimeVal = "未安装 (运行 `reims-go runtime install <归档>`)"
+		} else {
+			runtimeVal = "Not installed (run `reims-go runtime install <archive>`)"
+		}
+	}
+
+	capVal := "Not ready"
+	if status.MacOSQ35 {
+		if zh {
+			capVal = "就绪 (macOS GPU/ROM 可用)"
+		} else {
+			capVal = "Ready (macOS GPU/ROM available)"
+		}
+	} else if status.State == host.Ready {
+		if zh {
+			capVal = "未就绪 (缺少 macOS GPU/ROM 组件或当前平台不支持)"
+		} else {
+			capVal = "Not ready (missing macOS GPU/ROM payload or unsupported host)"
+		}
+	} else if zh {
+		capVal = "未就绪"
+	}
+
+	fmt.Fprintf(w, "%-36s: %s\n", runtimeLabel, runtimeVal)
+	fmt.Fprintf(w, "%-36s: %s\n", capLabel, capVal)
 }
 
 func collectDoctorPreflight(ctx context.Context, cfg *config.Config, snap hostsvc.DoctorSnapshot) plugin.PreflightResult {

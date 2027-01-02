@@ -4,7 +4,7 @@ import "testing"
 
 func TestStandaloneKindPolicy(t *testing.T) {
 	reg := NewKindRegistry()
-	for _, kind := range []string{ReimsVMMKind, StambhaKind} {
+	for _, kind := range []string{FyRunKind, StambhaKind} {
 		spec := specForKindWith(reg, kind)
 		if _, ok := reg.Get(kind); ok || !spec.standalone || len(spec.RequiredFiles) == 0 || spec.perKindOnly != (kind == StambhaKind) {
 			t.Fatalf("unexpected fallback %q: %+v", kind, spec)

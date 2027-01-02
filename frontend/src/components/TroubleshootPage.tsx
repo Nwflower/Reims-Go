@@ -1,13 +1,22 @@
 import { Archive, FileSearch, FolderOpen } from 'lucide-react'
 import React, { useState } from 'react'
 import '../i18n/domains/settings.gen'
+import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
 import { hostCapabilities } from '../lib/hostCapabilities'
+import {
+  isDefaultRuntime,
+  isFyRunMacOSActive,
+  MIGRATION_GUIDANCE_BLOCKERS,
+  migrationBlockerKey,
+  resolveFyRunStatus,
+} from '../lib/runtimeStatus'
 import type { AppState, Locale } from '../types'
 import { Button } from '../ui/controls'
 import { ConfirmDialog } from '../ui/dialog'
 import { Switch } from '../ui/settings'
 import { api } from '../wails'
+import { FyRunStatusRow } from './RuntimeOnline'
 
 interface Props {
   state: AppState
@@ -35,6 +44,11 @@ export const TroubleshootPage: React.FC<Props> = ({
   const [confirmForceQuit, setConfirmForceQuit] = useState(false)
   const caps = hostCapabilities(state.host)
   const dataRoot = state.config.data_root || state.host.data_root || ''
+  const fyrunStatus = resolveFyRunStatus(state.runtimes, state.fyrun, state.host)
+  const fyrunActive = isFyRunMacOSActive(state.runtimes, state.active_runtime, state.fyrun)
+  const hasLegacyQemu = (state.runtimes ?? []).some(isDefaultRuntime)
+    || (!!state.active_runtime && isDefaultRuntime(state.active_runtime))
+  const showAslrRow = caps.windows_runtime && (!fyrunActive || hasLegacyQemu || !!state.config.qemu_aslr)
 
   const openDataRoot = () => {
     if (!dataRoot) return
@@ -107,14 +121,32 @@ export const TroubleshootPage: React.FC<Props> = ({
         </div>
       </section>
 
-      {caps.windows_runtime && (
+      {caps.windows_runtime && fyrunStatus.reported && (
+        <section className="section">
+          <div className="section-title">{tr('troubleshootFyRunSection')}</div>
+          <div className="list">
+            <FyRunStatusRow locale={locale} installed={state.runtimes} fyrun={state.fyrun} host={state.host} />
+            <div className="row">
+              <div className="row-main">
+                <div className="row-title">{tr('troubleshootFyRunMigrationTitle')}</div>
+                <div className="row-sub">{tr('troubleshootFyRunMigrationDesc')}</div>
+                <div className="row-sub">
+                  {MIGRATION_GUIDANCE_BLOCKERS.map((code) => tr(migrationBlockerKey(code))).join(' · ')}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {showAslrRow && (
         <section className="section">
           <div className="section-title">{tr('troubleshootCompatSection')}</div>
           <div className="list">
             <div className="row">
               <div className="row-main">
                 <div className="row-title">{tr('troubleshootAslrTitle')}</div>
-                <div className="row-sub">{tr('troubleshootAslrDesc')}</div>
+                <div className="row-sub">{tr(fyrunStatus.reported ? 'troubleshootAslrLegacyDesc' : 'troubleshootAslrDesc')}</div>
               </div>
               <div className="row-right">
                 <Switch

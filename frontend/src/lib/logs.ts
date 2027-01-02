@@ -15,7 +15,7 @@ const MAX_LOG_LINES = 2000
 const ERROR_RE = /\b(error|failed|fatal|panic)\b/i
 const WARN_RE = /\bwarn(ing)?\b/i
 // Successful vGPU precision notes include the Metal selector's error: argument.
-const PRECISION_NOTE_PREFIX = /^(?:\[QEMU\] )?reims-vgpu: [\w:]+: metal2vulkan-runtime made it with a precision note \(metal2vulkan-degrade-[a-z0-9-]+\): /
+const PRECISION_NOTE_PREFIX = /^(?:\[(?:QEMU|FyRun)\] )?reims-vgpu: [\w:]+: metal2vulkan-runtime made it with a precision note \(metal2vulkan-degrade-[a-z0-9-]+\): /
 
 let nextId = 1
 

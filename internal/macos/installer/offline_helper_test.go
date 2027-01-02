@@ -4,12 +4,15 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -604,6 +607,147 @@ done
 				strings.Contains(string(out), "REIMS_STARTOSINSTALL_FAILED") != (exit != 0) {
 				t.Fatalf("expected final exit %d, got %v\n%s", exit, err, out)
 			}
+		}
+	})
+}
+
+func writeTestQCOW2Header(t *testing.T, path, backing string) {
+	t.Helper()
+	buf := make([]byte, 128)
+	copy(buf[0:4], []byte{'Q', 'F', 'I', 0xfb})
+	binary.BigEndian.PutUint32(buf[4:8], 3)
+	if backing != "" {
+		binary.BigEndian.PutUint64(buf[8:16], 64)
+		binary.BigEndian.PutUint32(buf[16:20], uint32(len(backing)))
+		copy(buf[64:], []byte(backing))
+	}
+	if err := os.WriteFile(path, buf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBlankDiskVerifierFyRun(t *testing.T) {
+	dir := t.TempDir()
+	standalone := filepath.Join(dir, "blank.qcow2")
+	writeTestQCOW2Header(t, standalone, "")
+	linked := filepath.Join(dir, "linked.qcow2")
+	writeTestQCOW2Header(t, linked, "base.qcow2")
+
+	t.Run("blank standalone disk via fyrun img map succeeds", func(t *testing.T) {
+		var gotArgs []string
+		v := BlankDiskVerifier{
+			FyRunExe: "fyrun.exe",
+			runHidden: func(_ context.Context, _ []string, _ string, args ...string) ([]byte, error) {
+				gotArgs = append([]string(nil), args...)
+				return []byte(`[{"start":0,"length":137438953472,"depth":0,"present":false,"zero":true,"data":false}]`), nil
+			},
+		}
+		if !v.IsBlankDisk(t.Context(), standalone) {
+			t.Fatal("expected IsBlankDisk=true")
+		}
+		if !slices.Equal(gotArgs, []string{"img", "map", "--json", standalone}) {
+			t.Fatalf("unexpected args: %q", gotArgs)
+		}
+		if got := v.BlankDiskBytes(t.Context(), standalone); got != 137438953472 {
+			t.Fatalf("BlankDiskBytes = %d, want 137438953472", got)
+		}
+	})
+
+	t.Run("non-blank extent fails closed", func(t *testing.T) {
+		v := BlankDiskVerifier{
+			FyRunExe: "fyrun.exe",
+			runHidden: func(_ context.Context, _ []string, _ string, _ ...string) ([]byte, error) {
+				return []byte(`[{"start":0,"length":65536,"depth":0,"present":true,"zero":false,"data":true}]`), nil
+			},
+		}
+		if v.IsBlankDisk(t.Context(), standalone) {
+			t.Fatal("expected IsBlankDisk=false for non-blank disk")
+		}
+		if got := v.BlankDiskBytes(t.Context(), standalone); got != 0 {
+			t.Fatalf("BlankDiskBytes = %d, want 0", got)
+		}
+	})
+
+	t.Run("missing fields or map error fails closed", func(t *testing.T) {
+		vMissing := BlankDiskVerifier{
+			FyRunExe: "fyrun.exe",
+			runHidden: func(_ context.Context, _ []string, _ string, _ ...string) ([]byte, error) {
+				return []byte(`[{"start":0,"length":65536,"zero":true}]`), nil
+			},
+		}
+		if vMissing.IsBlankDisk(t.Context(), standalone) || vMissing.BlankDiskBytes(t.Context(), standalone) != 0 {
+			t.Fatal("incomplete map fields must fail closed")
+		}
+
+		vErr := BlankDiskVerifier{
+			FyRunExe: "fyrun.exe",
+			runHidden: func(_ context.Context, _ []string, _ string, _ ...string) ([]byte, error) {
+				return []byte("map failed"), errors.New("exit status 1")
+			},
+		}
+		if vErr.IsBlankDisk(t.Context(), standalone) || vErr.BlankDiskBytes(t.Context(), standalone) != 0 {
+			t.Fatal("map error must fail closed")
+		}
+	})
+
+	t.Run("callback mode supports injected IsBlankDisk and fails closed on errors", func(t *testing.T) {
+		vOK := BlankDiskVerifier{
+			CheckBlank:  func(_ context.Context, _ string) (bool, error) { return true, nil },
+			InspectSize: func(_ context.Context, _ string) (uint64, error) { return 64 << 30, nil },
+		}
+		if !vOK.IsBlankDisk(t.Context(), standalone) {
+			t.Fatal("expected IsBlankDisk=true via callback")
+		}
+		if got := vOK.BlankDiskBytes(t.Context(), standalone); got != 64<<30 {
+			t.Fatalf("BlankDiskBytes = %d, want %d", got, uint64(64<<30))
+		}
+
+		vErr := BlankDiskVerifier{
+			CheckBlank:  func(_ context.Context, _ string) (bool, error) { return true, errors.New("boom") },
+			InspectSize: func(_ context.Context, _ string) (uint64, error) { return 64 << 30, nil },
+		}
+		if vErr.IsBlankDisk(t.Context(), standalone) || vErr.BlankDiskBytes(t.Context(), standalone) != 0 {
+			t.Fatal("callback error must fail closed")
+		}
+
+		vSizeErr := BlankDiskVerifier{
+			CheckBlank:  func(_ context.Context, _ string) (bool, error) { return true, nil },
+			InspectSize: func(_ context.Context, _ string) (uint64, error) { return 0, errors.New("size failed") },
+		}
+		if got := vSizeErr.BlankDiskBytes(t.Context(), standalone); got != 0 {
+			t.Fatalf("BlankDiskBytes = %d, want 0 on size error", got)
+		}
+	})
+
+	t.Run("missing fyrun executable fails closed", func(t *testing.T) {
+		if (BlankDiskVerifier{}).IsBlankDisk(t.Context(), standalone) {
+			t.Fatal("empty FyRunExe must fail closed")
+		}
+		if got := (BlankDiskVerifier{}).BlankDiskBytes(t.Context(), standalone); got != 0 {
+			t.Fatalf("empty FyRunExe BlankDiskBytes = %d, want 0", got)
+		}
+		missing := BlankDiskVerifier{FyRunExe: filepath.Join(dir, "no-such-fyrun.exe")}
+		if missing.IsBlankDisk(t.Context(), standalone) || missing.BlankDiskBytes(t.Context(), standalone) != 0 {
+			t.Fatal("non-existent FyRunExe must fail closed")
+		}
+	})
+
+	t.Run("linked qcow2 and raw device fail closed without running map", func(t *testing.T) {
+		called := 0
+		v := BlankDiskVerifier{
+			FyRunExe: "fyrun.exe",
+			runHidden: func(_ context.Context, _ []string, _ string, _ ...string) ([]byte, error) {
+				called++
+				return []byte(`[{"start":0,"length":65536,"depth":0,"present":false,"zero":true,"data":false}]`), nil
+			},
+		}
+		for _, target := range []string{linked, `\\.\PhysicalDrive1`, ""} {
+			if v.IsBlankDisk(t.Context(), target) || v.BlankDiskBytes(t.Context(), target) != 0 {
+				t.Fatalf("expected fail-closed for %q", target)
+			}
+		}
+		if called != 0 {
+			t.Fatalf("map should not be called for linked/raw/empty disk, got %d calls", called)
 		}
 	})
 }

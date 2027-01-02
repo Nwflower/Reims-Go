@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package packetbridge
 
@@ -7,6 +7,6 @@ import (
 	"net"
 )
 
-func AuthorizeQEMUPeer(context.Context, net.Conn, string, string) error { return Available() }
+func verifyUnixPeer(context.Context, *net.UnixConn, Config) error { return Available() }
 
 func authorizePeer(context.Context, net.Conn, Config) error { return Available() }

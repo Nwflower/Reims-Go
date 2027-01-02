@@ -31,6 +31,9 @@ type fakeCtlData struct {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv("REIMS_TEST_WIRELESS_HUB") == "1" {
+		os.Exit(runFakeWirelessHub())
+	}
 	if os.Getenv("REIMS_TEST_QEMU_CHILD") == "1" {
 		os.Exit(runIncomingQEMU())
 	}
@@ -217,7 +220,7 @@ func newFakeRuntimeDriver(t *testing.T) *ReimsMacOSDriver {
 	if err := os.WriteFile(filepath.Join(cfg.XDGDataDir(), fakeCtlFixture), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return NewReimsMacOSDriver(func() config.Config { return cfg })
+	return NewReimsMacOSDriver(func() config.Config { return cfg }, Options{LegacyRuntime: true})
 }
 
 func TestReimsMacOSDriverImplementsTheDriverContracts(t *testing.T) {
@@ -250,7 +253,11 @@ func TestReimsMacOSDriverImplementsTheDriverContracts(t *testing.T) {
 		t.Errorf("a process-managed macOS driver declares %q", driver.CapHosted)
 	}
 	md := d.(driver.DriverMetadata)
-	if md.PasteCombo() != "meta_l+v" || md.ConsoleEndpoint() != "qmp" || md.Keymap() != "" {
+	endpoint := "qmp"
+	if useFyRunMacOS() {
+		endpoint = "fyrun"
+	}
+	if md.PasteCombo() != "meta_l+v" || md.ConsoleEndpoint() != endpoint || md.Keymap() != "" {
 		t.Errorf("metadata = %q %q %q", md.PasteCombo(), md.ConsoleEndpoint(), md.Keymap())
 	}
 }

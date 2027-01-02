@@ -11,7 +11,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
-	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/service/guestlink"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -100,7 +99,7 @@ func (a *App) resumeVMWithMode(driverID, name string, headless bool, guard *cont
 		return err
 	}
 	ctx := a.baseCtx()
-	_, vm, err := svc.Resolve(ctx, driverID, name)
+	d, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
 		return err
 	}
@@ -128,7 +127,7 @@ func (a *App) resumeVMWithMode(driverID, name string, headless bool, guard *cont
 		a.cancelRebootWatcherKey(key)
 		epoch = a.vmDeleteEpoch(ref.Name)
 		cfg := a.runtimeConfig()
-		active, rerr := rt.ResolveActive(&cfg)
+		active, rerr := macOSDriverRuntime(&cfg, d)
 		hasRuntime := rerr == nil && active != nil
 		unicodeInput := hasRuntime && active.Manifest.HasCapability("win32-unicode-input")
 		windowDrop := hasRuntime && active.Manifest.HasCapability("window-file-drop")

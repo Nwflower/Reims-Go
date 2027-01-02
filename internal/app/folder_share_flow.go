@@ -294,6 +294,7 @@ func (a *App) changeVMSharedFolder(vmName, vmDir, folderID, action, hostPath str
 		return SharedFolderSettings{}, err
 	}
 	if choice := guestChoice(a, vmName); cfg.IntegrationAllowed() && (choice == nil || *choice) {
+		a.setGuestPeer(&validated, vmDir)
 		srv.RegisterVM(validated)
 	}
 	a.emitVMLog(vmName, fmt.Sprintf("Shared folder id=%s mode=%s count=%d", id, logMode, len(cfg.SharedFolders)))
@@ -322,7 +323,14 @@ func canRestoreGuest(a *App, srv *guesttools.Server) bool {
 	return !srv.Managed() || a.lifecycleSvc != nil && a.pluginMgr != nil
 }
 
+func (a *App) setGuestPeer(live *guesttools.VMConfig, dir string) {
+	if fyRunMacOSHost() && isMacOSDriverID(live.DriverID) && live.QEMUPath == "" {
+		live.QEMUPath, live.VMDir = a.activeQemuPath(), dir
+	}
+}
+
 func publishGuest(a *App, srv *guesttools.Server, dir string, c *guesttools.VMConfig, live guesttools.VMConfig) (uint64, error) {
+	a.setGuestPeer(&live, dir)
 	key := vmKey(c.VMName)
 	if choice := guestChoice(a, c.VMName); choice != nil && !*choice {
 		return 0, guesttools.ErrIntegrationDisabled

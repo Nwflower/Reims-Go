@@ -24,11 +24,20 @@ func CommitHeadroom(limitGB, availGB float64, files []PagingFile) (reachableLimi
 
 func PagingFileGrowthGB(files []PagingFile) float64 { return paging.PagingFileGrowthGB(files) }
 
-// RecommendedMemoryGB is the largest offered size that fits both in 60% of
-// physical RAM and in the commit memory Windows can still grant (minus
-// StartMarginGB and 2 GB headroom for the host). At least 4.
+const (
+	// recommendedRAMShare leaves most of the host's memory to the host: its own
+	// programs and the VM's engine and graphics need it besides guest RAM.
+	recommendedRAMShare = 0.4
+	// maxRecommendedMemoryGB caps the default on large hosts; users can pick more.
+	maxRecommendedMemoryGB = 16.0
+)
+
+// RecommendedMemoryGB is the default memory of a new VM: the largest offered
+// size that fits in 40% of physical RAM, in 16 GB, and in the commit memory
+// Windows can still grant (minus StartMarginGB and 2 GB headroom for the
+// host). At least 4. The wizard mirrors it in frontend/src/lib/format.ts.
 func RecommendedMemoryGB(rep Report) float64 {
-	limit := rep.TotalRAMGB * 0.6
+	limit := min(rep.TotalRAMGB*recommendedRAMShare, maxRecommendedMemoryGB)
 	if rep.CommitAvailGB > 0 {
 		if c := rep.CommitAvailGB - StartMarginGB - 2; c < limit {
 			limit = c

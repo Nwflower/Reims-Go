@@ -11,13 +11,14 @@ import (
 
 // VMItem is a lightweight summary shown inside the system tray menu.
 type VMItem struct {
-	DriverID           string // owning guest driver, passed back to callbacks with Name
-	Name               string // VM name within DriverID, passed back to callbacks
-	Label              string // display name (the VM's note); empty shows Name
-	State              string // running | stopped | starting | stopping | broken
-	Headless           bool   // true while running without a display window
-	HasRemoteControl   bool   // true while an Agent/auto-install session is active
-	RemoteControlLabel string // localized status banner shown inside the VM submenu
+	CanSuspend, CanResume bool
+	DriverID              string // owning guest driver, passed back to callbacks with Name
+	Name                  string // VM name within DriverID, passed back to callbacks
+	Label                 string // display name (the VM's note); empty shows Name
+	State                 string // running | stopped | starting | stopping | broken
+	Headless              bool   // true while running without a display window
+	HasRemoteControl      bool   // true while an Agent/auto-install session is active
+	RemoteControlLabel    string // localized status banner shown inside the VM submenu
 }
 
 func (v VMItem) title() string {
@@ -29,9 +30,8 @@ func (v VMItem) title() string {
 
 // Snapshot holds the live state read each time the user opens the tray menu.
 type Snapshot struct {
-	Locale     i18n.Locale
-	CanSuspend bool
-	VMs        []VMItem
+	Locale i18n.Locale
+	VMs    []VMItem
 }
 
 // Action is a per-VM command picked from the tray menu.
@@ -204,7 +204,7 @@ func buildMenu(snap Snapshot) []menuEntry {
 					cmd(ActScreenshot, t.shot), cmd(ActSharedFolder, t.shared), sep,
 				}
 			}
-			if snap.CanSuspend {
+			if vm.CanSuspend {
 				sub = append(sub, cmd(ActSuspend, t.suspend))
 			}
 			openInApp := cmd(ActOpenInApp, t.openInApp)
@@ -218,8 +218,8 @@ func buildMenu(snap Snapshot) []menuEntry {
 		case "suspended":
 			dot, state = dotSuspended, t.suspended
 			resume := cmd(ActResume, t.resume)
-			resume.Default = snap.CanSuspend
-			if !snap.CanSuspend {
+			resume.Default = vm.CanResume
+			if !vm.CanResume {
 				resume.Label = t.resumeUnavailable
 				resume.Disabled = true
 			}

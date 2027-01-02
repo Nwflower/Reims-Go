@@ -1,6 +1,5 @@
-import React, { useEffect, useId, useRef } from 'react'
+import React, { useEffect, useRef } from 'react'
 import {
-  WORDMARK_GRADIENT,
   WORDMARK_ORIGIN,
   WORDMARK_STROKES,
   WORDMARK_STROKE_WIDTH,
@@ -34,7 +33,6 @@ interface Props {
  */
 export const WordmarkLoader: React.FC<Props> = ({ width = 168, label, className }) => {
   const svgRef = useRef<SVGSVGElement>(null)
-  const gid = `wm-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
 
   useEffect(() => {
     const svg = svgRef.current
@@ -97,13 +95,6 @@ export const WordmarkLoader: React.FC<Props> = ({ width = 168, label, className 
         height={Math.round((width * WORDMARK_VIEWBOX.height) / WORDMARK_VIEWBOX.width)}
         aria-hidden="true"
       >
-        <defs>
-          <linearGradient id={gid} gradientUnits="userSpaceOnUse" x1={WORDMARK_GRADIENT.x1} y1="0" x2={WORDMARK_GRADIENT.x2} y2="0">
-            {WORDMARK_GRADIENT.stops.map((color, i) => (
-              <stop key={color} offset={i / (WORDMARK_GRADIENT.stops.length - 1)} stopColor={color} />
-            ))}
-          </linearGradient>
-        </defs>
         <g transform={`translate(${WORDMARK_ORIGIN.x} ${WORDMARK_ORIGIN.y})`} fill="none" strokeWidth={WORDMARK_STROKE_WIDTH} strokeLinecap="round" strokeLinejoin="round">
           {WORDMARK_STROKES.map((s, i) => s.kind === 'dot' ? (
             <circle
@@ -123,7 +114,6 @@ export const WordmarkLoader: React.FC<Props> = ({ width = 168, label, className 
               d={s.d}
               pathLength={1}
               strokeDasharray="1 1"
-              stroke={s.ink === 'brand' ? `url(#${gid})` : undefined}
             />
           ))}
         </g>

@@ -234,7 +234,7 @@ func (a *App) publishVMScan(scan vmsvc.Scan) vmListChange {
 	for key := range a.vm.installSupervisors {
 		gone(key)
 	}
-	for key := range a.vm.installSupervisedElsewhere {
+	for key := range a.vm.installSupervisorNotBefore {
 		gone(key)
 	}
 	for key := range a.vm.rebootWatchers {
@@ -421,8 +421,11 @@ func runningPIDs(vms []driver.VMListItem) map[int]bool {
 func runningPIDByName(vms []driver.VMListItem, name string) int {
 	ref := driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, name)
 	for _, vm := range vms {
-		if pid := vm.RunningPID(); pid > 0 && driver.NewVMRef(vm.DriverID, vm.Name) == ref {
-			return pid
+		if driver.NewVMRef(vm.DriverID, vm.Name) == ref {
+			if pid := liveFyRunPID(vm.Dir); pid > 0 {
+				return pid
+			}
+			return vm.RunningPID()
 		}
 	}
 	return 0

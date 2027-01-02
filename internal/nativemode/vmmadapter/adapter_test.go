@@ -320,8 +320,8 @@ func TestE2EWindowsNativeModeHappyPathWithV15Corpus(t *testing.T) {
 			}
 		case overlay.ModeExitPrompt:
 			// P0-1 & P1-4: Both Persistent Suspend and Park MUST be honestly disabled!
-			if len(st.Buttons) < 2 || st.Buttons[1].Enabled {
-				t.Errorf("suspend/park button must be disabled until full protocol is wired: %+v", st.Buttons)
+			if len(st.Buttons) != 2 || st.Buttons[0].Action != overlay.ActionShutdown || st.Buttons[1].Action != overlay.ActionCancel {
+				t.Errorf("suspend/park button must be omitted until full protocol is wired: %+v", st.Buttons)
 			}
 			if sentShutdown.CompareAndSwap(false, true) {
 				go func() {
@@ -835,15 +835,15 @@ func TestD3LegacyBinaryDowngradeAndArtifactFingerprintAndCorpusValidation(t *tes
 		}
 	}
 
-	// 5. Optional host reims-vmm.exe capability & SHA-256 probe (runs when REIMS_TEST_VMM_EXE is set).
-	realVMM := os.Getenv("REIMS_TEST_VMM_EXE")
-	if _, err := os.Stat(realVMM); realVMM != "" && err == nil {
-		probed, err := ProbeBinaryCapabilities(context.Background(), realVMM)
+	// 5. Optional host fyrun.exe capability & SHA-256 probe (runs when REIMS_TEST_FYRUN_EXE is set).
+	realFyRun := os.Getenv("REIMS_TEST_FYRUN_EXE")
+	if _, err := os.Stat(realFyRun); realFyRun != "" && err == nil {
+		probed, err := ProbeBinaryCapabilities(context.Background(), realFyRun)
 		if err != nil {
-			t.Fatalf("ProbeBinaryCapabilities(%s): %v", realVMM, err)
+			t.Fatalf("ProbeBinaryCapabilities(%s): %v", realFyRun, err)
 		}
 		if len(probed.SHA256) != 64 || !probed.NativeFullscreen || !probed.ExitHotkey || !probed.LoadState || !probed.SaveStateOnExit || !probed.PrefaultLimitMiB {
-			t.Fatalf("expected 64-hex SHA-256 + all 5 v1.5 capabilities on local reims-vmm.exe, got %+v", probed)
+			t.Fatalf("expected 64-hex SHA-256 + all 5 v1.5 capabilities on local fyrun.exe, got %+v", probed)
 		}
 	}
 }

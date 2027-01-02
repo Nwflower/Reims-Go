@@ -134,3 +134,61 @@ func TestGPTAndFAT32RoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestFAT32WalkSkipsDirectoryCycles(t *testing.T) {
+	disk := make(memDisk, 2*1024*1024)
+	partLBA := uint64(2048)
+	partOff := partLBA * 512
+	copy(disk[512:520], "EFI PART")
+	binary.LittleEndian.PutUint64(disk[512+72:512+80], 2)
+	binary.LittleEndian.PutUint32(disk[512+80:512+84], 4)
+	binary.LittleEndian.PutUint32(disk[512+84:512+88], 128)
+	copy(disk[1024:1040], ESPTypeGUID[:])
+	binary.LittleEndian.PutUint64(disk[1024+32:1024+40], partLBA)
+	binary.LittleEndian.PutUint64(disk[1024+40:1024+48], 4095)
+
+	boot := disk[partOff : partOff+512]
+	binary.LittleEndian.PutUint16(boot[11:13], 512)
+	boot[13] = 1
+	binary.LittleEndian.PutUint16(boot[14:16], 32)
+	boot[16] = 2
+	binary.LittleEndian.PutUint32(boot[32:36], 2048)
+	binary.LittleEndian.PutUint32(boot[36:40], 16)
+	binary.LittleEndian.PutUint32(boot[44:48], 2)
+	boot[510], boot[511] = 0x55, 0xaa
+
+	fatOff := partOff + 32*512
+	binary.LittleEndian.PutUint32(disk[fatOff+2*4:], 0x0fffffff) // root cluster 2
+	binary.LittleEndian.PutUint32(disk[fatOff+3*4:], 0x0fffffff) // subdir cluster 3
+
+	dataOff := partOff + (32+2*16)*512
+	// Root dir entry "LOOP" pointing to cluster 3.
+	copy(disk[dataOff:dataOff+11], "LOOP       ")
+	disk[dataOff+11] = 0x10
+	binary.LittleEndian.PutUint16(disk[dataOff+26:dataOff+28], 3)
+
+	// Subdir (cluster 3) entry "BACK" pointing back to root cluster 2,
+	// and "SELF" pointing back to cluster 3.
+	subOff := dataOff + 512
+	copy(disk[subOff:subOff+11], "BACK       ")
+	disk[subOff+11] = 0x10
+	binary.LittleEndian.PutUint16(disk[subOff+26:subOff+28], 2)
+	copy(disk[subOff+32:subOff+43], "SELF       ")
+	disk[subOff+32+11] = 0x10
+	binary.LittleEndian.PutUint16(disk[subOff+32+26:subOff+32+28], 3)
+
+	fs, err := OpenFAT32(disk, partOff)
+	if err != nil {
+		t.Fatalf("OpenFAT32: %v", err)
+	}
+	var seen []string
+	if err := fs.Walk(func(path string, _ DirEntry) error {
+		seen = append(seen, path)
+		return nil
+	}); err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	if len(seen) != 3 {
+		t.Fatalf("Walk visited %v, want exactly 3 entries without cycling", seen)
+	}
+}

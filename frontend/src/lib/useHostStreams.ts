@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LogTab } from '../components/LogPanel'
 import { I18nKey, parseAppError, t } from '../i18n'
+import type { VMLogMode } from './endpoints'
 import { LogBuffer, type LogLine } from './logs'
 import { publishPluginHostEvent } from './pluginViewEvents'
 import { stateChanged, type coalesceRefresh } from './stateRefresh'
@@ -14,7 +15,7 @@ const errText = (e: unknown) => parseAppError(e).summary
 
 export function useHostStreams(opts: {
   locale: Locale
-  vmLogMode: 'app' | 'serial' | 'driver'
+  vmLogMode: VMLogMode
   selectedVM: VMListItem | undefined
   refresh: ReturnType<typeof coalesceRefresh<unknown>>
   bumpThemeRevision: () => void

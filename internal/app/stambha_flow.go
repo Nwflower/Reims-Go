@@ -84,7 +84,7 @@ func (a *App) cancelInstallSupervisor(key string) {
 		entry.cancel()
 		delete(a.vm.installSupervisors, key)
 	}
-	delete(a.vm.installSupervisedElsewhere, key)
+	delete(a.vm.installSupervisorNotBefore, key)
 	a.mu.Unlock()
 }
 
@@ -106,9 +106,9 @@ func superviseInstall(a *App, vm driver.VMInfo, headless bool, idle *vmsvc.IdleP
 
 	a.mu.Lock()
 	_, exists := a.vm.installSupervisors[key]
-	elsewhereAt, elsewhere := a.vm.installSupervisedElsewhere[key]
+	retryAt, delayed := a.vm.installSupervisorNotBefore[key]
 	a.mu.Unlock()
-	if exists || (elsewhere && a.vm.installNow().Sub(elsewhereAt) < installSupervisedElsewhereFor) {
+	if exists || (delayed && a.vm.installNow().Before(retryAt)) {
 		return
 	}
 
@@ -120,8 +120,8 @@ func superviseInstall(a *App, vm driver.VMInfo, headless bool, idle *vmsvc.IdleP
 
 	a.mu.Lock()
 	_, exists = a.vm.installSupervisors[key]
-	elsewhereAt, elsewhere = a.vm.installSupervisedElsewhere[key]
-	if exists || (elsewhere && a.vm.installNow().Sub(elsewhereAt) < installSupervisedElsewhereFor) {
+	retryAt, delayed = a.vm.installSupervisorNotBefore[key]
+	if exists || (delayed && a.vm.installNow().Before(retryAt)) {
 		a.mu.Unlock()
 		cancel()
 		return
@@ -129,10 +129,10 @@ func superviseInstall(a *App, vm driver.VMInfo, headless bool, idle *vmsvc.IdleP
 	if a.vm.installSupervisors == nil {
 		a.vm.installSupervisors = make(map[string]rebootWatcherEntry)
 	}
-	if a.vm.installSupervisedElsewhere == nil {
-		a.vm.installSupervisedElsewhere = make(map[string]time.Time)
+	if a.vm.installSupervisorNotBefore == nil {
+		a.vm.installSupervisorNotBefore = make(map[string]time.Time)
 	}
-	delete(a.vm.installSupervisedElsewhere, key)
+	delete(a.vm.installSupervisorNotBefore, key)
 	a.vm.nextWatcherID++
 	myID := a.vm.nextWatcherID
 	a.vm.installSupervisors[key] = rebootWatcherEntry{id: myID, cancel: cancel}
@@ -190,19 +190,20 @@ func superviseInstall(a *App, vm driver.VMInfo, headless bool, idle *vmsvc.IdleP
 			a.emitStateChangedScope("vm")
 		case errors.Is(err, driver.ErrAlreadySupervised):
 			a.mu.Lock()
-			if a.vm.installSupervisedElsewhere == nil {
-				a.vm.installSupervisedElsewhere = make(map[string]time.Time)
+			if cur, ok := a.vm.installSupervisors[key]; ok && cur.id == myID {
+				a.vm.installSupervisorNotBefore[key] = a.vm.installNow().Add(installSupervisedElsewhereFor)
 			}
-			a.vm.installSupervisedElsewhere[key] = a.vm.installNow()
 			a.mu.Unlock()
 			a.emitVMLogForDriver(ref.DriverID, ref.Name, "Install supervisor already running in another process for "+ref.Name)
-			removeEntry()
 		case supCtx.Err() != nil && errors.Is(err, supCtx.Err()):
-			removeEntry()
+			return
 		default:
+			a.mu.Lock()
+			if cur, ok := a.vm.installSupervisors[key]; ok && cur.id == myID {
+				a.vm.installSupervisorNotBefore[key] = a.vm.installNow().Add(30 * time.Second)
+			}
+			a.mu.Unlock()
 			a.emitVMLogForDriver(ref.DriverID, ref.Name, "Install error: "+err.Error())
-			removeEntry()
-			a.wakePoll()
 			a.emitStateChangedScope("vm")
 		}
 	}()

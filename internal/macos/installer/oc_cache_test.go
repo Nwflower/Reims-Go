@@ -1,6 +1,8 @@
 package installer
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -343,5 +345,183 @@ func TestEnsureCachedAssetConcurrentPrefetchSucceeds(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(cacheDir, asset.Name))
 	if err != nil || string(got) != string(payload) {
 		t.Fatalf("cached file mismatch: err=%v len=%d", err, len(got))
+	}
+}
+
+func makeZipBytes(t *testing.T, entries map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, data := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestPinnedLiluAndVirtualSMCAssetMetadata(t *testing.T) {
+	if LiluReleaseAsset.Name != "Lilu-1.7.3-RELEASE.zip" {
+		t.Fatalf("LiluReleaseAsset.Name = %q", LiluReleaseAsset.Name)
+	}
+	if LiluReleaseAsset.URL != "https://github.com/acidanthera/Lilu/releases/download/1.7.3/Lilu-1.7.3-RELEASE.zip" {
+		t.Fatalf("LiluReleaseAsset.URL = %q", LiluReleaseAsset.URL)
+	}
+	if !strings.EqualFold(LiluReleaseAsset.SHA256, "BDC7E621668390B032997231A9793D44AEC95C7D147E3639659AA0C7D55381D5") {
+		t.Fatalf("LiluReleaseAsset.SHA256 = %q", LiluReleaseAsset.SHA256)
+	}
+
+	if VirtualSMCReleaseAsset.Name != "VirtualSMC-1.3.9-RELEASE.zip" {
+		t.Fatalf("VirtualSMCReleaseAsset.Name = %q", VirtualSMCReleaseAsset.Name)
+	}
+	if VirtualSMCReleaseAsset.URL != "https://github.com/acidanthera/VirtualSMC/releases/download/1.3.9/VirtualSMC-1.3.9-RELEASE.zip" {
+		t.Fatalf("VirtualSMCReleaseAsset.URL = %q", VirtualSMCReleaseAsset.URL)
+	}
+	if !strings.EqualFold(VirtualSMCReleaseAsset.SHA256, "977951FB7437B7FF3ABF9F51A51A9CE305812282F78EE7F01FAA36556C33ED3C") {
+		t.Fatalf("VirtualSMCReleaseAsset.SHA256 = %q", VirtualSMCReleaseAsset.SHA256)
+	}
+
+	if len(PinnedKextAssets) != 2 || len(PinnedNativeOpenCoreAssets) != 4 {
+		t.Fatalf("unexpected slice lengths: kexts=%d native=%d", len(PinnedKextAssets), len(PinnedNativeOpenCoreAssets))
+	}
+	mirror := netproxy.GitHubMirrorConfig{Enabled: true, URL: netproxy.DefaultGitHubMirrorURL}
+	for _, asset := range PinnedKextAssets {
+		rewritten := netproxy.RewriteGitHubURLWith(mirror, asset.URL)
+		if rewritten == asset.URL || !strings.HasPrefix(rewritten, netproxy.DefaultGitHubMirrorURL+"/") {
+			t.Fatalf("asset %s did not rewrite through mirror: %s", asset.Name, rewritten)
+		}
+	}
+}
+
+func TestOpenCoreAssetCacheEnsureKextsRetainsLicenseAndReusesOffline(t *testing.T) {
+	liluZip := makeZipBytes(t, map[string][]byte{
+		"Lilu.kext/Contents/Info.plist":     []byte("<plist>lilu</plist>"),
+		"Lilu.kext/Contents/MacOS/Lilu":     []byte("lilu-bin"),
+		"LICENSE":                           []byte("BSD-3-Clause Acidanthera Lilu"),
+		"__MACOSX/Lilu.kext/._Info.plist":   []byte("junk"),
+		"Lilu.kext/.DS_Store":               []byte("junk"),
+	})
+	vsmcZip := makeZipBytes(t, map[string][]byte{
+		"Kexts/VirtualSMC.kext/Contents/Info.plist":     []byte("<plist>vsmc</plist>"),
+		"Kexts/VirtualSMC.kext/Contents/MacOS/VirtualSMC": []byte("vsmc-bin"),
+		"Docs/LICENSE.txt":                              []byte("BSD-3-Clause Acidanthera VirtualSMC"),
+	})
+	ocZip := makeZipBytes(t, map[string][]byte{"X64/EFI/BOOT/BOOTx64.efi": []byte("boot")})
+	resZip := makeZipBytes(t, map[string][]byte{"OcBinaryData/Resources/Audio/OCEFIAudio_VoiceOver_Boot.mp3": []byte("chime")})
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/lilu.zip":
+			_, _ = w.Write(liluZip)
+		case "/vsmc.zip":
+			_, _ = w.Write(vsmcZip)
+		case "/oc.zip":
+			_, _ = w.Write(ocZip)
+		case "/res.zip":
+			_, _ = w.Write(resZip)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	cache := &OpenCoreAssetCache{
+		XDGCacheDir: t.TempDir(),
+		Client:      srv.Client(),
+		OpenCoreAsset: PinnedAsset{
+			Name:   "OpenCore-test.zip",
+			URL:    srv.URL + "/oc.zip",
+			SHA256: sha256HexBytes(ocZip),
+			Step:   "oc",
+		},
+		BinaryDataAsset: PinnedAsset{
+			Name:   "OcBinaryData-test.zip",
+			URL:    srv.URL + "/res.zip",
+			SHA256: sha256HexBytes(resZip),
+			Step:   "res",
+		},
+		LiluAsset: PinnedAsset{
+			Name:   "Lilu-1.7.3-RELEASE.zip",
+			URL:    srv.URL + "/lilu.zip",
+			SHA256: sha256HexBytes(liluZip),
+			Step:   "lilu",
+		},
+		VirtualSMCAsset: PinnedAsset{
+			Name:   "VirtualSMC-1.3.9-RELEASE.zip",
+			URL:    srv.URL + "/vsmc.zip",
+			SHA256: sha256HexBytes(vsmcZip),
+			Step:   "vsmc",
+		},
+	}
+
+	got, err := cache.EnsureOpenCoreAssets(context.Background())
+	if err != nil {
+		t.Fatalf("EnsureOpenCoreAssets: %v", err)
+	}
+	if hits.Load() != 4 {
+		t.Fatalf("expected 4 HTTP hits on cold cache, got %d", hits.Load())
+	}
+
+	// Verify extracted kext files and preserved upstream LICENSE files.
+	if b, err := os.ReadFile(filepath.Join(got.Kexts.LiluKextDir, "Contents", "MacOS", "Lilu")); err != nil || string(b) != "lilu-bin" {
+		t.Fatalf("Lilu binary mismatch: err=%v got=%q", err, string(b))
+	}
+	if b, err := os.ReadFile(filepath.Join(got.Kexts.VirtualSMCKextDir, "Contents", "MacOS", "VirtualSMC")); err != nil || string(b) != "vsmc-bin" {
+		t.Fatalf("VirtualSMC binary mismatch: err=%v got=%q", err, string(b))
+	}
+	if b, err := os.ReadFile(got.Kexts.LiluLicensePath); err != nil || string(b) != "BSD-3-Clause Acidanthera Lilu" {
+		t.Fatalf("Lilu LICENSE not retained: path=%q err=%v got=%q", got.Kexts.LiluLicensePath, err, string(b))
+	}
+	if b, err := os.ReadFile(got.Kexts.VirtualSMCLicensePath); err != nil || string(b) != "BSD-3-Clause Acidanthera VirtualSMC" {
+		t.Fatalf("VirtualSMC LICENSE not retained: path=%q err=%v got=%q", got.Kexts.VirtualSMCLicensePath, err, string(b))
+	}
+
+	// Shut down server completely and verify 100% offline cache reuse.
+	srv.Close()
+	gotOffline, err := cache.EnsureOpenCoreAssets(context.Background())
+	if err != nil {
+		t.Fatalf("offline EnsureOpenCoreAssets failed: %v", err)
+	}
+	if gotOffline.Kexts != got.Kexts || hits.Load() != 4 {
+		t.Fatalf("offline reuse mismatch: got=%+v want=%+v hits=%d", gotOffline.Kexts, got.Kexts, hits.Load())
+	}
+}
+
+func TestOpenCoreAssetCacheRejectsZipSlip(t *testing.T) {
+	badZip := makeZipBytes(t, map[string][]byte{
+		"../evil.txt":                   []byte("pwned"),
+		"Lilu.kext/Contents/Info.plist": []byte("<plist/>"),
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(badZip)
+	}))
+	defer srv.Close()
+
+	cache := &OpenCoreAssetCache{
+		XDGCacheDir: t.TempDir(),
+		Client:      srv.Client(),
+		LiluAsset: PinnedAsset{
+			Name:   "Lilu-evil.zip",
+			URL:    srv.URL,
+			SHA256: sha256HexBytes(badZip),
+			Step:   "lilu",
+		},
+		VirtualSMCAsset: PinnedAsset{
+			Name:   "VirtualSMC-evil.zip",
+			URL:    srv.URL,
+			SHA256: sha256HexBytes(badZip),
+			Step:   "vsmc",
+		},
+	}
+	if _, err := cache.EnsureKexts(context.Background()); err == nil || !strings.Contains(err.Error(), "unsafe zip entry") {
+		t.Fatalf("expected zip-slip rejection, got %v", err)
 	}
 }

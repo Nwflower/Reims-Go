@@ -127,6 +127,26 @@ function assertBlocked(h, count) {
 }
 
 for (const fail of [false, true]) {
+  test('blur after reverting the draft while a save ' + (fail ? 'fails' : 'succeeds'), async (t) => {
+    const h = await mount(t)
+    const initial = h.endpoint.draft
+    h.endpoint.changeDraft('https://other.example')
+    h.render().commit(true)
+    h.render().changeDraft(initial)
+    const e = await h.settle(0, fail ? new Error('write failed') : undefined)
+    assert.equal(e.draft, initial)
+    assert.equal(e.feedback, null)
+    e.commit(false)
+    assert.equal(h.writes.length, fail ? 1 : 2)
+    assert.equal(h.refreshes, fail ? 0 : 1)
+    if (!fail) {
+      assert.equal(h.writes[1].value.url, initial)
+      await h.settle()
+      h.endpoint.commit(false)
+      assert.equal(h.writes.length, 2, 'the restored URL is already saved')
+    }
+  })
+
   test('editing a draft during a save releases saving when the write ' + (fail ? 'fails' : 'succeeds'), async (t) => {
     const h = await mount(t)
     h.endpoint.changeDraft('https://first.example')
@@ -221,5 +241,6 @@ for (const order of [[0, 1], [1, 0]]) {
 
     await h.settle(order[1])
     assert.equal(h.endpoint.saving, false)
+    assert.equal(h.endpoint.mode, 'b', 'an older response must not replace the newer saved mode')
   })
 }

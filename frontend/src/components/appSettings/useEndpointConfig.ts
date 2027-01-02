@@ -31,6 +31,7 @@ export function useEndpointConfig<M, R>(config: EndpointConfig<M, R>) {
   const [testing, setTesting] = useState(false)
   const [feedback, setFeedback] = useState<Feedback<R> | null>(null)
   const revision = useRef(0)
+  const savedRevision = useRef(0)
   const pendingSaves = useRef(0)
 
   function sync(value: Endpoint<M>, custom = !isPreset(value.url)) {
@@ -44,7 +45,7 @@ export function useEndpointConfig<M, R>(config: EndpointConfig<M, R>) {
     load().then((value) => {
       if (value && seq === revision.current) sync(value)
     }).catch((e) => console.warn('[settings] endpoint load failed:', e))
-    return () => { ++revision.current }
+    return () => { savedRevision.current = ++revision.current }
   }, [load])
 
   function edit() {
@@ -60,9 +61,15 @@ export function useEndpointConfig<M, R>(config: EndpointConfig<M, R>) {
     setSaving(true)
     try {
       await config.save(value)
-      if (seq !== revision.current) return
-      sync(value, nextCustom)
-      setFeedback({ kind: 'saved' })
+      if (seq < savedRevision.current) return
+      savedRevision.current = seq
+      if (seq === revision.current) {
+        sync(value, nextCustom)
+        setFeedback({ kind: 'saved' })
+      } else {
+        // Preserve the draft. The next blur must compare it against this successful write.
+        setSaved(value)
+      }
       config.onRefresh()
     } catch (e) {
       if (seq === revision.current) config.onError(e)

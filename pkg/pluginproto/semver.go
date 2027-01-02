@@ -291,6 +291,18 @@ func matchesSingleConstraint(v SemVer, tok string) bool {
 		if err != nil || v.Compare(target) < 0 {
 			return false
 		}
+		// A partial version leaves the missing components open: ^1 and ^0
+		// allow any minor, ^0.0 allows any patch. ParseSemVer fills the
+		// missing parts with 0, so the written part count decides.
+		switch specifiedParts(tok[1:]) {
+		case 1:
+			return v.Major == target.Major
+		case 2:
+			if target.Major > 0 {
+				return v.Major == target.Major
+			}
+			return v.Major == 0 && v.Minor == target.Minor
+		}
 		if target.Major > 0 {
 			return v.Major == target.Major
 		}
@@ -302,6 +314,9 @@ func matchesSingleConstraint(v SemVer, tok string) bool {
 		target, err := ParseSemVer(tok[1:])
 		if err != nil || v.Compare(target) < 0 {
 			return false
+		}
+		if specifiedParts(tok[1:]) == 1 {
+			return v.Major == target.Major
 		}
 		return v.Major == target.Major && v.Minor == target.Minor
 	default:
@@ -321,4 +336,17 @@ func matchesSingleConstraint(v SemVer, tok string) bool {
 		target, err := ParseSemVer(tok)
 		return err == nil && v.Compare(target) == 0
 	}
+}
+
+// specifiedParts counts the numeric components written in a version string,
+// ignoring any prerelease or build suffix: "1" is 1, "1.2" is 2, "1.2.3" is 3.
+func specifiedParts(raw string) int {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+		s = s[:idx]
+	}
+	if s == "" {
+		return 0
+	}
+	return len(strings.Split(s, "."))
 }

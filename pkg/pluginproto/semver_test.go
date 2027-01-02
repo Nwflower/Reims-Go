@@ -45,3 +45,30 @@ func TestSemVerPreReleaseCompare(t *testing.T) {
 		t.Fatal("1.3.0-alpha.2 must not satisfy >=1.3.0-alpha.10")
 	}
 }
+
+func TestMatchesRangePartialCaretAndTilde(t *testing.T) {
+	cases := []struct {
+		ver  string
+		expr string
+		want bool
+	}{
+		{"1.5.0", "~1", true},
+		{"2.0.0", "~1", false},
+		{"0.5.0", "~0", true},
+		{"1.2.5", "~1.2", true},
+		{"1.3.0", "~1.2", false},
+		{"0.5.0", "^0", true},
+		{"1.0.0", "^0", false},
+		{"0.0.5", "^0.0", true},
+		{"0.1.0", "^0.0", false},
+		{"0.2.5", "^0.2", true},
+		{"0.3.0", "^0.2", false},
+		{"0.0.3", "^0.0.3", true},
+		{"0.0.4", "^0.0.3", false},
+	}
+	for _, tc := range cases {
+		if got := MatchesRange(tc.ver, tc.expr); got != tc.want {
+			t.Errorf("MatchesRange(%q, %q) = %v, want %v", tc.ver, tc.expr, got, tc.want)
+		}
+	}
+}

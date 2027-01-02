@@ -26,7 +26,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
 )
 
-func TestMain(m *testing.M) {
+func runProvisionFixture() {
 	// The provision test runs this binary as reims-ctl.
 	if dir := os.Getenv("REIMS_TEST_PROVISION_DIR"); dir != "" {
 		switch {
@@ -43,7 +43,6 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(2)
 	}
-	os.Exit(m.Run())
 }
 
 func TestVMProvisionClearSetFailure(t *testing.T) {

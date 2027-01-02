@@ -3,6 +3,10 @@ package guesttools
 import (
 	"bytes"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -57,5 +61,76 @@ func TestEmbeddedGuestScriptsLFAndPlaceholders(t *testing.T) {
 		if modes[execFile] != 0o100755 {
 			t.Errorf("%s mode = %o, want 0100755", execFile, modes[execFile])
 		}
+	}
+}
+
+func TestGuestShellScriptsHideBearerTokenFromCurlArgv(t *testing.T) {
+	scripts := map[string]string{
+		"guest-tools.sh":                    string(GuestAgentScript()),
+		"Install-Reims-Tools.command":       string(GuestInstallScript()),
+		"Uninstall-Reims-Tools.command":     string(GuestUninstallScript()),
+		"Apply-Prevent-Sleep-pmset.command": string(GuestPmsetScript()),
+		"Apply-Timezone.command":            guestApplyTimezone,
+		"Apply-Host-DNS.command":            normalizeLF(string(guestApplyHostDNS)),
+		"Disable-Host-DNS.command":          normalizeLF(string(guestDisableHostDNS)),
+		"set-timezone.sh":                   guestTimezoneHelper,
+		"file_sync.sh":                      normalizeLF(guestFileSync),
+		"drop_agent.sh":                     normalizeLF(guestDropAgent),
+	}
+	for name, body := range scripts {
+		if strings.Contains(body, `-H "Authorization: Bearer`) ||
+			strings.Contains(body, `-H 'Authorization: Bearer`) ||
+			strings.Contains(body, `--header "Authorization: Bearer`) ||
+			strings.Contains(body, `--header 'Authorization: Bearer`) {
+			t.Errorf("%s passes Bearer token in curl argv", name)
+		}
+	}
+
+	sh, err := exec.LookPath("sh")
+	if runtime.GOOS == "windows" {
+		gitSh := filepath.Join(os.Getenv("ProgramFiles"), "Git", "bin", "sh.exe")
+		if _, statErr := os.Stat(gitSh); statErr == nil {
+			sh, err = gitSh, nil
+		}
+	}
+	if err != nil {
+		t.Skip("POSIX sh is unavailable")
+	}
+	lockShellFixture(t)
+	cmd := exec.Command(sh, "-s")
+	cmd.Dir = t.TempDir()
+	cmd.Stdin = strings.NewReader("set -eu\n" + normalizeLF(rawGuestCurlHelpers) + `
+curl() {
+    [ "$1" = -K ] && [ "$2" = - ] || return 1
+    for arg do
+        case "$arg" in
+            *"$REIMS_TOKEN"*) return 1 ;;
+        esac
+    done
+    cat > captured
+    printf '%s\n' "$3" > url
+}
+
+REIMS_TOKEN='0123456789abcdef'
+reims_curl http://10.0.2.2:19847/v1/ping
+[ "$(cat captured)" = 'header = "Authorization: Bearer 0123456789abcdef"' ]
+[ "$(cat url)" = 'http://10.0.2.2:19847/v1/ping' ]
+
+REIMS_TOKEN='a\b"c$HOME` + "`id`" + `\'
+reims_curl http://10.0.2.2:19847/v1/config
+expected='header = "Authorization: Bearer a\\b\"c$HOME` + "`id`" + `\\"'
+[ "$(cat captured)" = "$expected" ]
+
+curl() { echo "unexpected curl invocation" >&2; exit 1; }
+REIMS_TOKEN=""
+! reims_curl http://10.0.2.2:19847/v1/ping
+REIMS_TOKEN="bad
+token"
+! reims_curl http://10.0.2.2:19847/v1/ping
+REIMS_TOKEN="bad$(printf '\r')token"
+! reims_curl http://10.0.2.2:19847/v1/ping
+`)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("reims_curl helper test failed: %v\n%s", err, out)
 	}
 }

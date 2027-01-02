@@ -1,0 +1,7 @@
+{
+  "authors": ["hexwander"],
+  "en": "Fix `reims-go vm provision <vm> --clear` reporting success when the REIMSPROV image was wiped but its mount arguments could not be removed from the VM configuration.",
+  "group": "fixes",
+  "order": 0,
+  "zh": "修复 `reims-go vm provision <vm> --clear` 擦除 REIMSPROV 镜像后，未能从虚拟机配置中移除挂载参数却仍提示成功的问题。"
+}

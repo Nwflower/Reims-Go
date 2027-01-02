@@ -545,6 +545,15 @@ func TestInspectVirtualSMCDetectsMissingWrongOrderDisabledAndCustomEFI(t *testin
 		t.Fatalf("custom ACPI status = %+v, want EFIClassCustom", acpiSt)
 	}
 
+	// reims-util writes 0 in every new image. It is ours, not a user edit.
+	oldTrim := filepath.Join(t.TempDir(), "old-trim.img")
+	buildMutatedTestESP(t, ocDir, liluDir, vsmcDir, oldTrim, func(root *plistNode, _ map[string][]byte) {
+		root.ensureDict("Kernel", "Quirks").set("SetApfsTrimTimeout", newIntNode(0))
+	})
+	if got, err := InspectVirtualSMC(oldTrim); err != nil || got.Classification != EFIClassStandard {
+		t.Fatalf("reims-util trim setting: %+v %v", got, err)
+	}
+
 	// 7. User-edited quirks, security, boot, APFS, output, ConnectDrivers, NVRAM,
 	// or disabled standard ACPI/UEFI entries must be classified as EFIClassCustom
 	// so UpgradeVirtualSMC never silently overwrites user choices.
@@ -554,6 +563,9 @@ func TestInspectVirtualSMCDetectsMissingWrongOrderDisabledAndCustomEFI(t *testin
 	}{
 		{"Kernel Quirks", func(root *plistNode, _ map[string][]byte) {
 			root.ensureDict("Kernel", "Quirks").set("ProvideCurrentCpuInfo", newBoolNode(false))
+		}},
+		{"User APFS trim timeout", func(root *plistNode, _ map[string][]byte) {
+			root.ensureDict("Kernel", "Quirks").set("SetApfsTrimTimeout", newIntNode(5000))
 		}},
 		{"Booter Quirks", func(root *plistNode, _ map[string][]byte) {
 			root.ensureDict("Booter", "Quirks").set("SetupVirtualMap", newBoolNode(true))

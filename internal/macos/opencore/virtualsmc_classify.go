@@ -84,7 +84,10 @@ func classifyCustomReasons(fs *diskfs.FAT32, root *plistNode, wireless *bool) []
 	checkStandardBool(false, "Booter", "Quirks", "SetupVirtualMap")
 	checkStandardBool(true, "Kernel", "Quirks", "ForceSecureBootScheme")
 	checkStandardBool(true, "Kernel", "Quirks", "ProvideCurrentCpuInfo")
-	checkStandardInt(-1, "Kernel", "Quirks", "SetApfsTrimTimeout")
+	// reims-util writes 0 in every new image, and newer reims-ctl starts replace it with -1.
+	if v, ok := root.lookupPath("Kernel", "Quirks", "SetApfsTrimTimeout").asInt(); ok && v != 0 && v != -1 {
+		add("custom Kernel > Quirks > SetApfsTrimTimeout")
+	}
 	checkStandardBool(false, "Misc", "Boot", "HideAuxiliary")
 	checkStandardBool(true, "Misc", "Security", "AllowSetDefault")
 	checkStandardInt(0, "Misc", "Security", "ScanPolicy")

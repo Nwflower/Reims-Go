@@ -168,7 +168,7 @@ curl() {
             ;;
     esac
 }
-mount() { cat mounts; }
+mount() { while IFS= read -r entry; do printf '%s\n' "$entry"; done < mounts; }
 umount() {
     printf 'umount %s\n' "${1##*/}" >> calls
     [ "$busy" = 0 ] || return 1

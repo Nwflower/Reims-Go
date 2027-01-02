@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 40,
+  "authors": ["sssoraxy"],
+  "zh": "修复 Windows 上使用部分 Wi-Fi 网卡桥接时，虚拟机在局域网内可达却打不开外网网页的问题。桥接模块现在能处理 Npcap 返回的带优先级标签的网络帧。",
+  "en": "Fix a Wi-Fi bridging issue on Windows where a VM could be reached on the LAN but failed to load websites. The bridge now handles priority-tagged frames returned by Npcap."
+}

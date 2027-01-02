@@ -81,6 +81,46 @@ func TestHostLocalIPv6NeighborDiscovery(t *testing.T) {
 	}
 }
 
+func TestDispatchInboundPriorityTag(t *testing.T) {
+	h, b := testHostHub(t, true)
+	gateway := mustMAC(t, "02:00:00:00:00:01")
+	b.translator.learn(net.ParseIP("192.0.2.20"))
+	b.translator.learn(net.ParseIP("2001:db8::20"))
+	for _, frame := range [][]byte{
+		testHostIPFrame(4, 6, 1428),
+		testHostIPFrame(6, 6, 65535-32),
+		buildARPFrame(h.hostMAC, gateway, gateway, []byte{192, 0, 2, 1}, h.hostMAC, []byte{192, 0, 2, 20}, 2),
+	} {
+		copy(frame[:6], h.hostMAC)
+		copy(frame[6:12], gateway)
+		tagged := func(tag ...byte) []byte {
+			header := append(bytes.Clone(frame[:12]), tag...)
+			return append(header, frame[12:]...)
+		}
+		h.dispatchInbound(frame)
+		if len(b.sendCh) != 1 {
+			t.Fatal("普通回包未交付")
+		}
+		want := <-b.sendCh
+		for _, packet := range [][]byte{tagged(0x81, 0, 0, 0), tagged(0x81, 0, 0xa0, 0)} {
+			if len(packet) > maxHostCaptureSize {
+				t.Fatal("捕获上限会截断带优先级标签的帧")
+			}
+			h.dispatchInbound(packet)
+			if len(b.sendCh) != 1 || !bytes.Equal(<-b.sendCh, want) {
+				t.Fatalf("VID 0 回包与普通回包交付结果不符，协议 %x", frame[12:14])
+			}
+		}
+		h.dispatchInbound(tagged(0x81, 0, 0, 1))
+		h.dispatchInbound(tagged(0x88, 0xa8, 0, 0))
+		h.dispatchInbound(tagged(0x81, 0, 0, 0, 0x81, 0, 0, 0))
+		h.dispatchInbound(tagged(0x81, 0, 0, 0)[:17])
+		if len(b.sendCh) != 0 {
+			t.Fatal("不应交付非零 VID、嵌套标签或截断帧")
+		}
+	}
+}
+
 func TestHostLocalDispatchDoesNotEchoWLANOrLeakUnicast(t *testing.T) {
 	for _, wireless := range []bool{false, true} {
 		h, b := testHostHub(t, wireless)

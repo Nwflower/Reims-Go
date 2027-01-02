@@ -245,7 +245,9 @@ func openCapture(guid, hostMAC string, promisc bool) (*capture, error) {
 // Npcap 1.83 起支持按句柄设置 SendToRx，较旧驱动会在创建通道时明确报错。
 func openCapturePair(p *pcapProcs, guid string, promisc bool) (uintptr, windows.Handle, uintptr, error) {
 	const sendToRX, sendToRXClear = 1 << 8, 1 << 9
-	handle, event, err := openCaptureHandle(p, guid, promisc, sendToRXClear, "arp or ip or ip6")
+	// vlan 会改变后续过滤条件的偏移量，帧内已有标签的分支必须放在最后。
+	const filter = "arp or ip or ip6 or (ether proto 0x8100 and vlan 0 and (arp or ip or ip6))"
+	handle, event, err := openCaptureHandle(p, guid, promisc, sendToRXClear, filter)
 	if err != nil {
 		return 0, 0, 0, err
 	}

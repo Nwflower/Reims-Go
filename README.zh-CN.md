@@ -87,6 +87,8 @@
 
 [使用文档](https://reims.dev/docs/quick-start) · [常见问题](./docs/FAQ.zh-CN.md) · [旧虚拟机迁移](./docs/MIGRATION.zh-CN.md) · [命令行](./docs/CLI.zh-CN.md) · [从源码构建](./docs/BUILD.zh-CN.md) · [工作原理](./docs/ARCHITECTURE.zh-CN.md) · [插件](https://reims.dev/plugins) · [更新日志](./CHANGELOG.md)
 
+关于本地数据保存与联网行为，见[隐私政策](./PRIVACY.zh-CN.md)。
+
 遇到问题请提交 [Issue](https://github.com/Nwflower/Reims-Go/issues)，或到上方的 Discord、QQ 群交流。友链：[LINUX DO](https://linux.do/)。
 
 ## 许可与致谢

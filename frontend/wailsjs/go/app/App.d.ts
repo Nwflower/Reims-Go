@@ -10,8 +10,8 @@ import {driver} from '../models';
 import {plugin} from '../models';
 import {netproxy} from '../models';
 import {guesttools} from '../models';
-import {distro} from '../models';
 import {runtime} from '../models';
+import {distro} from '../models';
 import {installer} from '../models';
 import {http} from '../models';
 import {dataroot} from '../models';
@@ -213,8 +213,6 @@ export function ListSnapshots(arg1:string,arg2:string):Promise<Array<driver.Disk
 export function MigrateDataRoot(arg1:string):Promise<void>;
 
 export function OpenDataRootFolder():Promise<void>;
-
-export function OpenProcessorScheduling():Promise<void>;
 
 export function OpenQQGroup():Promise<void>;
 

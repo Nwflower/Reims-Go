@@ -26,7 +26,7 @@ export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state
   const [creatingSnap, setCreatingSnap] = useState(false)
   const [snapDraft, setSnapDraft] = useState('')
   const [snapBusy, setSnapBusy] = useState('')
-  const [restoreTarget, setRestoreTarget] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState<{ action: 'restore' | 'delete'; name: string } | null>(null)
 
   const loadSnapshots = () => {
     api.ListSnapshots(driverID, name)
@@ -39,7 +39,7 @@ export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state
   useEffect(() => {
     setCreatingSnap(false)
     setSnapDraft('')
-    setRestoreTarget(null)
+    setConfirming(null)
     loadSnapshots()
   }, [driverID, name, state])
 
@@ -60,7 +60,7 @@ export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state
     }
   }
   const handleRestoreSnapshot = async (snapName: string) => {
-    setRestoreTarget(null)
+    setConfirming(null)
     setSnapBusy(`restore:${snapName}`)
     try {
       await api.RestoreSnapshot(driverID, name, snapName)
@@ -73,6 +73,7 @@ export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state
     }
   }
   const handleDeleteSnapshot = async (snapName: string) => {
+    setConfirming(null)
     setSnapBusy(`delete:${snapName}`)
     try {
       await api.DeleteSnapshot(driverID, name, snapName)
@@ -146,7 +147,7 @@ export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state
                     icon={<RotateCcw size={13} aria-hidden="true" />}
                     busy={snapBusy === `restore:${s.name}`}
                     disabled={locked || !!snapBusy}
-                    onClick={() => setRestoreTarget(s.name)}
+                    onClick={() => setConfirming({ action: 'restore', name: s.name })}
                   >
                     {tr('snapshotRestore')}
                   </Button>
@@ -156,7 +157,7 @@ export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state
                     icon={<Trash size={14} />}
                     busy={snapBusy === `delete:${s.name}`}
                     disabled={locked || !!snapBusy}
-                    onClick={() => void handleDeleteSnapshot(s.name)}
+                    onClick={() => setConfirming({ action: 'delete', name: s.name })}
                   />
                 </div>
               </div>
@@ -165,20 +166,20 @@ export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state
         </div>
       </section>
 
-      {restoreTarget && (
-        <Alert.Root open onOpenChange={(open) => { if (!open) setRestoreTarget(null) }}>
+      {confirming && (
+        <Alert.Root open onOpenChange={(open) => { if (!open) setConfirming(null) }}>
           <Alert.Portal>
             <Alert.Overlay className="overlay" />
             <Alert.Content className="dialog rg-p-dialog sm" data-tone="danger">
               <div className="dialog-body">
-                <Alert.Title className="dialog-title">{tr('snapshotRestoreTitle', { name: restoreTarget })}</Alert.Title>
-                <Alert.Description className="dialog-desc">{tr('snapshotRestoreDesc')}</Alert.Description>
+                <Alert.Title className="dialog-title">{tr(confirming.action === 'delete' ? 'snapshotDeleteTitle' : 'snapshotRestoreTitle', { name: confirming.name })}</Alert.Title>
+                <Alert.Description className="dialog-desc">{tr(confirming.action === 'delete' ? 'snapshotDeleteDesc' : 'snapshotRestoreDesc')}</Alert.Description>
               </div>
               <div className="dialog-foot">
                 <Alert.Cancel asChild><button type="button" className="btn rg-p-button">{tr('cancel')}</button></Alert.Cancel>
                 <Alert.Action asChild>
-                  <button type="button" className="btn rg-p-button btn-danger" onClick={() => void handleRestoreSnapshot(restoreTarget)}>
-                    {tr('snapshotRestore')}
+                  <button type="button" className="btn rg-p-button btn-danger" onClick={() => void (confirming.action === 'delete' ? handleDeleteSnapshot : handleRestoreSnapshot)(confirming.name)}>
+                    {tr(confirming.action === 'delete' ? 'snapshotDelete' : 'snapshotRestore')}
                   </button>
                 </Alert.Action>
               </div>

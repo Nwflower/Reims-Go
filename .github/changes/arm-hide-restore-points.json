@@ -1,0 +1,9 @@
+{
+  "authors": [
+    "Nwflower"
+  ],
+  "group": "fixes",
+  "order": 100,
+  "zh": "ARM macOS 虚拟机暂不支持恢复点，不再显示点了会报错的入口。",
+  "en": "Hide restore points for ARM macOS VMs, where creating one always failed because they are not supported yet."
+}

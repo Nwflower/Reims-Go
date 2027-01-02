@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"testing"
 
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
 
@@ -94,6 +96,33 @@ func TestCtlTaskWriterRoutesProgressToTheTask(t *testing.T) {
 	final := (*sent)[len(*sent)-1]
 	if final.Status != TaskDone || final.Total != 11_000_000 || final.Percent != 100 || final.Subject != "macos-tahoe" {
 		t.Fatalf("final = %+v", final)
+	}
+}
+
+type progressCreateDriver struct{ *appSecondDriver }
+
+func (d *progressCreateDriver) Create(_ context.Context, _ driver.CreateRequest, stdout, _ io.Writer) error {
+	fmt.Fprintln(stdout, "Checking the restore image")
+	fmt.Fprintln(stdout, "Writing the system image: 40% of 20000.0 MB")
+	return nil
+}
+
+func TestArm64RestoreReportsProgressToTheCreateDialog(t *testing.T) {
+	id := driver.BuiltinFyRunArm64DriverID
+	a := newDisplayTestApp(t, &progressCreateDriver{&appSecondDriver{id: id}})
+	sent := captureTestTasks(a)
+	if err := a.CreateVMWithDriver(driver.CreateRequest{DriverID: id, Name: "macos"}); err != nil {
+		t.Fatal(err)
+	}
+	var seen bool
+	for _, x := range *sent {
+		if x.Kind != "vm-restore" || x.Subject != "macos" || x.VM != vmKeyForDriver(id, "macos") {
+			t.Fatalf("task = %+v", x)
+		}
+		seen = seen || x.Step == "Writing the system image" && x.Percent == 40 && x.Total == 20_000_000_000
+	}
+	if !seen || (*sent)[len(*sent)-1].Status != TaskDone {
+		t.Fatalf("tasks = %+v", *sent)
 	}
 }
 

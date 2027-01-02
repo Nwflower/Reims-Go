@@ -33,6 +33,8 @@
   "snapshotRestoreTitle": "Restore \"{name}\"?",
   "snapshotRestoreDesc": "Disk changes made after this restore point will be overwritten and cannot be undone.",
   "snapshotDelete": "Delete restore point",
+  "snapshotDeleteTitle": "Delete restore point \"{name}\"?",
+  "snapshotDeleteDesc": "You will no longer be able to restore to this point. The VM's current data is not affected.",
   "snapshotStopFirst": "Stop the VM before managing restore points",
   "toastSnapshotCreated": "Created restore point {name}",
   "toastSnapshotRestored": "Restored to {name}",

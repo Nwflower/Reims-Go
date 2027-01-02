@@ -20,6 +20,8 @@ const (
 	seeMaskNoCloseProcess      = 0x00000040
 	swHide                     = 0
 	errorSuccessRebootRequired = 3010
+	// ShellExecuteExW's hInstApp value when the person declines the UAC prompt.
+	seErrAccessDenied = 5
 
 	volatileHardwareSystemKey = `HARDWARE\DESCRIPTION\System`
 	deviceGuardKey            = `SYSTEM\CurrentControlSet\Control\DeviceGuard`

@@ -33,6 +33,8 @@
   "snapshotRestoreTitle": "回滚到「{name}」？",
   "snapshotRestoreDesc": "当前磁盘在此恢复点之后的改动将被覆盖，且无法撤销。",
   "snapshotDelete": "删除恢复点",
+  "snapshotDeleteTitle": "删除恢复点「{name}」？",
+  "snapshotDeleteDesc": "删除后无法再回滚到这个恢复点。虚拟机当前的数据不受影响。",
   "snapshotStopFirst": "停止虚拟机后才可管理恢复点",
   "toastSnapshotCreated": "已创建恢复点 {name}",
   "toastSnapshotRestored": "已回滚到 {name}",

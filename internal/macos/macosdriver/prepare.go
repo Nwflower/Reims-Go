@@ -561,7 +561,7 @@ func (d *ReimsMacOSDriver) fyLaunchOptions(ctx context.Context, req driver.Start
 	opts := fyrun.LaunchOptions{Name: cur.Name, VMDir: cur.Directory, Executable: exe, Headless: headless, Borderless: cur.Borderless,
 		Graphics: filepath.Join(active.Dir, "bin", "reims_vgpu_c.dll"), ROM: filepath.Join(active.Dir, "share", "ReimsGraphics.rom"),
 		Audio: cur.Audio, AudioBackend: cur.AudioBackend}
-	doc, err := registry.ReadVMConfig(cur.Directory)
+	doc, err := registry.ReadFyRunConfig(cur.Directory)
 	if err != nil {
 		return opts, nil, err
 	}
@@ -690,6 +690,11 @@ func (d *ReimsMacOSDriver) prepareFyBoot(ctx context.Context, active rt.Installe
 	guard := d.guard()
 	if err := guard.Check(cur.Directory, cur.Name, "launching FyRun"); err != nil {
 		return err
+	}
+	if !resume {
+		if err := registry.RepairFyRunConfigLocked(ctx, cur.Directory); err != nil {
+			return err
+		}
 	}
 	migrator := FyRunMigrator{Store: d.store(), FyRunExe: active.ControlPath(), Guard: guard}
 	report, err := migrator.Preflight(ctx, cur.Directory)

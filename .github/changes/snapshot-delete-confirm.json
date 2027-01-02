@@ -1,0 +1,9 @@
+{
+  "authors": [
+    "Nwflower"
+  ],
+  "group": "fixes",
+  "order": 100,
+  "zh": "删除恢复点前会先弹出确认，避免误点后无法找回。",
+  "en": "Ask for confirmation before deleting a restore point."
+}

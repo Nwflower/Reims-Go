@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // ProcessUID reads the real UID of pid directly from /proc/<pid>/status so
@@ -72,7 +73,8 @@ func processStart(pid uint32) (int64, error) {
 		return 0, err
 	}
 	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if errors.Is(err, os.ErrNotExist) {
+	// Reading an already opened stat file fails with ESRCH once the process is gone.
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return 0, os.ErrNotExist
 	}
 	if err == nil {

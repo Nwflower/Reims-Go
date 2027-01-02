@@ -58,7 +58,7 @@ func TestHostCapabilities(t *testing.T) {
 	c = linux.Capabilities
 	if c.Provider != ProviderKVM || c.Virtualization != NotReady || c.Runner != Probing || c.Update != "manual" || c.Credentials != "secret_service" ||
 		c.NativeMenu || !c.NativeTitleBar || !c.Vulkan || !c.PortableRuntime || c.WindowsRuntime || c.Tray || c.FullscreenHotkey || c.PacketUplink ||
-		c.HypervisorBoot || c.Defender || c.RawDisk || c.CPUAffinity || c.PerformanceCores || c.ProcessorScheduling || c.HostedIPSW {
+		c.HypervisorBoot || c.Defender || c.RawDisk || c.CPUAffinity || c.PerformanceCores || c.HostedIPSW {
 		t.Fatal(c)
 	}
 	linux.KVM = KVMReady

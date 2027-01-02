@@ -324,7 +324,7 @@ func (d *Driver) downloadRestoreIPSW(ctx context.Context, cfg config.Config, wan
 			}
 		case installer.KindProgress:
 			if u.Total > 0 {
-				_, _ = fmt.Fprintf(stdout, "IPSW download: %.1f%% (%d / %d MiB)\n", u.Percent, u.Done>>20, u.Total>>20)
+				_, _ = fmt.Fprintf(stdout, "IPSW download: %d%% of %.1f MB\n", int(u.Percent), float64(u.Total)/1e6)
 			}
 		}
 	})
@@ -383,7 +383,7 @@ func runRestoreHelper(ctx context.Context, helperExe, ipswPath, vmDir string, di
 		case "progress":
 			if stdout != nil && ev.Total > 0 {
 				pct := ev.Done * 100 / ev.Total
-				_, _ = fmt.Fprintf(stdout, "%s: %d%% (%d/%d)\n", ev.What, pct, ev.Done, ev.Total)
+				_, _ = fmt.Fprintf(stdout, "%s: %d%% of %.1f MB\n", ev.What, pct, float64(ev.Total)/1e6)
 			}
 		case "done":
 			receipt = RestoreReceipt{ECID: ev.ECID, Version: ev.Version, Build: ev.Build}
@@ -396,6 +396,14 @@ func runRestoreHelper(ctx context.Context, helperExe, ipswPath, vmDir string, di
 		_, _ = io.Copy(io.Discard, outPipe)
 	}
 	waitErr := cmd.Wait()
+	// A canceled helper is killed, so its exit status says nothing useful.
+	if ctx.Err() != nil && waitErr != nil {
+		err := ctx.Err()
+		if gotReceipt {
+			err = errors.Join(errRestoreKeepDir, err)
+		}
+		return RestoreReceipt{}, err
+	}
 	if scanErr != nil {
 		err := fmt.Errorf("read reims-restore output: %w", scanErr)
 		if waitErr != nil {

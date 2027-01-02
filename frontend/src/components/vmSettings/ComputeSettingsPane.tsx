@@ -19,9 +19,7 @@ interface Props {
   base: SetOpts
   irqOpt?: Optimization
   affinityStatus: VMAffinityStatus | null
-  openingSched: boolean
   onOpenAffinity?: () => void
-  onOpenScheduling: () => void
   dirty: (f: Field) => boolean
   issueOf: (f: Field) => string | undefined
   rowProps: (f: Field) => {
@@ -42,9 +40,7 @@ export const ComputeSettingsPane: React.FC<Props> = ({
   base,
   irqOpt,
   affinityStatus,
-  openingSched,
   onOpenAffinity,
-  onOpenScheduling,
   dirty,
   issueOf,
   rowProps,
@@ -122,17 +118,6 @@ export const ComputeSettingsPane: React.FC<Props> = ({
             />
           }
         />
-        {caps.processor_scheduling && <SetRow
-          title={tr('optSchedTitle')}
-          desc={
-            host.processor_scheduling === 'background'
-              ? tr('optSchedNowBackground')
-              : host.processor_scheduling
-                ? <span className="warn-text">{tr('optSchedNowPrograms')}</span>
-                : tr('optSchedSub')
-          }
-          control={<Button variant="secondary" busy={openingSched} onClick={onOpenScheduling}>{tr('optSchedOpen')}</Button>}
-        />}
       </SetGroup>}
     </>
   )

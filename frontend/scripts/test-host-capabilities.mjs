@@ -43,7 +43,7 @@ test('legacy reports use compatible defaults and capabilities override OS hints'
   assert.equal(hostIsReady(winCaps, true), true)
   assert.equal(hostIsReady(macCaps, false), true)
   assert.equal(needsRuntimeSetup({ ...win, capabilities: macCaps }, false), false)
-  for (const key of ['performance_cores', 'hypervisor_boot', 'cpu_affinity', 'defender', 'processor_scheduling',
+  for (const key of ['performance_cores', 'hypervisor_boot', 'cpu_affinity', 'defender',
     'tray', 'fullscreen_hotkey', 'windows_runtime', 'raw_disk', 'hosted_ipsw', 'vulkan']) {
     assert.equal(winCaps[key], true, key)
     assert.equal(macCaps[key], false, key)
@@ -104,7 +104,7 @@ test('host advice and wizard recover together without hiding external plugins', 
   for (const runner of ['probing', 'not_ready', 'failed', 'authorization_required', 'ready']) {
     const capabilities = { ...macCaps, runner }
     const host = { ...mac, capabilities, whpx: 'missing', pending_hypervisor_boot: 'off',
-      processor_scheduling: 'programs', defender_realtime_active: true, data_root: '/tmp/example' }
+      defender_realtime_active: true, data_root: '/tmp/example' }
     const ready = hostIsReady(capabilities, false)
     const nativeVM = { driver_id: 'builtin.driver.apple-vz', capabilities: ['hosted', 'window'] }
     assert.equal(vmFeatures(nativeVM, host).runnerReady, ready)
@@ -114,7 +114,7 @@ test('host advice and wizard recover together without hiding external plugins', 
     assert.equal(rows.some((row) => row.command === 'vm:delete' && !row.disabled), true)
     assert.equal(ready, runner === 'ready')
     assert.deepEqual(getHostAdviceFlags({ host }, ready), {
-      virtualization: !ready && runner !== 'probing', processorScheduling: false,
+      virtualization: !ready && runner !== 'probing',
       defenderExclusion: false, dataRootPath: host.data_root,
     })
     assert.deepEqual(eligibleGuestDrivers([builtin, plugin], false, false, host), ready ? [builtin, plugin] : [plugin])
@@ -122,11 +122,11 @@ test('host advice and wizard recover together without hiding external plugins', 
 })
 
 test('a startup report still being probed gives no host advice', () => {
-  const host = { ...win, whpx: 'missing', processor_scheduling: 'programs', defender_realtime_active: true, data_root: 'D:/data' }
+  const host = { ...win, whpx: 'missing', defender_realtime_active: true, data_root: 'D:/data' }
   const before = getHostAdviceFlags({ host }, false)
-  assert.equal(before.virtualization && before.processorScheduling && before.defenderExclusion, true)
+  assert.equal(before.virtualization && before.defenderExclusion, true)
   assert.deepEqual(getHostAdviceFlags({ host: { ...host, probing: true } }, false), {
-    virtualization: false, processorScheduling: false, defenderExclusion: false, dataRootPath: '',
+    virtualization: false, defenderExclusion: false, dataRootPath: '',
   })
 })
 

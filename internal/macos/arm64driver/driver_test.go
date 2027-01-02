@@ -25,6 +25,9 @@ func TestMonitorHasNoPersistentSuspend(t *testing.T) {
 	if slices.Contains(d.Capabilities(), driver.CapSuspend) {
 		t.Error("Monitor cannot persist a snapshot")
 	}
+	if _, ok := any(d).(driver.SnapshotDriver); !ok && driver.HasCapability(d.Capabilities(), driver.CapSnapshot) {
+		t.Error("restore points are offered without an implementation")
+	}
 	if _, err := d.Suspend(t.Context(), driver.SuspendRequest{}); err == nil || !strings.Contains(err.Error(), "E_FYRUN_SUSPEND_UNSUPPORTED") {
 		t.Errorf("unexpected suspend error: %v", err)
 	}

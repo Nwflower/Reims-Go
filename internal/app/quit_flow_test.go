@@ -129,7 +129,7 @@ func (d *pendingCreateDriver) Create(ctx context.Context, _ driver.CreateRequest
 }
 
 func TestForceQuitCancelsDriverCreateBeforeWaiting(t *testing.T) {
-	for _, id := range []string{"test-driver", guest.AppleDriverID()} {
+	for _, id := range []string{"test-driver", guest.AppleDriverID(), driver.BuiltinFyRunArm64DriverID} {
 		t.Run(id, func(t *testing.T) {
 			t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(t.TempDir(), "location.json"))
 			synctest.Test(t, func(t *testing.T) {

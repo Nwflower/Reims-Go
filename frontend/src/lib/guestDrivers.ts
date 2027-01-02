@@ -1,5 +1,5 @@
 import type { CreatePlan, Distribution, DriverSummary, InstallerKind, SettingProperty } from '../types'
-import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID, STAMBHA_RUNTIME_KIND } from './endpoints'
+import { ARM64_RESTORE_DRIVER_IDS, driverRunnerReady, isMacOSDriver, STAMBHA_RUNTIME_KIND } from './endpoints'
 import { hostCapabilities, needsPortableRuntime, type HostPlatform } from './hostCapabilities'
 
 /** Closed allowlist of guest image/firmware file patterns host-trusted drivers may pick. */
@@ -36,7 +36,9 @@ export function eligibleGuestDrivers(drivers: DriverSummary[], hasRuntime: boole
 export function defaultGuestDriver(drivers: DriverSummary[], host: HostPlatform, installerKind?: InstallerKind): DriverSummary | undefined {
   const legacy = drivers.find((driver) => isMacOSDriver(driver.id))
   if (installerKind === 'ipsw' && hostCapabilities(host).hosted_ipsw) {
-    return drivers.find((driver) => driver.builtin && driver.id === STAMBHA_DRIVER_ID && !!driver.create_schema?.properties?.restore_ipsw)
+    return ARM64_RESTORE_DRIVER_IDS
+      .map((id) => drivers.find((driver) => driver.builtin && driver.id === id && !!driver.create_schema?.properties?.restore_ipsw))
+      .find((driver) => !!driver)
   }
   if (installerKind === 'ipsw') return drivers.find((driver) => !!restoreImageField(driver, host))
   if (installerKind) return legacy

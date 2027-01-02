@@ -20,6 +20,10 @@ import (
 // linuxStart reads field 22 after the parenthesized comm, which may contain ')'.
 func linuxStart(pid uint32) (uint64, bool, error) {
 	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if errors.Is(err, syscall.ESRCH) {
+		// The process exited after its stat file was opened.
+		return 0, false, nil
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		if err := syscall.Kill(int(pid), 0); errors.Is(err, syscall.ESRCH) {
 			return 0, false, nil

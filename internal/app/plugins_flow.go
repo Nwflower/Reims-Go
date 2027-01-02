@@ -692,8 +692,8 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 	_, err = vmsvc.CreateWithDriver(ctx, reg, dr, nil, req, vmsvc.CreateOptions{
 		RunCreate: func(ctx context.Context, drv driver.Driver, req driver.CreateRequest) error {
 			w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(drv.ID(), req.Name, line) })
-			if drv.ID() == guest.AppleDriverID() {
-				return a.restoreAppleVM(ctx, dr, drv, req, w)
+			if drv.ID() == guest.AppleDriverID() || drv.ID() == driver.BuiltinFyRunArm64DriverID {
+				return a.restoreVM(ctx, dr, drv, req)
 			}
 			return drv.Create(ctx, req, w, w)
 		},
@@ -706,7 +706,9 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 	return nil
 }
 
-func (a *App) restoreAppleVM(ctx context.Context, router *driver.Router, drv driver.Driver, req driver.CreateRequest, w vmstart.LineWriter) error {
+// restoreVM runs a long driver restore as a cancelable task, so the create
+// dialog can show its progress.
+func (a *App) restoreVM(ctx context.Context, router *driver.Router, drv driver.Driver, req driver.CreateRequest) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.selectionMu.Lock()
@@ -717,14 +719,13 @@ func (a *App) restoreAppleVM(ctx context.Context, router *driver.Router, drv dri
 		a.selectionMu.Unlock()
 		return errors.New("virtual machine restore could not start because the workspace changed")
 	}
-	a.ensureTaskEmitter()
-	id := a.tasks.mgr.start("vm-restore", req.Name, driver.NewVMRef(drv.ID(), req.Name).Key(), cancel)
+	_, w, finish := a.ctlTaskWriter("vm-restore", vmKeyForDriver(drv.ID(), req.Name), cancel)
 	a.selectionMu.Unlock()
 	defer func() {
 		a.wakePoll()
 		a.emitStateChangedScope("vm")
 	}()
 	err := drv.Create(ctx, req, w, w)
-	a.tasks.mgr.finish(id, req.Name, err)
+	finish(err)
 	return err
 }

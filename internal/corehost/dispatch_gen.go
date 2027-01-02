@@ -120,7 +120,6 @@ type bindings interface {
 	ListSnapshots(driverID string, name string) ([]driver.DiskSnapshot, error)
 	MigrateDataRoot(dir string) error
 	OpenDataRootFolder() error
-	OpenProcessorScheduling() error
 	OpenQQGroup() error
 	OpenSSHTerminal(driverID string, name string, user string) error
 	OpenSharedFolder(name string) error
@@ -925,12 +924,6 @@ var dispatch = map[string]handler{
 			return nil, err
 		}
 		return nil, a.OpenDataRootFolder()
-	},
-	"OpenProcessorScheduling": func(a bindings, raw json.RawMessage) (any, error) {
-		if err := decode(raw); err != nil {
-			return nil, err
-		}
-		return nil, a.OpenProcessorScheduling()
 	},
 	"OpenQQGroup": func(a bindings, raw json.RawMessage) (any, error) {
 		if err := decode(raw); err != nil {

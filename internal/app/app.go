@@ -625,15 +625,3 @@ func (a *App) PickDirectory(title string) (string, error) {
 func (a *App) PickFile(title, pattern string) (string, error) {
 	return a.ui.Current().OpenFileDialog(uihost.OpenDialogOptions{Title: title, Filters: uihost.Filters(pattern)})
 }
-
-// Opens Windows Performance Options as administrator (one UAC prompt) for the
-// processor scheduling choice. Declining the prompt is not an error.
-func (a *App) OpenProcessorScheduling() error {
-	a.emitLog("host", "Requesting Windows UAC to open Performance Options (processor scheduling)...")
-	err := host.OpenPerformanceOptionsElevated()
-	if errors.Is(err, host.ErrElevationDeclined) {
-		a.emitLog("host", "UAC prompt declined; Performance Options not opened")
-		return nil
-	}
-	return err
-}

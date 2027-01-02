@@ -432,7 +432,7 @@ func (a *App) ensureTaskEmitter() {
 // finish closes the task with the command's error.
 func (a *App) ctlTaskWriter(kind, vm string, cancel context.CancelFunc) (id string, w io.Writer, finish func(error)) {
 	a.ensureTaskEmitter()
-	id = a.tasks.mgr.start(kind, vm, vm, cancel)
+	id = a.tasks.mgr.start(kind, vmNameFromKey(vm), vm, cancel)
 	lastStep := ""
 	lastLogAt := time.Now()
 	// vm is a VM name or a VM key.

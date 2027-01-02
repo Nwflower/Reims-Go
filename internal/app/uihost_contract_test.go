@@ -24,7 +24,7 @@ func TestUIHostRemoteContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote := uihost.RemoteAppMethods()
-	if app.NumMethod() != 185 || len(remote) != 184 || !slices.Equal(uihost.NonRemoteAppMethods(), []string{"PluginAssetHandler"}) {
+	if app.NumMethod() != 184 || len(remote) != 183 || !slices.Equal(uihost.NonRemoteAppMethods(), []string{"PluginAssetHandler"}) {
 		t.Fatalf("unexpected binding surface: %d methods, %d remote", app.NumMethod(), len(remote))
 	}
 	// Exercise encoding/json as well as the recursive signature check, which

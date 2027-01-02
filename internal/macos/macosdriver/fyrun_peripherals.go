@@ -47,10 +47,13 @@ type fyRunProbedUSB struct {
 func ReadFyRunPeripherals(doc registry.VMConfig, vmDir string) FyRunPeripherals {
 	input := doc.Table("input")
 	wireless := doc.Table("wireless")
-	usb := doc.Table("usb")
+	usb := doc.Table(registry.FyUSB)
+	if usb == nil {
+		usb = doc.Table("usb")
+	}
 	p := FyRunPeripherals{
 		Trackpad:    input["trackpad"] == true,
-		Wireless:    wireless["enabled"] == true,
+		Wireless:    doc["wireless"] == true || wireless["enabled"] == true,
 		WirelessBus: strings.TrimSpace(fyString(wireless["bus"])),
 		USBHostID:   strings.ToLower(strings.TrimSpace(fyString(usb["host_id"]))),
 		USBHostPath: strings.TrimSpace(fyString(usb["host_path"])),
@@ -145,9 +148,9 @@ func probeFyRunUSB(ctx context.Context, fyrunExe string) ([]fyRunProbedUSB, erro
 }
 
 // ListFyRunUSB enumerates Windows host USB devices via `fyrun probe usb` and
-// merges the VM's persisted WinUSB passthrough selection from vm.toml.
+// merges the VM's persisted WinUSB passthrough selection from the VM directory.
 func ListFyRunUSB(ctx context.Context, fyrunExe, vmDir string) (reims.USBStatus, error) {
-	doc, err := registry.ReadVMConfig(vmDir)
+	doc, err := registry.ReadFyRunConfig(vmDir)
 	if err != nil {
 		return reims.USBStatus{}, err
 	}
@@ -204,7 +207,7 @@ func ListFyRunUSB(ctx context.Context, fyrunExe, vmDir string) (reims.USBStatus,
 	return out, nil
 }
 
-// SetFyRunUSB updates vm.toml [usb] for a stopped FyRun VM.
+// SetFyRunUSB updates the private USB selection for a stopped FyRun VM.
 func SetFyRunUSB(ctx context.Context, dataRoot, fyrunExe, vmDir, id string, selected bool) (reims.USBStatus, error) {
 	st, err := (startprep.MutationGuard{}).Inspect(vmDir)
 	if err != nil {
@@ -238,12 +241,12 @@ func SetFyRunUSB(ctx context.Context, dataRoot, fyrunExe, vmDir, id string, sele
 		}
 	}
 	store := registry.Store{Dir: registry.Dir(dataRoot)}
-	err = store.UpdateVMConfig(ctx, vmDir, func(doc registry.VMConfig) error {
+	err = store.UpdateFyRunConfig(ctx, vmDir, func(doc registry.VMConfig) error {
 		if !selected {
-			delete(doc, "usb")
+			delete(doc, registry.FyUSB)
 			return nil
 		}
-		usb := fyTable(doc, "usb")
+		usb := fyTable(doc, registry.FyUSB)
 		usb["host_id"] = id
 		usb["host_path"] = target.Path
 		usb["host_name"] = target.Name

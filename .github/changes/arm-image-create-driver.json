@@ -1,0 +1,9 @@
+{
+  "authors": [
+    "Nwflower"
+  ],
+  "group": "fixes",
+  "order": 100,
+  "zh": "修复从镜像页用 ARM macOS 恢复镜像新建虚拟机时提示“没有可用的客体驱动”的问题。",
+  "en": "Fix \"No eligible guest driver is available\" when creating a VM from an ARM macOS restore image on the Images page."
+}

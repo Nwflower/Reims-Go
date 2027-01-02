@@ -512,3 +512,8 @@
 }
 .v2-ritual-pending-dots { letter-spacing: 0.08em; color: var(--text-3); }
 }
+
+.wizard-pinned { flex-shrink: 0; margin: var(--sp-3) 22px 0; }
+.notice.wizard-restore-progress { display: grid; gap: 6px; }
+.wizard-restore-progress .hstack { justify-content: space-between; }
+.wizard-restore-progress progress { inline-size: 100%; accent-color: var(--accent); }

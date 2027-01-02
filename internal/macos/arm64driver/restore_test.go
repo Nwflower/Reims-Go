@@ -20,6 +20,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
@@ -69,6 +70,10 @@ func TestArm64RestoreHelperProcess(t *testing.T) {
 			os.Exit(0)
 		case "too_long_exit1":
 			fmt.Println(`{"event":"step","message":"` + strings.Repeat("y", 300*1024) + `"}`)
+			os.Exit(1)
+		case "hang":
+			fmt.Println(`{"event":"progress","what":"Writing the main container","done":5000000,"total":20000000}`)
+			time.Sleep(2 * time.Second) // outlives the killed .cmd wrapper on Windows
 			os.Exit(1)
 		case "no_receipt_exit0":
 			fmt.Println(`{"event":"step","message":"finished without done"}`)
@@ -520,5 +525,31 @@ func TestExtractKernelPatchXMLRejectsMalformedPatch(t *testing.T) {
 	got, err = extractKernelPatchXML([]byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>Other</key><dict/></dict></plist>`))
 	if err != nil || got != "" {
 		t.Fatalf("missing Kernel dict = (%q, %v), want (\"\", nil)", got, err)
+	}
+}
+
+type cancelOnWrite struct {
+	strings.Builder
+	cancel context.CancelFunc
+}
+
+func (w *cancelOnWrite) Write(p []byte) (int, error) {
+	defer w.cancel()
+	return w.Builder.Write(p)
+}
+
+func TestCanceledRestoreReportsCancellationNotTheKilledHelper(t *testing.T) {
+	helper := writeFakeRestoreWrapper(t)
+	t.Setenv("REIMS_TEST_RESTORE_MODE", "hang")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := &cancelOnWrite{cancel: cancel}
+	_, err := runRestoreHelper(ctx, helper, writeFakeIPSW(t), t.TempDir(), 64, "", out, nil)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, errRestoreKeepDir) || strings.Contains(err.Error(), "exit status") {
+		t.Fatalf("err = %v", err)
+	}
+	u, ok := host.ParseCtlLine(out.String())
+	if !ok || u.Kind != host.KindProgress || u.Step != "Writing the main container" || u.Percent != 25 || u.Total != 20_000_000 {
+		t.Fatalf("progress line %q parsed as %+v", out.String(), u)
 	}
 }

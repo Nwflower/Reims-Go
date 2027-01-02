@@ -19,6 +19,16 @@ test('Windows IPSW requires the built-in ARM installer and never selects x86', (
   assert.equal(defaultGuestDriver([{ ...arm, builtin: false }], win, 'ipsw'), undefined)
 })
 
+test('Windows IPSW selects the FyRun ARM64 driver without a Stambha runtime and prefers it otherwise', () => {
+  const schema = { properties: { restore_ipsw: restore } }
+  const stambha = { id: 'builtin.driver.stambha', runtime_kind: 'stambha-hosted', builtin: true, create_schema: schema }
+  const fyrun = { id: 'builtin.driver.macos-arm64-fyrun', runtime_kind: 'fyrun', builtin: true, create_schema: schema }
+  const drivers = [legacy, stambha, fyrun]
+  assert.equal(defaultGuestDriver(eligibleGuestDrivers(drivers, true, false), win, 'ipsw'), fyrun)
+  assert.equal(defaultGuestDriver(eligibleGuestDrivers(drivers, true, true), win, 'ipsw'), fyrun)
+  assert.equal(defaultGuestDriver([legacy, { ...fyrun, builtin: false }], win, 'ipsw'), undefined)
+})
+
 test('Apple Silicon skips portable runtime setup, but Windows still offers it when missing', () => {
   assert.equal(needsRuntimeSetup(mac, false), false)
   assert.equal(needsRuntimeSetup(win, false), true)

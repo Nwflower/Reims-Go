@@ -99,6 +99,37 @@ export function taskTitle(locale: Locale, task: Task): string {
   }
 }
 
+/** Keep the helper's original step for logs and phase detection. */
+export function taskStep(locale: Locale, task: Task): string {
+  const step = task.step?.trim() || ''
+  if (taskInstallerPhase(task) === 'queued') return t(locale, 'installersQueuedDesc')
+  switch (step) {
+    case 'Preparing ARM64 boot firmware': return t(locale, 'restoreStepPrepareFirmware')
+    case 'Restoring macOS system disk': return t(locale, 'restoreStepRestoreDisk')
+    case 'Saving a temporary sparse copy for first-boot recovery': return t(locale, 'restoreStepSaveFirstBoot')
+    case 'Finalizing ARM64 boot configuration': return t(locale, 'restoreStepFinalizeBoot')
+    case 'Reading the IPSW': return t(locale, 'restoreStepReadIPSW')
+    case 'Checking the restore image':
+    case 'Checking macOS restore image': return t(locale, 'restoreStepCheckRestore')
+    case 'Reading the system image': return t(locale, 'restoreStepReadSystem')
+    case 'Signing tickets via Apple TSS':
+    case "Asking Apple to sign the VM's tickets": return t(locale, 'restoreStepSignTickets')
+    case "Signing the VM's LocalPolicies": return t(locale, 'restoreStepSignPolicies')
+    case 'Checking the system image': return t(locale, 'restoreStepCheckSystem')
+    case "Making the VM's disks": return t(locale, 'restoreStepCreateDisks')
+    case "Checking the VM's files": return t(locale, 'restoreStepCheckFiles')
+    case 'Sealing the system volume': return t(locale, 'restoreStepSealSystem')
+    case 'Writing the main container': return t(locale, 'restoreStepWriteMain')
+    case 'Writing the iBoot system container': return t(locale, 'restoreStepWriteBoot')
+    case 'Writing the recoveryOS container': return t(locale, 'restoreStepWriteRecovery')
+    case 'Flushing the disk': return t(locale, 'restoreStepFlushDisk')
+    case 'Writing the system image': return t(locale, 'restoreStepWriteSystem')
+  }
+  if (step.startsWith('Ensuring Ambrosia ')) return t(locale, 'restoreStepPrepareFirmware')
+  const download = /^Downloading macOS (.+) restore image$/.exec(step)
+  return download ? t(locale, 'restoreStepDownload', { version: download[1] }) : /[0-9a-f]{40}/i.test(step) ? '' : step
+}
+
 /** "8.3 / 18.4 GB · 42 MB/s" or "12 / 50 MB · 512 KB/s" */
 export function taskDetail(task: Task): string {
   const parts: string[] = []

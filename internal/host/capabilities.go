@@ -35,13 +35,12 @@ type Capabilities struct {
 	NativeTitleBar      bool   `json:"native_title_bar"`
 	RawDisk             bool   `json:"raw_disk"`
 	Vulkan              bool   `json:"vulkan"`
-	WindowsRuntime      bool   `json:"windows_runtime"`
-	PortableRuntime     bool   `json:"portable_runtime"`
-	ProcessorScheduling bool   `json:"processor_scheduling"`
-	HostedIPSW          bool   `json:"hosted_ipsw"`
-	Tray                bool   `json:"tray"`
-	FullscreenHotkey    bool   `json:"fullscreen_hotkey"`
-	PacketUplink        bool   `json:"packet_uplink"`
+	WindowsRuntime   bool   `json:"windows_runtime"`
+	PortableRuntime  bool   `json:"portable_runtime"`
+	HostedIPSW       bool   `json:"hosted_ipsw"`
+	Tray             bool   `json:"tray"`
+	FullscreenHotkey bool   `json:"fullscreen_hotkey"`
+	PacketUplink     bool   `json:"packet_uplink"`
 }
 
 func Platform() Capabilities {
@@ -71,7 +70,7 @@ func platform(os, arch string) Capabilities {
 		}
 		c.CPUAffinity, c.PerformanceCores, c.Defender = true, true, true
 		c.RawDisk, c.Vulkan = true, true
-		c.ProcessorScheduling, c.Tray, c.FullscreenHotkey = true, true, true
+		c.Tray, c.FullscreenHotkey = true, true
 		c.PacketUplink = true
 	case "darwin":
 		c.NativeMenu, c.NativeTitleBar, c.Update, c.Credentials = true, true, "manual", "keychain"

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { parseAppError, t } from '../../i18n'
-import { STAMBHA_DRIVER_ID } from '../../lib/endpoints'
+import { ARM64_RESTORE_DRIVER_IDS, STAMBHA_DRIVER_ID } from '../../lib/endpoints'
 import {
   distroDownloadModeKey, filterDistributionsForModes, findDistroDownloadTask, isAndroidDriver,
   mapDistroDownloadToOptions, mergeDriverPlanOptions, restoreImageField,
@@ -27,7 +27,7 @@ function useDriverCatalog({ activeDriver, form, tasks, draft }: CatalogWizardPar
   const { setOpts, touched } = form
   const driverID = activeDriver?.id
   const [driverOpts, setDriverOpts] = useState<Record<string, unknown>>(() =>
-    driverID === STAMBHA_DRIVER_ID && draft?.restoreImage ? { restore_ipsw: draft.restoreImage.path } : {})
+    driverID && ARM64_RESTORE_DRIVER_IDS.includes(driverID) && draft?.restoreImage ? { restore_ipsw: draft.restoreImage.path } : {})
   const [distributions, setDistributions] = useState<Distribution[]>([])
   const [driverPlan, setDriverPlan] = useState<CreatePlan | null>(null)
   const selectedDistro = typeof driverOpts.distro === 'string' ? driverOpts.distro : ''

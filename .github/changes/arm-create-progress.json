@@ -1,0 +1,9 @@
+{
+  "authors": [
+    "Nwflower"
+  ],
+  "group": "fixes",
+  "order": 100,
+  "zh": "新建 ARM macOS 虚拟机时显示恢复进度和当前步骤，并可以取消。",
+  "en": "Show restore progress and the current step while creating an ARM macOS VM, and allow canceling it."
+}

@@ -291,7 +291,7 @@ func fyConfigDetail(name, dir string, c registry.VMConfig) (reims.VMDetail, erro
 		Audio: audio["enabled"] == true, AudioBackend: fyString(audio["backend"]), Trackpad: periph.Trackpad, Wireless: periph.Wireless,
 		Network: network["enabled"] == true, SSHPort: fyInt(network["ssh_port"]),
 		StopTimeout: fyInt(c["stop_timeout_secs"]), ExtraArgs: reims.JoinShellArgs(args), GuestLang: opencore.ReadSavedGuestLang(dir),
-		Logs: c["logs"] == true, LogLevel: fyString(c["log_level"])}
+		Logs: c["logs"] == true || c.Table("logs")["enabled"] == true, LogLevel: cmp.Or(fyString(c["log_level"]), fyString(c.Table("logs")["level"]))}
 	if memory%1024 == 0 {
 		det.Memory = fmt.Sprintf("%dG", memory/1024)
 	}
@@ -307,7 +307,7 @@ func fyConfigDetail(name, dir string, c registry.VMConfig) (reims.VMDetail, erro
 }
 
 func (d *ReimsMacOSDriver) fyDetail(name, dir string) (reims.VMDetail, *fyrun.RuntimeState, error) {
-	doc, err := registry.ReadVMConfig(dir)
+	doc, err := registry.ReadFyRunConfig(dir)
 	if err != nil {
 		return reims.VMDetail{}, nil, err
 	}
@@ -363,7 +363,7 @@ func (d *ReimsMacOSDriver) updateFyConfig(ctx context.Context, name string, chan
 	if err = d.checkFyMutable(dir, name); err != nil {
 		return err
 	}
-	return d.store().UpdateVMConfig(ctx, dir, func(doc registry.VMConfig) error {
+	return d.store().UpdateFyRunConfig(ctx, dir, func(doc registry.VMConfig) error {
 		if current, err := d.vmDir(name); err != nil || current != dir {
 			return errors.New("VM registration changed")
 		}
@@ -425,6 +425,10 @@ func applyFySettings(doc registry.VMConfig, o reims.SetOpts) error {
 		}
 		doc["memory_mib"] = int64(gb * 1024)
 	}
+	if strings.EqualFold(strings.TrimSpace(o.GPU), "auto") {
+		delete(doc.Table("gpu"), "select")
+		o.GPU = ""
+	}
 	if o.Displays > 0 {
 		fyTable(doc, "display")["count"] = int64(o.Displays)
 	}
@@ -439,10 +443,17 @@ func applyFySettings(doc registry.VMConfig, o reims.SetOpts) error {
 		table, key string
 		value      *bool
 	}{
-		{"display", "borderless", o.Borderless}, {"display", "capture", o.Capture}, {"audio", "enabled", o.Audio}, {"input", "trackpad", o.Trackpad}, {"wireless", "enabled", o.Wireless}, {"network", "enabled", o.Network},
+		{"display", "borderless", o.Borderless}, {"display", "capture", o.Capture}, {"audio", "enabled", o.Audio}, {"input", "trackpad", o.Trackpad}, {"network", "enabled", o.Network},
 	} {
 		if field.value != nil {
 			fyTable(doc, field.table)[field.key] = *field.value
+		}
+	}
+	if o.Wireless != nil {
+		if wireless := doc.Table("wireless"); wireless != nil {
+			wireless["enabled"] = *o.Wireless
+		} else {
+			doc["wireless"] = *o.Wireless
 		}
 	}
 	if o.StopTimeout != nil {
@@ -451,11 +462,14 @@ func applyFySettings(doc registry.VMConfig, o reims.SetOpts) error {
 	if o.SSHPort != nil {
 		fyTable(doc, "network")["ssh_port"] = int64(*o.SSHPort)
 	}
-	if o.Logs != nil {
-		doc["logs"] = *o.Logs
-	}
-	if o.LogLevel != "" {
-		doc["log_level"] = o.LogLevel
+	if o.Logs != nil || o.LogLevel != "" {
+		logs := registry.NormalizeLogs(doc)
+		if o.Logs != nil {
+			logs["enabled"] = *o.Logs
+		}
+		if o.LogLevel != "" {
+			logs["level"] = o.LogLevel
+		}
 	}
 	if o.Graphics != "" {
 		doc["graphics"] = o.Graphics

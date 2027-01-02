@@ -149,7 +149,7 @@ func (d *ReimsMacOSDriver) publishFyVM(ctx context.Context, o reims.CreateOpts, 
 			return err
 		}
 	}
-	if err = store.CreateVMConfig(ctx, stage, doc); err != nil {
+	if err = store.CreateFyRunConfig(ctx, stage, doc); err != nil {
 		return err
 	}
 	if err = d.buildFyOpenCore(ctx, img, stage, "", o.GuestLang, false); err != nil {
@@ -243,7 +243,7 @@ func initialFyConfig(o reims.CreateOpts) (registry.VMConfig, error) {
 	if o.Installer != "" {
 		q["installer"] = o.Installer
 	}
-	doc := registry.VMConfig{"name": o.Name, "profile": "q35-x86_64", "disk": "disk.qcow2", "disk_format": "qcow2", "q35": q, "network": map[string]any{"enabled": network, "mac": mac.String()}, "audio": map[string]any{"enabled": true}, "logs": true}
+	doc := registry.VMConfig{"name": o.Name, "profile": "q35-x86_64", "disk": "disk.qcow2", "disk_format": "qcow2", "q35": q, "network": map[string]any{"enabled": network, "mac": mac.String()}, "audio": map[string]any{"enabled": true}, "logs": map[string]any{"enabled": true, "level": "info"}}
 	err := applyFySettings(doc, reims.SetOpts{CPUs: o.CPUs, Memory: o.Memory, DiskController: o.DiskController, DiskCache: o.DiskCache, Graphics: o.Graphics, GPU: o.GPU,
 		Resolution: o.Resolution, Displays: max(o.Displays, 1), Borderless: o.Borderless, Capture: o.Capture, Audio: o.Audio, SSHPort: &o.SSHPort, Logs: o.Logs})
 	return doc, err

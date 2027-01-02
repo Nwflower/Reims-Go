@@ -106,7 +106,7 @@ func ApplyFyRunNetworkConfig(ctx context.Context, dataRoot, vmDir, mode, uplinkG
 	}
 	recordMutated := false
 	store := registry.Store{Dir: registry.Dir(dataRoot)}
-	err = store.UpdateVMConfig(ctx, vmDir, func(doc registry.VMConfig) error {
+	err = store.UpdateFyRunConfig(ctx, vmDir, func(doc registry.VMConfig) error {
 		if isBusy != nil && isBusy() {
 			return ErrFyRunVMRunning
 		}
@@ -166,7 +166,7 @@ func ApplyFyRunNetworkConfig(ctx context.Context, dataRoot, vmDir, mode, uplinkG
 func UpdateFyRunExtraArgs(ctx context.Context, dataRoot, vmDir string, transform func(string) string) (bool, error) {
 	store := registry.Store{Dir: registry.Dir(dataRoot)}
 	changed := false
-	err := store.UpdateVMConfig(ctx, vmDir, func(doc registry.VMConfig) error {
+	err := store.UpdateFyRunConfig(ctx, vmDir, func(doc registry.VMConfig) error {
 		cur := fyDocExtraArgs(doc)
 		next := transform(cur)
 		if next == cur {

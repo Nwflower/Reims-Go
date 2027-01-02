@@ -485,7 +485,7 @@ func validateMigrationBlockers(report MigrationReport, opts MigrateOptions) erro
 }
 
 func (m FyRunMigrator) upgradeStorageBusToNVMe(ctx context.Context, vmDir string) error {
-	return m.Store.UpdateVMConfig(ctx, vmDir, func(c registry.VMConfig) error {
+	return m.Store.UpdateFyRunConfig(ctx, vmDir, func(c registry.VMConfig) error {
 		st, err := m.Guard.Inspect(vmDir)
 		if err != nil {
 			return err
@@ -547,9 +547,12 @@ func (m FyRunMigrator) Rollback(ctx context.Context, vmDir string) error {
 		return fmt.Errorf("invalid OpenCore backup file %s", backupPath)
 	}
 
-	var cfg registry.VMConfig
-	if readCfg, readErr := registry.ReadVMConfig(vmDir); readErr == nil {
-		cfg = readCfg
+	if err := registry.RepairFyRunConfigLocked(ctx, vmDir); err != nil {
+		return err
+	}
+	cfg, err := registry.ReadVMConfig(vmDir)
+	if err != nil {
+		return err
 	}
 	ocPath := resolveOpenCoreImagePath(vmDir, cfg)
 	if ocPath == "" {

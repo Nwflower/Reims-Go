@@ -85,7 +85,7 @@ export const CreateWizard: React.FC<Props> = ({
         onClose={onClose}
       >
         {restoreTask && (
-          <div className="notice wizard-restore-progress">
+          <div className="notice wizard-pinned wizard-restore-progress">
             <div className="hstack">
               <span role="status">{taskTitle(locale, restoreTask)}</span>
               {restoreTask.percent >= 0 && <span className="mono tnum">{Math.round(restoreTask.percent)}%</span>}
@@ -94,9 +94,11 @@ export const CreateWizard: React.FC<Props> = ({
             <div className="muted">{[taskStep(locale, restoreTask), taskDetail(restoreTask)].filter(Boolean).join(' · ') || tr('creatingPreparing')}</div>
           </div>
         )}
+        {err && (
+          <div className={err === tr('toastCreateCanceled', { name: opts.name.trim() }) ? 'notice wizard-pinned' : 'notice notice-error wizard-pinned'} role="alert">{err}</div>
+        )}
         <div className="dialog-body v2-wiz-body">
           {!runnerReady && !driverCreating && <div className="notice notice-warn" role="status">{tr('diagFindingNivfoldDesc')}</div>}
-          {err && <div className="notice notice-error" role="alert">{err}</div>}
 
           <div key={step} className="step-anim">
             {step === 1 || !legacyDriver ? (

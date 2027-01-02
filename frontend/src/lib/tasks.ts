@@ -125,6 +125,7 @@ export function taskStep(locale: Locale, task: Task): string {
     case 'Flushing the disk': return t(locale, 'restoreStepFlushDisk')
     case 'Writing the system image': return t(locale, 'restoreStepWriteSystem')
   }
+  if (step.startsWith('Ensuring Ambrosia ')) return t(locale, 'restoreStepPrepareFirmware')
   const download = /^Downloading macOS (.+) restore image$/.exec(step)
   return download ? t(locale, 'restoreStepDownload', { version: download[1] }) : /[0-9a-f]{40}/i.test(step) ? '' : step
 }

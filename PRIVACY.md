@@ -2,8 +2,8 @@
 
 [简体中文](./PRIVACY.zh-CN.md)
 
-Applies to: Reims-Go (version: TBD)
-Last updated: TBD
+Applies to: Reims-Go (version: v0.3.2-alpha.5 and later)
+Last updated: 2027-01-02
 
 Reims-Go is a local desktop app, and your virtual machines and settings stay on your PC. It has no user accounts, no telemetry or usage analytics, and no automatic crash-report uploads. It checks GitHub automatically for app updates, and connects to other services only when you download files or turn on optional features. Optional plugins come from third parties, who are responsible for their own data practices.
 

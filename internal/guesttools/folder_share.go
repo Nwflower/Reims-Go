@@ -27,7 +27,7 @@ const SharedFolderWebDAVAgentVersion = 20
 const DropNetworkVolumesAgentVersion = 21
 const StableWindowReporterAgentVersion = 22
 
-const CurrentAgentVersion = 25
+const CurrentAgentVersion = 26
 
 type SharedFolderConfig struct {
 	ID         string `json:"id"`

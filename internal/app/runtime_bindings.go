@@ -46,9 +46,7 @@ func (a *App) runtimeSource() *runtimesvc.Service {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.updates.fyRun == nil {
-		source := rt.DefaultSource()
-		source.Kind = rt.FyRunKind
-		a.updates.fyRun = runtimesvc.New(&source)
+		a.updates.fyRun = runtimesvc.NewForHost()
 	}
 	return a.updates.fyRun
 }
@@ -133,9 +131,6 @@ func (a *App) installRuntime(ctx context.Context, cfg *config.Config, commit, ta
 			step("Installing runtime " + r.Commit)
 		},
 		Activate: func(_ context.Context, cfg *config.Config, commit string) (string, error) {
-			if fyRunMacOSHost() {
-				commit = rt.FyRunKind + "/" + commit
-			}
 			return a.activateInstalledRuntime(cfg, commit)
 		},
 	})

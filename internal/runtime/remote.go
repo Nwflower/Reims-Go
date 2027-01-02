@@ -151,7 +151,13 @@ func (s Source) ListRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 		if s.Repo == "" || strings.EqualFold(s.Repo, DefaultReleasesRepo) {
 			s.Repo = FyRunReleasesRepo
 		}
-		return s.listRemote(ctx, includeAlpha)
+		list, err := s.listRemote(ctx, includeAlpha)
+		if err == nil && len(list) == 0 && !includeAlpha {
+			// VMs cannot run without FyRun, so until a stable runtime is
+			// published the stable channel offers the prereleases.
+			return s.listRemote(ctx, true)
+		}
+		return list, err
 	}
 	if s.Kind != "" && s.Kind != DefaultKind {
 		return nil, fmt.Errorf("no release source for runtime kind %q", s.Kind)

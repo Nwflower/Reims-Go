@@ -142,8 +142,8 @@ func TestFyRunRemoteVerifiesMatchingBundle(t *testing.T) {
 		fmt.Fprintf(w, "%x  %s.zip\n", sum, base)
 	})
 	src := Source{APIBase: srv.URL, Repo: DefaultReleasesRepo, Kind: FyRunKind, Client: srv.Client()}
-	if stable, err := src.ListRemote(t.Context(), false); err != nil || len(stable) != 0 {
-		t.Fatalf("unmatched source or prerelease leaked into stable: %+v, %v", stable, err)
+	if only, err := src.ListRemote(t.Context(), false); err != nil || len(only) != 1 || only[0].Commit != commit || only[0].Channel != ChannelAlpha {
+		t.Fatalf("stable channel without a stable FyRun: %+v, %v", only, err)
 	}
 	src.Kind, src.Repo = "", FyRunReleasesRepo
 	items, err := src.ListRemote(t.Context(), true)
@@ -323,5 +323,28 @@ func TestReplaceFyRunCleansPartialBackupAndRejectsForeignBackup(t *testing.T) {
 	writeFakeRuntime(t, bundleDir2, Manifest{SchemaVersion: 2, Kind: FyRunKind, Commit: "8a4f9f9"})
 	if err := replaceRuntimeDirectory(bundleDir2, finalDir, "8a4f9f9", FyRunKind); err == nil {
 		t.Fatal("expected foreign file in .replace.tmp to be rejected")
+	}
+}
+
+func TestFyRunStableChannelPrefersStableReleases(t *testing.T) {
+	if HostRuntimePlatform() == "" {
+		t.Skip("no portable FyRun bundle for this host")
+	}
+	release := func(commit, published string, prerelease bool) string {
+		return fmt.Sprintf(`{"tag_name":"fyrun-runtime-%[1]s","published_at":%[2]q,"prerelease":%[3]t,"assets":[
+			{"name":"fyrun-src-%[1]s.tar.gz","browser_download_url":"u"},
+			{"name":"fyrun-runtime-%[4]s-%[1]s.zip","browser_download_url":"u"},
+			{"name":"SHA256SUMS.txt","browser_download_url":"u"}]}`, commit, published, prerelease, HostRuntimePlatform())
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, "[%s,%s]", release("bbb2222", "2027-02-01T00:00:00Z", true), release("aaa1111", "2027-01-01T00:00:00Z", false))
+	}))
+	defer srv.Close()
+	src := Source{APIBase: srv.URL, Kind: FyRunKind, Client: srv.Client()}
+	if list, err := src.ListRemote(t.Context(), false); err != nil || len(list) != 1 || list[0].Commit != "aaa1111" {
+		t.Fatalf("stable channel: %+v, %v", list, err)
+	}
+	if list, err := src.ListRemote(t.Context(), true); err != nil || len(list) != 2 || list[0].Commit != "bbb2222" {
+		t.Fatalf("alpha channel: %+v, %v", list, err)
 	}
 }

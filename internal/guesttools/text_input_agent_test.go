@@ -22,7 +22,7 @@ func TestGuestAgentTextInjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent := string(GuestAgentScript())
-	script := "set -eu\n" + scriptSection(t, agent, "read_local_clipboard() {", "\nsync_files() {") +
+	script := "set -eu\n" + normalizeLF(rawGuestCurlHelpers) + scriptSection(t, agent, "read_local_clipboard() {", "\nsync_files() {") +
 		scriptSection(t, agent, "inject_text() {", "\ntext_input_loop &") + textInjectionFixture
 	const phrase = "远程输入 📝"
 	original := []map[string]string{
@@ -141,6 +141,9 @@ hash_files_file() { cat "$1"; }
 pbcopy() { echo pbcopy >> legacy-calls; cat > legacy-text; }
 pbpaste() { echo pbpaste >> legacy-calls; cat legacy-text; }
 curl() {
+    [ "$1" = -K ] && [ "$2" = - ] || return 1
+    for arg do case "$arg" in *fixture-token*) return 1 ;; esac; done
+    [ "$(cat)" = 'header = "Authorization: Bearer fixture-token"' ] || return 1
     case " $* " in
         *'/v1/text-input?wait=25 '*) printf 'X-Input-ID: 7\r\n' > ./txt_hdr; cp body ./txt_body; printf 200 ;;
         *'/v1/text-input/ack?id=7 '*) [ -d "$CLIP_LOCK" ] && cmp body legacy-text && echo ack >> legacy-calls ;;

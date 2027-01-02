@@ -9,7 +9,7 @@ func TestGuestAgentFileSyncControlLoop(t *testing.T) {
 	worker := scriptSection(t, agent, "\nreap_file_sync() {", "\ntext_input_loop &")
 	config := scriptSection(t, agent, "\napply_host_config() {", "\nreport_status() {")
 	loop := scriptSection(t, agent, "\nwhile :; do\n", "\ndone") + "done\n"
-	fixture := fileSyncControlSetup + state + cleanup + worker + fileSyncControlStubs
+	fixture := fileSyncControlSetup + normalizeLF(rawGuestCurlHelpers) + state + cleanup + worker + fileSyncControlStubs
 
 	t.Run("control_loop", func(t *testing.T) {
 		runShareShell(t, fixture+config+fileSyncControlExercise+loop, nil)
@@ -49,7 +49,7 @@ func TestGuestAgentDropMountHeartbeat(t *testing.T) {
 	report := scriptSection(t, agent, "\nreport_status() {", "\nread_local_clipboard() {")
 	dropProbe := scriptSection(t, guestDropAgent, "\ndrop_helper() {", "\nplace_drop_unique() (")
 	loop := scriptSection(t, agent, "\nwhile :; do\n    reap_file_sync\n", "\ndone") + "done\n"
-	runShareShell(t, dropProbe+report+`
+	runShareShell(t, normalizeLF(rawGuestCurlHelpers)+dropProbe+report+`
 set -eu
 TMP_DIR=.
 REIMS_HOST_URL=http://stub

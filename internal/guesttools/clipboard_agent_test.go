@@ -158,7 +158,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 				fixtureCode = clipboardShellFixtureHarness + strings.ReplaceAll(string(counter), "\r\n", "\n")
 			}
 			code := "set -eu\nPATH=\"/usr/bin:/bin:$PATH\"\nnow=$(date +%s)\nrun_case() (\ncd \"$1\"\n" +
-				agent[start:end] + textInput + dropProbe + fixtureCode
+				normalizeLF(rawGuestCurlHelpers) + agent[start:end] + textInput + dropProbe + fixtureCode
 			if group.name == "worker" {
 				code += "\nif [ \"$1\" = clipboard_worker ]; then\ntext_input_loop &" + mainLoop + "\nfi\n"
 			}

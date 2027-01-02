@@ -151,6 +151,7 @@ esac
 		{"denied-directory", "files", "desktop", "failed|desktop|Desktop|Network Volumes permission denied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			parallelShellFixture(t)
 			work := t.TempDir()
 			if err := os.WriteFile(filepath.Join(work, "osascript"), []byte(osascript), 0o755); err != nil {
 				t.Fatal(err)

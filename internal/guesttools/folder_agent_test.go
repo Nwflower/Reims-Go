@@ -21,10 +21,10 @@ func TestGuestAgentFolderMounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	lockShellFixture(t)
 	run := func(t *testing.T, script string, args ...string) {
 		t.Helper()
-		t.Parallel()
-		lockShellFixture(t)
+		parallelShellFixture(t)
 		cmd := exec.Command(sh, args...)
 		cmd.Dir = t.TempDir()
 		if err := os.WriteFile(filepath.Join(cmd.Dir, "mount_webdav"), []byte(folderMountWebDAV), 0o755); err != nil {

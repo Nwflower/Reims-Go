@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,9 +48,9 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 	hashing := scriptSection(t, agent, "hash_file() {", "update_desktop_link() {")
 	_, mainLoop, _ := strings.Cut(agent, "\ntext_input_loop &")
 
+	lockShellFixture(t)
 	t.Run("hashing", func(t *testing.T) {
-		t.Parallel()
-		lockShellFixture(t)
+		parallelShellFixture(t)
 		tmp := t.TempDir()
 		data := []byte("first line\nsecond line\x00\xff")
 		if err := os.WriteFile(filepath.Join(tmp, "payload"), data, 0o600); err != nil {
@@ -138,9 +139,8 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 		{"probe_recovery", []string{"failed_png_readback", "new_guest_png_after_failed_readback", "legacy_host_png"}},
 		{"injection_timing", []string{"injection_during_read", "injection_during_get", "injection_finishes_during_read", "injection_finishes_during_get"}},
 	} {
-		t.Run(group.name, func(t *testing.T) {
-			t.Parallel()
-			lockShellFixture(t)
+		runBatch := func(t *testing.T, cases []string) {
+			parallelShellFixture(t)
 			tmp := t.TempDir()
 			script := filepath.Join(tmp, "clipboard-test.sh")
 			code := "set -eu\nPATH=\"/usr/bin:/bin:$PATH\"\nnow=$(date +%s)\nrun_case() (\ncd \"$1\"\n" +
@@ -149,7 +149,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 				code += "\nif [ \"$1\" = clipboard_worker ]; then\ntext_input_loop &" + mainLoop + "\nfi\n"
 			}
 			code += "\n)\nfor scenario do\n    printf '%s\\n' \"$scenario\"\n    run_case \"$scenario\"\ndone\n"
-			for _, name := range group.cases {
+			for _, name := range cases {
 				if err := os.Mkdir(filepath.Join(tmp, name), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -160,7 +160,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, name := range group.cases {
+				for _, name := range cases {
 					if err := os.WriteFile(filepath.Join(tmp, name, "drop-resolve.js"), []byte(guestDropResolveJS), 0o600); err != nil {
 						t.Fatal(err)
 					}
@@ -172,7 +172,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, sh, append([]string{script}, group.cases...)...)
+			cmd := exec.CommandContext(ctx, sh, append([]string{script}, cases...)...)
 			cmd.Dir = tmp
 			cmd.Env = cmdEnv
 			if out, err := cmd.CombinedOutput(); err != nil {
@@ -180,6 +180,19 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 					t.Fatalf("clipboard script: %v\n%s", ctx.Err(), out)
 				}
 				t.Fatalf("clipboard script: %v\n%s", err, out)
+			}
+		}
+		t.Run(group.name, func(t *testing.T) {
+			// Amortize sh startup, but don't let one long group occupy a
+			// worker for the entire suite. Each case still runs in a subshell.
+			const batchSize = 4
+			if len(group.cases) <= batchSize {
+				runBatch(t, group.cases)
+				return
+			}
+			t.Parallel()
+			for batch := range slices.Chunk(group.cases, batchSize) {
+				t.Run(batch[0], func(t *testing.T) { runBatch(t, batch) })
 			}
 		})
 	}

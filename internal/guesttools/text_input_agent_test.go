@@ -30,9 +30,10 @@ func TestGuestAgentTextInjection(t *testing.T) {
 		{"public.file-url": "file:///share/second", "example.custom": "opaque"},
 	}
 	userCopy := []map[string]string{{"public.utf8-plain-text": phrase}} // Same text, different owner and flavors.
+	lockShellFixture(t)
 	for _, scenario := range []string{"files", "failed_ack", "user_copy", "legacy", "deferred_flavor"} {
 		t.Run(scenario, func(t *testing.T) {
-			lockShellFixture(t)
+			parallelShellFixture(t)
 			dir := t.TempDir()
 			write := func(name string, value []byte) {
 				t.Helper()

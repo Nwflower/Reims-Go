@@ -41,6 +41,7 @@ func testTimezoneScripts(t *testing.T, sh, rootInstall string) {
 		return string(out), err
 	}
 	t.Run("resolve_without_realpath", func(t *testing.T) {
+		parallelShellFixture(t)
 		validation := strings.ReplaceAll(guestTimezoneFile, "/usr/bin/realpath", "./unavailable-realpath")
 		script := validation + `
 ln -s Shanghai zones/Asia/Link
@@ -63,6 +64,7 @@ if resolve_timezone_path zones/LoopA; then exit 1; fi
 		}
 	})
 	t.Run("reports_failed_sync_and_clears_it", func(t *testing.T) {
+		parallelShellFixture(t)
 		report := scriptSection(t, string(GuestAgentScript()), "report_status() {", "\nread_local_clipboard() {")
 		script := normalizeLF(rawGuestCurlHelpers) + guestTimezoneAgent + guestTimezoneConfig + report + `
 . tools/config
@@ -113,6 +115,7 @@ expect_timezone_error ""
 		{"reject_group_writable_helper", "seed_old; helper_mode=0775", "[ \"$result\" -ne 0 ] && [ \"$(cat \"$helper\")\" = old-helper ] && [ \"$(cat \"$rule\")\" = old-rule ]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			parallelShellFixture(t)
 			script := tc.setup + "\nset +e\n(\n" + rootInstall + "\n)\nresult=$?\nset -e\n" +
 				"[ ! -e \"$helper.bak\" ] && [ ! -e \"$rule.bak\" ] && [ ! -e system/sudoers.d/.reims-timezone.lock ] || exit 1\n" + tc.checks + "\n"
 			if out, err := run(t, script, "501"); err != nil {
@@ -132,6 +135,7 @@ expect_timezone_error ""
 		{"reject_non_TZif", "printf 'not zoneinfo' > zones/Asia/Shanghai", "Invalid IANA timezone", []string{"Asia/Shanghai"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			parallelShellFixture(t)
 			script := tc.setup + "\n" + guestApplyTimezone
 			out, err := run(t, script, tc.args...)
 			if (err != nil) != tc.fail || !strings.Contains(out, tc.message) ||
@@ -141,6 +145,7 @@ expect_timezone_error ""
 		})
 	}
 	t.Run("install_prompt_online_only", func(t *testing.T) {
+		parallelShellFixture(t)
 		prompt := scriptSection(t, string(GuestInstallScript()), "if [ -t 0 ]; then", "\nfi\n") + "\nfi\n"
 		prompt = strings.NewReplacer("[ -t 0 ]", "true", "read -r answer", "answer=n").Replace(prompt)
 		for _, tc := range []struct{ response, want string }{
@@ -156,6 +161,7 @@ expect_timezone_error ""
 		}
 	})
 	t.Run("uninstall_by_uid", func(t *testing.T) {
+		parallelShellFixture(t)
 		script := "seed_old\nuid=501\nprintf 'other\\n' > system/sudoers.d/reims-timezone-502\n" + guestTimezoneUninstall +
 			"\n[ ! -e \"$rule\" ] && [ \"$(cat \"$helper\")\" = old-helper ] && [ \"$(cat system/sudoers.d/reims-timezone-502)\" = other ] || exit 1\n" +
 			"uid=502\n" + guestTimezoneUninstall + "\n[ ! -e \"$helper\" ] && [ ! -e system/sudoers.d/reims-timezone-502 ]\n"
@@ -164,6 +170,7 @@ expect_timezone_error ""
 		}
 	})
 	t.Run("uninstall_failure", func(t *testing.T) {
+		parallelShellFixture(t)
 		script := "seed_old\nuid=501\nfail_rm=$helper\n" + guestTimezoneUninstall + "\necho 'Uninstalled'\n"
 		out, err := run(t, script)
 		if err == nil || !strings.Contains(out, "Remaining Reims timezone file: system/etc/reims-timezone/set-timezone.sh") ||

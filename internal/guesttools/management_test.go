@@ -281,7 +281,11 @@ func TestManagementRelayUnixAuth(t *testing.T) {
 	if err := writeTestStreamFrame(outConn, dhcpFrame); err != nil {
 		t.Fatalf("write early DHCP frame: %v", err)
 	}
-	time.Sleep(80 * time.Millisecond)
+	waitForGuestCondition(t, "early DHCP frame", func() bool {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		return len(relay.earlyFrames) == 1
+	})
 
 	// 3. Rogue attempt on inSock while unauthorized must NOT steal the buffered frame.
 	allowPeer.Store(false)

@@ -7,19 +7,85 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/fyrun"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/registry"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
 )
+
+func runProvisionFixture() {
+	// The provision test runs this binary as reims-ctl.
+	if dir := os.Getenv("REIMS_TEST_PROVISION_DIR"); dir != "" {
+		switch {
+		case slices.Equal(os.Args[1:], []string{"show", "mac"}):
+			extra := reims.MergeProvisionArgs("-no-reboot", installer.ProvisionImagePath(dir))
+			fmt.Printf("Directory  %s\nState  stopped\nExtra args  %s\n", dir, extra)
+			os.Exit(0)
+		case slices.Equal(os.Args[1:], []string{"set", "--help"}):
+			os.Exit(0)
+		case slices.Equal(os.Args[1:], []string{"set", "mac", "--extra-args", "-no-reboot"}):
+			if _, err := os.Stat(installer.ProvisionImagePath(dir)); os.IsNotExist(err) {
+				os.Exit(42)
+			}
+		}
+		os.Exit(2)
+	}
+}
+
+func TestVMProvisionClearSetFailure(t *testing.T) {
+	t.Setenv("REIMS_CTL_CONFIG_DIR", "")
+	t.Setenv("REIMS_CTL_DATA_DIR", "")
+	cfg := config.Default()
+	cfg.DataRoot = t.TempDir()
+	runtimeDir := filepath.Join(cfg.RuntimesDir(), "test")
+	ctl := rt.Installed{Dir: runtimeDir}.ControlPath()
+	if err := os.MkdirAll(filepath.Dir(ctl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runtimeDir, "manifest.json"), []byte(`{"commit":"test"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ctl, exe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("REIMS_TEST_PROVISION_DIR", dir)
+	img := installer.ProvisionImagePath(dir)
+	if err := os.WriteFile(img, []byte("provision"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureStdout(t, func() error {
+		return cmdVMMacOSProvision(t.Context(), cfg, cfg.Locale, []string{"mac", "--clear"})
+	})
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 42 {
+		t.Fatalf("clear with failed set: err=%v, stdout=%q", err, out)
+	}
+	if !strings.Contains(err.Error(), "REIMSPROV") || !strings.Contains(err.Error(), "mac") || strings.Contains(out, "Securely wiped") {
+		t.Fatalf("unexpected clear result: err=%v, stdout=%q", err, out)
+	}
+}
 
 func TestCLICreateRespectsGUILockBeforeTargetExists(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "custom-mac")

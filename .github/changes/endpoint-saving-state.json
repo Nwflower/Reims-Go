@@ -1,0 +1,9 @@
+{
+  "authors": [
+    "lurui1997"
+  ],
+  "group": "fixes",
+  "order": 50,
+  "zh": "修复网络地址保存过程中继续编辑草稿后，保存状态一直未解除、无法再次保存或切换设置的问题。",
+  "en": "Fix network endpoint settings remaining stuck in the saving state, preventing further saves or changes, after editing the draft during a save."
+}

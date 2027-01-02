@@ -379,11 +379,12 @@ func TestSecurityAndAuditRegressions(t *testing.T) {
 	}
 
 	// H-2: CodedError must redact SMC OSK, serials, MAC addresses, Bearer tokens, and cap length.
-	leakyErr := errors.New(`qemu args: osk=SYNTHETIC_OSK_FIXTURE_DO_NOT_USE serial=FAKE0000TEST mac=02:00:00:00:00:01 Authorization: Bearer secret_jwt_token_123456 "token":"tok_secret_987654321"`)
+	leakyErr := errors.New(`qemu args: osk=SYNTHETIC_OSK_FIXTURE_DO_NOT_USE --applesmc-osk SYNTHETIC_FYRUN_OSK_DO_NOT_USE serial=FAKE0000TEST mac=02:00:00:00:00:01 Authorization: Bearer secret_jwt_token_123456 "token":"tok_secret_987654321"`)
 	ce := NewCodedError(EnUS, "E_QEMU_ARGS", "err.clone.source_running", Vars{"name": "Tahoe"}, leakyErr)
 	for _, surface := range []string{ce.Error(), FormatCLIError(EnUS, ce)} {
 		for _, forbidden := range []string{
 			"SYNTHETIC_OSK_FIXTURE",
+			"SYNTHETIC_FYRUN_OSK",
 			"FAKE0000TEST",
 			"02:00:00:00:00:01",
 			"secret_jwt_token_123456",

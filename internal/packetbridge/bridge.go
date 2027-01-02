@@ -5,7 +5,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -33,7 +32,10 @@ type Config struct {
 	SocketPath   string
 	VMDir        string
 	QEMUPath     string
-	Wireless     *bool
+	// FyRunPath selects RVS1 instead of QEMU. SocketPath then names a
+	// local Windows pipe or an absolute Linux Unix socket.
+	FyRunPath string
+	Wireless  *bool
 }
 
 // uplinkHub 按物理出口共享单一 Npcap 捕获句柄与事件驱动收包协程，避免多台 VM 复制 N 份内核流量。
@@ -279,7 +281,11 @@ func (h *uplinkHub) dispatchInbound(frame []byte) {
 		}
 		for _, b := range bridges {
 			if packet, ok := b.translator.hostInbound(frame); ok {
-				packets := normalizeHostFrames(packet, h.host.mtu)
+				mtu := h.host.mtu
+				if b.cfg.FyRunPath != "" {
+					mtu = min(mtu, maxSwitchFrame-14)
+				}
+				packets := normalizeHostFrames(packet, mtu)
 				if len(packets) == 0 {
 					b.dropped.Add(1)
 				}
@@ -318,8 +324,16 @@ func (h *uplinkHub) forwardLocal(sender *Bridge, frame []byte) (unicastDelivered
 }
 
 func openBridgeListener(cfg *Config) (net.Listener, error) {
-	if err := RequireUnixEndpoint(cfg.SocketPath, cfg.Port); err != nil {
+	address, err := cfg.endpoint()
+	if err != nil {
 		return nil, err
+	}
+	if cfg.FyRunPath != "" {
+		l, err := listenSwitch(address)
+		if err != nil {
+			return nil, networkmsg.Error("packet_loopback", err)
+		}
+		return l, nil
 	}
 	if err := privsock.Prepare(cfg.SocketPath); err != nil {
 		return nil, networkmsg.Error("packet_loopback", err)
@@ -336,10 +350,10 @@ func openBridgeListener(cfg *Config) (net.Listener, error) {
 }
 
 func Open(cfg Config) (*Bridge, error) {
-	if err := RequireUnixEndpoint(cfg.SocketPath, cfg.Port); err != nil {
+	if _, err := cfg.endpoint(); err != nil {
 		return nil, err
 	}
-	if cfg.VMDir == "" || cfg.QEMUPath == "" {
+	if cfg.VMDir == "" || (cfg.QEMUPath == "" && cfg.FyRunPath == "") {
 		return nil, networkmsg.Error("packet_peer", nil)
 	}
 	guest, err := net.ParseMAC(cfg.GuestMAC)
@@ -356,6 +370,10 @@ func Open(cfg Config) (*Bridge, error) {
 		releaseBridgeFromHub(hub, nil)
 		return nil, err
 	}
+	return hub.connectBridge(cfg, guest, listener), nil
+}
+
+func (hub *uplinkHub) connectBridge(cfg Config, guest net.HardwareAddr, listener net.Listener) *Bridge {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Bridge{
 		cfg:        cfg,
@@ -370,7 +388,7 @@ func Open(cfg Config) (*Bridge, error) {
 	b.wg.Add(2)
 	go b.accept()
 	go b.writeGuest()
-	return b, nil
+	return b
 }
 
 func (b *Bridge) Port() int                      { return b.cfg.Port }
@@ -379,7 +397,7 @@ func (b *Bridge) Config() Config                 { return b.cfg }
 func (b *Bridge) Stats() (sent, received uint64) { return b.sent.Load(), b.received.Load() }
 func (b *Bridge) Dropped() uint64                { return b.dropped.Load() }
 
-// WaitConnected 等待 QEMU 重连后再通知客体链路变化，避免 DHCP 报文先于通道就绪。
+// WaitConnected waits for authentication and any required switch greeting.
 func (b *Bridge) WaitConnected(ctx context.Context) error {
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
@@ -451,16 +469,17 @@ func (b *Bridge) accept() {
 
 func (b *Bridge) serveGuest(conn net.Conn) {
 	defer conn.Close()
-	stop := context.AfterFunc(b.ctx, func() { conn.Close() })
-	defer stop()
 	ctx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
 	defer cancel()
 	// 鉴权前不读取帧，也不把连接发布为就绪；其他进程不能占住接收循环。
 	if err := authorizePeer(ctx, conn, b.cfg); err != nil {
 		return
 	}
+	stop := context.AfterFunc(b.ctx, func() { conn.Close() })
+	defer stop()
 	b.mu.Lock()
-	if b.closed || b.conn != nil {
+	// Publish only after the greeting so queued traffic cannot precede RVS1.
+	if b.closed || b.conn != nil || !b.cfg.greet(conn) {
 		b.mu.Unlock()
 		return
 	}
@@ -487,30 +506,31 @@ const (
 // buffered by this read without adding a batching timer to ARP or interactive traffic.
 // send consumes the borrowed slices synchronously, before the reader reuses them.
 func (b *Bridge) readGuest(conn io.Reader, send func([][]byte) int) {
+	wire := b.cfg.framing()
 	br := bufio.NewReaderSize(conn, 4+maxGuestFrame)
 	packets := make([][]byte, 0, maxGuestBatch)
 	for {
-		header, err := br.Peek(4)
+		header, err := br.Peek(wire.header)
 		if err != nil {
 			return
 		}
-		n := binary.BigEndian.Uint32(header)
-		if n < 14 || n > maxGuestFrame {
+		n := wire.length(header)
+		if n < 14 || n > wire.limit {
 			return
 		}
-		if _, err := br.Peek(4 + int(n)); err != nil {
+		if _, err := br.Peek(wire.header + n); err != nil {
 			return
 		}
 		data, _ := br.Peek(br.Buffered())
 		packets = packets[:0]
 		used := 0
-		for len(data)-used >= 4 && len(packets) < maxGuestBatch {
-			size := binary.BigEndian.Uint32(data[used:])
-			if size < 14 || size > maxGuestFrame || int(size) > len(data)-used-4 {
+		for len(data)-used >= wire.header && len(packets) < maxGuestBatch {
+			size := wire.length(data[used:])
+			if size < 14 || size > wire.limit || size > len(data)-used-wire.header {
 				break // Flush valid frames before waiting for or rejecting the next one.
 			}
-			end := used + 4 + int(size)
-			frame := data[used+4 : end : end]
+			end := used + wire.header + size
+			frame := data[used+wire.header : end : end]
 			used = end
 			if b.translator == nil || !bytes.Equal(frame[6:12], b.translator.guest) {
 				continue
@@ -545,7 +565,8 @@ func (b *Bridge) enqueue(frame []byte) {
 
 func (b *Bridge) writeGuest() {
 	defer b.wg.Done()
-	writeBuf := make([]byte, 4+65536)
+	wire := b.cfg.framing()
+	writeBuf := make([]byte, wire.header+wire.limit)
 	for {
 		select {
 		case <-b.ctx.Done():
@@ -563,23 +584,28 @@ func (b *Bridge) writeFrame(buf, frame []byte) {
 	if conn == nil {
 		return
 	}
-	needed := 4 + len(frame)
+	wire := b.cfg.framing()
+	if wire.header == 2 && (len(frame) < 14 || len(frame) > wire.limit) {
+		b.dropped.Add(1)
+		return
+	}
+	needed := wire.header + len(frame)
 	var packet []byte
 	if needed <= len(buf) {
 		packet = buf[:needed]
 	} else {
 		packet = make([]byte, needed)
 	}
-	binary.BigEndian.PutUint32(packet, uint32(len(frame)))
-	copy(packet[4:], frame)
+	wire.putLength(packet, len(frame))
+	copy(packet[wire.header:], frame)
 	// 客体暂时不接收时 QEMU 会停止读取该通道，这是正常流控而不是链路故障。
 	// 整帧都没有写出去就丢掉这一帧继续，不关闭通道；部分写出后出错会让长度头与
 	// 帧体错位，仍按故障关闭。
 	_ = conn.SetWriteDeadline(time.Now().Add(writeStallTimeout))
 	for len(packet) > 0 {
 		n, err := conn.Write(packet)
-		if err != nil {
-			if n == 0 && errors.Is(err, os.ErrDeadlineExceeded) {
+		if err != nil || n == 0 {
+			if n == 0 && len(packet) == needed && errors.Is(err, os.ErrDeadlineExceeded) {
 				b.dropped.Add(1)
 				return
 			}

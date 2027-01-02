@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -38,9 +39,22 @@ type record struct {
 	AppVersion string        `json:"app_version"`
 }
 
+// IsolatedCloseID addresses only the isolated desktop which launched this
+// guest. It never participates in ordinary single-instance discovery.
+func IsolatedCloseID(pid int) string { return "isolated-close-" + strconv.Itoa(pid) }
+
 func instanceDir(id string) (string, error) {
 	if !filepath.IsLocal(id) || strings.ContainsAny(id, `/\:`) || strings.HasSuffix(id, ".") || strings.TrimSpace(id) != id {
 		return "", errors.New("invalid Core instance ID")
+	}
+	if strings.HasPrefix(id, "isolated-close-") {
+		location := os.Getenv("REIMS_GO_LOCATION_FILE")
+		if os.Getenv("REIMS_GO_FIRST_RUN") != "1" {
+			return "", errors.New("not an isolated desktop")
+		}
+		if filepath.IsAbs(location) {
+			return filepath.Join(location+".desktop", id), nil
+		}
 	}
 	dir, err := configBase()
 	if err != nil {

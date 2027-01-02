@@ -9,7 +9,7 @@ import (
 )
 
 // PortForward represents one dynamically assigned host-to-guest port forward
-// reported by reims-vmm in its ready event or forward.list response.
+// reported by fyrun in its ready event or forward.list response.
 type PortForward struct {
 	Host      string `json:"host,omitempty"`
 	HostPort  int    `json:"host_port"`

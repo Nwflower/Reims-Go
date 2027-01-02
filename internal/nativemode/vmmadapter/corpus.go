@@ -11,7 +11,7 @@ import (
 )
 
 // CorpusSchemaVersion identifies the shared v1.5 wire contract fixture schema
-// aligned with reims-vmm vmm-core/src/control/{events,wire}.rs.
+// aligned with fyrun-control/src/protocol/{events,wire}.rs.
 const CorpusSchemaVersion = "reims.control.v1_5.corpus"
 
 // CorpusHeader is line 1 of a versioned Control Plane v1.5 event corpus.

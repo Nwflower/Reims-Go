@@ -1,5 +1,5 @@
 // Standalone L3 Sidecar executable wrapping internal/android/androiddriver for
-// Reims-Go plugin hosting (zero QEMU, WHP reims-vmm backend).
+// Reims-Go plugin hosting (zero QEMU, WHP FyRun backend).
 package main
 
 import (
@@ -21,8 +21,8 @@ func main() {
 }
 
 func run() error {
-	vmmExe := flag.String("vmm-exe", "", "explicit path to reims-vmm.exe")
+	fyrunExe := flag.String("fyrun-exe", "", "explicit path to fyrun.exe")
 	return sidecarbridge.Run(func(id string, pluginID, dataRoot func() string) sidecarbridge.ManagedDriver {
-		return androiddriver.Options{DriverID: id, DriverIDFunc: pluginID, DataRoot: dataRoot, VMMPath: strings.TrimSpace(*vmmExe)}.NewDriver()
+		return androiddriver.Options{DriverID: id, DriverIDFunc: pluginID, DataRoot: dataRoot, VMMPath: strings.TrimSpace(*fyrunExe)}.NewDriver()
 	})
 }

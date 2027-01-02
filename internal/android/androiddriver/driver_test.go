@@ -457,12 +457,12 @@ func TestRealBlissOSAndroidDriverEndToEnd(t *testing.T) {
 	if runtime.GOOS != "windows" || os.Getenv("REIMS_REAL_ANDROID_E2E") != "1" {
 		t.Skip("set REIMS_REAL_ANDROID_E2E=1 on Windows to run real WHP Bliss OS androiddriver E2E")
 	}
-	vmmExe := strings.TrimSpace(os.Getenv("REIMS_VMM_EXE"))
+	vmmExe := strings.TrimSpace(os.Getenv("REIMS_FYRUN_EXE"))
 	iso := strings.TrimSpace(os.Getenv("REIMS_ANDROID_ISO"))
 	fwCode := strings.TrimSpace(os.Getenv("REIMS_OVMF_CODE"))
 	fwVars := strings.TrimSpace(os.Getenv("REIMS_OVMF_VARS"))
 	if vmmExe == "" || iso == "" || fwCode == "" || fwVars == "" {
-		t.Skip("set REIMS_VMM_EXE, REIMS_ANDROID_ISO, REIMS_OVMF_CODE, and REIMS_OVMF_VARS to run real Bliss OS E2E")
+		t.Skip("set REIMS_FYRUN_EXE, REIMS_ANDROID_ISO, REIMS_OVMF_CODE, and REIMS_OVMF_VARS to run real Bliss OS E2E")
 	}
 	for _, p := range []string{vmmExe, iso, fwCode, fwVars} {
 		if _, err := os.Stat(p); err != nil {

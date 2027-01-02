@@ -57,7 +57,7 @@ Windows 原生模式、Linux 零重启原生模式与独立微宿主模式共享
 
 ### 3.1 断点一：托管型实例全链路打通显示与热键
 
-当前断点横跨五层：`internal/linux/cmd/reims-driver-linux-vmm/plugin.json` 仅声明 `windows/amd64` 且无 `native_display`；`internal/driver/sidecar_driver.go` 的 `normalize` 在实例能力为空时会恢复为 manifest 全集；`internal/linux/sidecarbridge/bridge.go` 未注册显示 RPC；`internal/app/fullscreen_hotkey_flow.go` 注册与回调均校验 `RunningPID() != 0` 且 `internal/host/ime_coalesce.go` 的 `IMETarget` 不携带会话代次；`internal/app/thumbnail_flow.go` 与 `frontend/src/lib/endpoints.ts` 对 `hosted` 直接禁用全屏。
+当前断点横跨五层：`internal/linux/cmd/reims-driver-linux-fyrun/plugin.json` 仅声明 `windows/amd64` 且无 `native_display`；`internal/driver/sidecar_driver.go` 的 `normalize` 在实例能力为空时会恢复为 manifest 全集；`internal/linux/sidecarbridge/bridge.go` 未注册显示 RPC；`internal/app/fullscreen_hotkey_flow.go` 注册与回调均校验 `RunningPID() != 0` 且 `internal/host/ime_coalesce.go` 的 `IMETarget` 不携带会话代次；`internal/app/thumbnail_flow.go` 与 `frontend/src/lib/endpoints.ts` 对 `hosted` 直接禁用全屏。
 
 修复遵循 D3 原则，将显示与关机拆分为独立接口并补齐完整身份闭环：
 
@@ -97,7 +97,7 @@ Windows 原生模式、Linux 零重启原生模式与独立微宿主模式共享
    - 若外部插件未通过上述所有权核验，宿主拒绝直接操作其窗口句柄，仅允许插件在自身受控窗口内响应 `driver/setFullscreen` 与 `driver/focusDisplay`；对旧插件缺失 `native_display` 能力时直接返回明确不支持错误。
 
 3. 实例能力非空收窄与完整五层接线：
-   - Manifest（internal/linux/cmd/reims-driver-linux-vmm/plugin.json）：声明 `native_display`；
+   - Manifest（internal/linux/cmd/reims-driver-linux-fyrun/plugin.json）：声明 `native_display`；
    - 实例收窄：因为 `SidecarDriver.normalize` 会把空能力列表回填为 manifest 全集，托管驱动在 `driver/list` 与 `driver/show` 中必须始终返回非空能力列表（无窗口实例显式返回不含 `native_display` 的非空列表，如 `["hosted","console",...]`），宿主在执行任何 `NativeDisplayDriver` 操作前均再次校验实例级 `HasCapability(info.Capabilities, CapNativeDisplay)`；
    - Sidecar RPC（internal/linux/sidecarbridge/bridge.go + internal/driver/sidecar_driver.go）：完整注册并透传 `driver/displayState`、`driver/setFullscreen`、`driver/focusDisplay`、`driver/requestGracefulShutdown`、`driver/forceStop`；
    - 热键身份闭环（internal/host/fullscreen_hotkey.go + internal/app/fullscreen_hotkey_flow.go）：扩展热键目标身份结构体（独立于仅含名称/目录/PID 的 `IMETarget` 或在其外包装 `HotkeyTarget`），保存 `(DriverID, VMRef, SessionGen, DisplayPID, ProcessCreateTime)` 并在热键触发回调原样回传；`onFullscreenHotkey` 触发时按完整身份核对当前前台 HWND 归属进程 PID、创建时间与有效会话代次，彻底消除托管实例拒绝与 PID 复用误触；

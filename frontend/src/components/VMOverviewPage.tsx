@@ -14,6 +14,7 @@ import {
 import React, { useEffect, useState } from 'react'
 import { I18nKey, t } from '../i18n'
 import {
+  arm64MacOSLabel,
   canStartNativeMode,
   defaultEndpointAction,
   type EndpointAction,
@@ -96,6 +97,8 @@ const VMOverviewCard: React.FC<CardProps> = ({
   }, [vm.driver_id, vm.name, missingDriver])
 
   const specsParts: string[] = []
+  const osLabel = arm64MacOSLabel(vm.driver_id, vm.guest_os?.version)
+  if (osLabel) specsParts.push(osLabel)
   if ((specs?.cpus ?? 0) > 0) specsParts.push(tr('cores', { n: specs?.cpus ?? 0 }))
   if (specs?.memory) specsParts.push(formatMemory(specs.memory, locale))
 

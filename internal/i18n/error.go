@@ -15,6 +15,7 @@ var (
 	reErrSerialKV = regexp.MustCompile(`(?i)\b((?:system)?serial(?:_?number)?\s*[:=]\s*|mlb\s*[:=]\s*|smuuid\s*[:=]\s*)["']?[A-Za-z0-9-]{8,}["']?`)
 	reErrSerialSp = regexp.MustCompile(`(?i)\b(serial\s+(?:is\s+)?)["']?(?-i:[A-Z0-9]{8,})["']?`)
 	reErrOSK      = regexp.MustCompile(`(?i)\b(osk\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,"']+)`)
+	reErrFyRunOSK = regexp.MustCompile(`(?i)(--applesmc-osk(?:\s+|=))(?:"[^"]*"|'[^']*'|[^\s,"']+)`)
 	reErrBearer   = regexp.MustCompile(`(?i)((?:Bearer|Basic|Authorization:\s*token)\s+)[A-Za-z0-9._~+/=-]{16,}`)
 	reErrTokenKV  = regexp.MustCompile(`(?i)((?:REIMS_TOKEN|GITHUB_TOKEN|access_token|auth_token|token|"token")\s*[:=]\s*["']?)[A-Za-z0-9._~+/-]{16,}(["']?)`)
 
@@ -41,6 +42,7 @@ func sanitizeRawDetail(s string) string {
 		l = reErrSerialKV.ReplaceAllString(l, "${1}[redacted]")
 		l = reErrSerialSp.ReplaceAllString(l, "${1}[redacted]")
 		l = reErrOSK.ReplaceAllString(l, "${1}[redacted]")
+		l = reErrFyRunOSK.ReplaceAllString(l, "${1}[redacted]")
 		l = reErrBearer.ReplaceAllString(l, "${1}[redacted]")
 		l = reErrTokenKV.ReplaceAllString(l, "${1}[redacted]${2}")
 		lines[i] = l

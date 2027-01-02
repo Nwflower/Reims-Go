@@ -20,10 +20,10 @@ import (
 type NativeRuntimeResolver func(context.Context, *config.Config, string) (NativeHandoffRequest, error)
 
 // CheckNativeTarget rejects unsupported requests before canceling active creates.
-// The agent currently reads vmmdriver.VMConfig for its reims-vmm adapter.
+// The agent currently reads vmmdriver.VMConfig for its FyRun adapter.
 func CheckNativeTarget(ref driver.VMRef) error {
 	if ref.DriverID != vmmdriver.DriverID || ref.Name == "" {
-		return errors.New("native mode requires a Linux (reims-vmm) virtual machine")
+		return errors.New("native mode requires a Linux (FyRun) virtual machine")
 	}
 	return nil
 }
@@ -63,7 +63,7 @@ func (s *NativeHandoffService) HandoffVM(ctx context.Context, cfg *config.Config
 		return fmt.Errorf("native mode requires a stopped VM with a known directory: %s", ref.Key())
 	}
 	_, display := driver.NativeDisplayDriverOf(d)
-	if d.RuntimeKind() != rt.ReimsVMMKind || !display || vm.Headless || !driver.HasCapability(vm.Capabilities, driver.CapNativeDisplay) {
+	if d.RuntimeKind() != rt.FyRunKind || !display || vm.Headless || !driver.HasCapability(vm.Capabilities, driver.CapNativeDisplay) {
 		return fmt.Errorf("native mode requires a native display window for %s", vm.Name)
 	}
 	if resolve == nil {
@@ -74,7 +74,7 @@ func (s *NativeHandoffService) HandoffVM(ctx context.Context, cfg *config.Config
 		return err
 	}
 	req.DataRoot, req.VMDir, req.VMName = cfg.DataRoot, vm.Directory, vm.Name
-	req.ConfigPath = filepath.Join(vm.Directory, "reims-vmm.json")
+	req.ConfigPath = filepath.Join(vm.Directory, "fyrun.json")
 	req.CommitShellQuit = commit
 	req.target = &ref
 	return s.HandoffToNativeAgent(ctx, req)
@@ -90,11 +90,11 @@ func resolveNativeRuntime(ctx context.Context, cfg *config.Config, apiRange stri
 	if err != nil {
 		return req, err
 	}
-	inst, err := rt.ResolveForKind(cfg, rt.ReimsVMMKind)
+	inst, err := rt.ResolveForKind(cfg, rt.FyRunKind)
 	if err != nil {
 		return req, err
 	}
-	if err := rt.CheckCompatibility(rt.ReimsVMMKind, apiRange, *inst); err != nil {
+	if err := rt.CheckCompatibility(rt.FyRunKind, apiRange, *inst); err != nil {
 		return req, err
 	}
 	req.VMMExe = inst.ControlPath()
@@ -103,7 +103,7 @@ func resolveNativeRuntime(ctx context.Context, cfg *config.Config, apiRange stri
 		return req, err
 	}
 	if !caps.NativeFullscreen {
-		return req, errors.New("installed reims-vmm does not support native fullscreen")
+		return req, errors.New("installed fyrun does not support native fullscreen")
 	}
 	req.VMMSHA256 = caps.SHA256
 	return req, nil

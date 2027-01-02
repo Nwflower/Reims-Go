@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
+	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
@@ -110,6 +110,9 @@ func (a *App) loadAndRegisterGuestTools(srv *guesttools.Server, port int, vmDir,
 	if err == nil {
 		cfg, err = guestlink.PrepareCold(srv, vmDir, name, a.vmSharedDir(name), port, cfg)
 	}
+	if err == nil && fyRunMacOSHost() {
+		cfg.QEMUPath, cfg.VMDir = a.activeQemuPath(), vmDir
+	}
 	if err == nil && len(networkMode) > 0 {
 		if networkMode[0] == "bridge" && a.npcapPluginEnabled() {
 			cfg, err = guestlink.PrepareManagement(srv, cfg, vmDir, a.tempDir(), a.activeQemuPath(), reims.HasSuspendState(vmDir))
@@ -129,11 +132,7 @@ func (a *App) loadAndRegisterGuestTools(srv *guesttools.Server, port int, vmDir,
 
 // 启动钩子仍通过宿主回调登记，管理通道配置与上游共享配置使用同一把锁。
 func (a *App) loadAndRegisterNetworkGuestTools(srv *guesttools.Server, port int, vmDir, name string, epoch uint64) (guesttools.VMConfig, error) {
-	c, err := a.client()
-	if err != nil {
-		return guesttools.VMConfig{}, err
-	}
-	d, err := c.Show(a.baseCtx(), name)
+	d, err := a.nativeMacOSDetail(a.baseCtx(), name)
 	if err != nil {
 		return guesttools.VMConfig{}, err
 	}
@@ -358,21 +357,17 @@ func (a *App) registerVMsWithBridge(ctx context.Context, srv *guesttools.Server,
 	if !canRestoreGuest(a, srv) {
 		return
 	}
-	c, err := a.client()
-	if err != nil {
-		return
-	}
-	vms, err := c.List(ctx)
+	vms, err := recheckVMs(a, ctx)
 	if err != nil {
 		return
 	}
 	for _, vm := range vms {
-		if vm.State != "running" {
+		if vm.State != "running" || vm.DriverID != driver.BuiltinReimsMacOSDriverID {
 			continue
 		}
 		epoch := a.vmDeleteEpoch(vm.Name)
 		root.observation = guestlink.Observation()
-		det, err := c.Show(ctx, vm.Name)
+		det, err := a.nativeMacOSDetail(ctx, vm.Name)
 		if err != nil || det.Directory == "" || det.State != "running" {
 			continue
 		}
@@ -520,15 +515,28 @@ func (a *App) AttachGuestTools(name string) error {
 	}
 	defer end()
 	epoch := a.vmDeleteEpoch(name)
-	c, err := a.client()
-	if err != nil {
-		return err
+	fyRun := a.usesFyRunMacOS()
+	var (
+		c *reims.Client
+		d reims.VMDetail
+	)
+	if fyRun {
+		if err := a.requireMacOSEnabled(); err != nil {
+			return err
+		}
+		if d, err = a.nativeMacOSDetail(a.baseCtx(), name); err != nil {
+			return err
+		}
+	} else {
+		var release func()
+		if c, err = a.client(); err != nil {
+			return err
+		}
+		if d, release, err = startprep.LockMutableVM(a.baseCtx(), c, name); err != nil {
+			return err
+		}
+		defer release()
 	}
-	d, release, err := startprep.LockMutableVM(a.baseCtx(), c, name)
-	if err != nil {
-		return err
-	}
-	defer release()
 	srv, port, err := a.ensureGuestToolsBridge()
 	if err != nil {
 		return err
@@ -556,26 +564,25 @@ func (a *App) AttachGuestTools(name string) error {
 	if err := guestlink.CommitStage(d.Directory, cfg); err != nil {
 		return err
 	}
+	ctx := context.Background()
+	if fyRun {
+		if _, err := macosdriver.UpdateFyRunExtraArgs(ctx, a.runtimeConfig().DataRoot, d.Directory, func(cur string) string {
+			return reims.MergeGuestToolsArgs(cur, imgPath)
+		}); err != nil {
+			return err
+		}
+		a.emitGuestToolsDiskResult(name, d.State == "running" || liveFyRunPID(d.Directory) > 0, true, sharedDir)
+		a.emitStateChangedScope("vm")
+		return nil
+	}
 	merged := reims.MergeGuestToolsArgs(d.ExtraArgs, imgPath)
 	w := vmstart.LineWriter(func(line string) { a.emitVMLog(name, line) })
-	ctx := context.Background()
 	if merged != d.ExtraArgs {
 		if err := c.Set(ctx, reims.SetOpts{Name: name, ExtraArgs: &merged}, w, w); err != nil {
 			return err
 		}
 	}
-	if c.IsRunning(ctx, d) {
-		a.mu.Lock()
-		a.vm.appendPendingChanges(vmKey(name), PendingChange{
-			Field: "guest_tools",
-			From:  "detached",
-			To:    "attached",
-		})
-		a.mu.Unlock()
-		a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) will be attached on the next start")
-	} else {
-		a.emitVMLog(name, fmt.Sprintf("Guest Tools disk (REIMSTOOLS) attached; shared folder: %s", sharedDir))
-	}
+	a.emitGuestToolsDiskResult(name, c.IsRunning(ctx, d), true, sharedDir)
 	a.emitStateChangedScope("vm")
 	return nil
 }
@@ -588,6 +595,24 @@ func (a *App) DetachGuestTools(name string) error {
 		return err
 	}
 	defer end()
+	if a.usesFyRunMacOS() {
+		if err := a.requireMacOSEnabled(); err != nil {
+			return err
+		}
+		d, err := a.nativeMacOSDetail(a.baseCtx(), name)
+		if err != nil {
+			return err
+		}
+		changed, err := macosdriver.UpdateFyRunExtraArgs(a.baseCtx(), a.runtimeConfig().DataRoot, d.Directory, reims.StripGuestToolsArgs)
+		if err != nil {
+			return err
+		}
+		if changed {
+			a.emitGuestToolsDiskResult(name, d.State == "running" || liveFyRunPID(d.Directory) > 0, false, "")
+		}
+		a.emitStateChangedScope("vm")
+		return nil
+	}
 	c, err := a.client()
 	if err != nil {
 		return err
@@ -597,28 +622,33 @@ func (a *App) DetachGuestTools(name string) error {
 		return err
 	}
 	defer release()
-	stripped := reims.StripGuestToolsArgs(d.ExtraArgs)
-	ctx := context.Background()
-	w := vmstart.LineWriter(func(line string) { a.emitVMLog(name, line) })
-	if stripped != d.ExtraArgs {
+	if stripped := reims.StripGuestToolsArgs(d.ExtraArgs); stripped != d.ExtraArgs {
+		ctx := context.Background()
+		w := vmstart.LineWriter(func(line string) { a.emitVMLog(name, line) })
 		if err := c.Set(ctx, reims.SetOpts{Name: name, ExtraArgs: &stripped}, w, w); err != nil {
 			return err
 		}
-		if c.IsRunning(ctx, d) {
-			a.mu.Lock()
-			a.vm.appendPendingChanges(vmKey(name), PendingChange{
-				Field: "guest_tools",
-				From:  "attached",
-				To:    "ejected",
-			})
-			a.mu.Unlock()
-			a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) will be ejected on the next start")
-		} else {
-			a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) ejected; clipboard & shared folder bridge remains active")
-		}
+		a.emitGuestToolsDiskResult(name, c.IsRunning(ctx, d), false, "")
 	}
 	a.emitStateChangedScope("vm")
 	return nil
+}
+
+func (a *App) emitGuestToolsDiskResult(name string, running, attach bool, sharedDir string) {
+	if running {
+		chg := PendingChange{Field: "guest_tools", From: "attached", To: "ejected"}
+		if attach {
+			chg.From, chg.To = "detached", "attached"
+		}
+		a.mu.Lock()
+		a.vm.appendPendingChanges(vmKey(name), chg)
+		a.mu.Unlock()
+		a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) will be "+chg.To+" on the next start")
+	} else if attach {
+		a.emitVMLog(name, fmt.Sprintf("Guest Tools disk (REIMSTOOLS) attached; shared folder: %s", sharedDir))
+	} else {
+		a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) ejected; clipboard & shared folder bridge remains active")
+	}
 }
 
 // OpenSharedFolder opens `<DataRoot>/shared/<vmName>` in Windows File Explorer.
@@ -685,33 +715,8 @@ func (a *App) DeliverPathsToGuest(name string, paths []string) ([]string, error)
 
 func (a *App) deliverHostFile(name, picked string) (string, error) {
 	sharedDir := a.vmSharedDir(name)
-	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
-		return "", err
-	}
-	src, err := os.Open(picked)
+	base, err := guestlink.CopyFileAtomic(sharedDir, picked)
 	if err != nil {
-		return "", err
-	}
-	defer src.Close()
-
-	base := filepath.Base(picked)
-	dstPath := filepath.Join(sharedDir, base)
-	tmp, err := os.CreateTemp(sharedDir, ".reims-deliver-*")
-	if err != nil {
-		return "", err
-	}
-	tmpName := tmp.Name()
-	if _, err := io.Copy(tmp, src); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return "", err
-	}
-	if err := os.Rename(tmpName, dstPath); err != nil {
-		_ = os.Remove(tmpName)
 		return "", err
 	}
 	a.emitVMLog(name, fmt.Sprintf("Delivered %s to shared folder (%s)", base, sharedDir))

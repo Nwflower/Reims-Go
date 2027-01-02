@@ -12,12 +12,10 @@
 </p>
 
 <p align="center">
-  <strong>为 Windows 打造的 macOS 虚拟机。图形加速、开箱即用。</strong>
+  <strong>在 Windows 电脑上运行 macOS 虚拟机。</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS-Tahoe%2026-3b8cff?style=flat-square&logo=apple&logoColor=white&labelColor=1f2433" alt="macOS Tahoe 26" />
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-3b8cff?style=flat-square&labelColor=1f2433" alt="Windows 10 | 11 x64" />
   <a href="https://github.com/Nwflower/Reims-Go/releases/latest"><img src="https://img.shields.io/github/v/release/Nwflower/Reims-Go?style=flat-square&label=release&color=3b8cff&labelColor=1f2433" alt="最新版本" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-3b8cff?style=flat-square&labelColor=1f2433" alt="许可证 Apache-2.0" /></a>
   <a href="https://discord.gg/Tj682rW5rS"><img src="https://img.shields.io/badge/Discord-加入-3b8cff?style=flat-square&logo=discord&logoColor=white&labelColor=1f2433" alt="Discord" /></a>
@@ -25,210 +23,83 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Nwflower/Reims-Go/releases/latest"><strong>下载</strong></a> ·
-  <a href="https://reims.dev/">官网</a> ·
-  <a href="https://reims.dev/docs/quick-start">使用文档</a> ·
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#常见问题">常见问题</a> ·
-  <a href="./CHANGELOG.md">更新日志</a> ·
-  <a href="#社区">社区</a>
+  <a href="https://trendshift.io/repositories/385884?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-385884" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/385884/daily?language=Go" alt="Nwflower%2FReims-Go | Trendshift" width="250" height="55" /></a>
 </p>
-
-<br />
 
 <p align="center">
-  <img src="./.github/readme/hero.webp" width="100%" alt="Reims-Go 主窗口：浅色外观下的虚拟机页与深色外观下的内核页" />
+  <a href="./.github/readme/macos-desktop.webp">
+    <img src="./.github/readme/hero-mockup.webp" width="100%" alt="在 Windows 电脑上通过 Reims-Go 运行的 macOS Tahoe 26 桌面" />
+  </a>
 </p>
-
-<br />
-
-Reims-Go 是社区为 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 开发的 Windows 桌面客户端，装运行时、下载 macOS、建虚拟机和日常使用都在一个窗口里完成。
-
-> [!NOTE]
-> 仍在早期迭代。目前主要在 NVIDIA RTX 显卡和 macOS Tahoe 26 上测试，其他组合欢迎到[社区](#社区)反馈。
 
 <p align="center">
   <a href="https://github.com/Nwflower/Reims-Go/releases/latest"><img src="https://img.shields.io/badge/下载-Windows%20x64-3b8cff?style=for-the-badge&logo=github&logoColor=white&labelColor=1f2433" alt="从 GitHub Releases 下载" /></a>
 </p>
 
-## 功能
+## 配置要求
 
-### 显卡加速
+| | 要求 |
+| --- | --- |
+| **系统** | 64 位 Windows 10 或 11，已在 BIOS 中开启硬件虚拟化 |
+| **显卡** | 支持 Vulkan 的独立显卡。 |
+| **内存** | 16 GB 或以上 |
+| **硬盘** | 非系统盘至少 150 GB 可用空间 |
 
-macOS 的 Metal 图形经 Vulkan 交给 Windows 独显执行。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/feature-gpu-zh-dark.svg" />
-    <img src="./.github/readme/feature-gpu-zh-light.svg" width="100%" alt="显卡加速示意图：Metal 应用、客体驱动、虚拟显卡、metal2vulkan、宿主独显" />
-  </picture>
-</p>
-
-### 装机不用敲命令
-
-安装包直接从 Apple 下载，在恢复模式里点一下就自动开始安装。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/feature-install-zh-dark.svg" />
-    <img src="./.github/readme/feature-install-zh-light.svg" width="100%" alt="装机流程示意图：下载和准备自动完成，之后点三下" />
-  </picture>
-</p>
-
-### 和 Windows 互通
-
-剪贴板、共享文件夹、拖拽传文件和中文输入法都能直接用，也支持 SSH 和 VS Code 远程连接。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/feature-interop-zh-dark.svg" />
-    <img src="./.github/readme/feature-interop-zh-light.svg" width="100%" alt="互通示意图：剪贴板、共享文件夹、拖拽、输入法与 SSH" />
-  </picture>
-</p>
-
-此外还有一键恢复点、秒级派生副本、托盘常驻和命令行操作，更多见[更新日志](./CHANGELOG.md)。
+目前主要在 macOS Tahoe 26 上测试。使用前请阅读[免责声明](./docs/FAQ.zh-CN.md#免责声明)。
 
 ## 快速开始
 
-运行环境需要 64 位 Windows 10 或 11（在 BIOS 中开启虚拟化）、支持 Vulkan 的独立显卡（推荐 NVIDIA RTX）、16 GB 以上内存以及 150 GB 以上非系统盘可用空间。
+1. [下载](https://github.com/Nwflower/Reims-Go/releases/latest)并运行 exe，按引导完成准备。
+2. 点 **+**，选「离线安装包」，从 Apple 下载 macOS。
+3. 启动虚拟机，点键盘图标开始安装。看到「设置助理」后，点「退出恢复模式」。
+4. 在 Guest Tools 一行点「安装…」，按提示连通剪贴板和文件。
 
-从 [Releases](https://github.com/Nwflower/Reims-Go/releases/latest) 下载可执行文件并双击运行。
+已有旧版创建的虚拟机，请先看[迁移说明](./docs/MIGRATION.zh-CN.md)。
 
-1. 首次启动按引导选择数据目录、检查电脑环境并安装运行时；若未开启系统虚拟化，可一键开启后重启 Windows。
-2. 点击侧边栏的新建按钮，安装来源选择「离线安装包」。
-3. 启动虚拟机，在恢复终端点击键盘图标自动开始安装，看到「设置助理」后点击「退出恢复模式」。
-4. 在虚拟机页 Guest Tools 一行点击「安装…」，再到 macOS 终端运行页面给出的命令。
+## 亮点
 
-<details>
-<summary>命令行</summary>
+**显卡加速**：macOS 的 Metal 图形由 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 转换为 Vulkan，交给你的独立显卡执行。
 
-```powershell
-reims-go doctor | Out-Host                    # 检查电脑环境
-reims-go runtime fetch | Out-Host             # 安装运行时
-reims-go installer download tahoe | Out-Host  # 下载安装包
-reims-go vm create macos-tahoe | Out-Host     # 新建虚拟机
-reims-go vm start macos-tahoe | Out-Host      # 启动虚拟机
-```
+**装机不用敲命令**：下载、引导盘和磁盘都自动准备好，你只需要点几下。
 
-加 `| Out-Host`（cmd 里用 `| more`）是为了让终端等命令执行完；`reims-go help` 列出全部子命令。
+**和 Windows 互通**：两边共用剪贴板和文件夹，文件可以直接拖进虚拟机，也能用 Windows 输入法打中文。
 
-</details>
+## 支持状态
 
-<details>
-<summary>从源码构建</summary>
+✅ 支持　🟡 部分支持或待验证　❌ 暂不支持
 
-需要 Go 1.27.5+、Node.js 22、pnpm 10 和 [Wails CLI](https://wails.io/docs/gettingstarted/installation) v2.17.1，在仓库根目录运行 `wails build`，产物在 `build\bin\reims-go.exe`。运行时由 [Reims vGPU fork](https://github.com/reims-go/reims-vgpu) 单独构建。
+| | 功能 | 说明 |
+| :---: | --- | --- |
+| ✅ | 和 Windows 互传文件、共用剪贴板 | 拖拽或共享文件夹，需安装 Guest Tools |
+| 🟡 | Apple 账户、iCloud、App Store、iMessage | 有用户反馈可用，[新注册的账户可能受限](https://github.com/Nwflower/Reims-Go/issues/397) |
+| ❌ | 隔空投送、iPhone 镜像 | [虚拟机没有 Apple 无线网卡](https://github.com/Nwflower/Reims-Go/issues/150)，传文件可用共享文件夹 |
+| ❌ | Wi-Fi、蓝牙 | 可以正常上网，但 macOS 里显示为有线网络 |
+| ❌ | USB 直通，包括连接 iPhone | FyRun 尚未支持，[进展](https://github.com/Nwflower/Reims-Go/issues/31) |
+| ❌ | 摄像头 | [进展](https://github.com/Nwflower/Reims-Go/issues/145) |
+| 🟡 | 声音与麦克风 | 声音可用，麦克风待验证 |
+| 🟡 | 视频播放 | [部分网页视频闪屏](https://github.com/Nwflower/Reims-Go/issues/471)，[Apple TV 黑屏](https://github.com/Nwflower/Reims-Go/issues/393) |
+| 🟡 | 只支持 Apple 芯片的应用 | 需使用 [ARM64 macOS 预览版](./docs/arm64-preview.md) |
+| 🟡 | AMD、Intel 显卡 | 尚未充分测试 |
+| 🟡 | 挂起与恢复、桥接网络 | 待验证 |
+| ❌ | 多显示器 | 目前只有一个虚拟显示器 |
 
-Apple 芯片 Mac 的实验版使用独立的 Nivfold 运行器，不安装 Windows 的 QEMU 运行时。先在单独检出的 `nivfold` 仓库运行 `sh build.sh`。运行器构建需要带 Swift 6 的 Xcode，运行需要 macOS 13 或更高版本。下例假设两个仓库位于同一个父目录；只构建客户端时可省略 `--runtime`。
+## 更多
 
-```sh
-node scripts/build-macos.mjs --runtime ../nivfold/.debug/runs/nivfold/nivfold
-.debug/runs/macos-client/reims-go doctor
-.debug/runs/macos-client/reims-go
-```
+[使用文档](https://reims.dev/docs/quick-start) · [常见问题](./docs/FAQ.zh-CN.md) · [旧虚拟机迁移](./docs/MIGRATION.zh-CN.md) · [命令行](./docs/CLI.zh-CN.md) · [从源码构建](./docs/BUILD.zh-CN.md) · [工作原理](./docs/ARCHITECTURE.zh-CN.md) · [插件](https://reims.dev/plugins) · [更新日志](./CHANGELOG.md)
 
-仅构建客户端可运行 `node scripts/build-macos.mjs`，脚本核对 ARM64 架构、版本和本地代码签名。构建不会删除输出目录中已有的运行器。只使用可信来源的 Nivfold，签名完整性检查不能证明发布者身份。补齐运行器后在宿主页刷新即可重试。Mac 可查看发布说明，只有匹配当前版本的 Mac ARM64 安装包才提供下载，安装由用户手动完成。
-
-在任意 Arch Linux x86_64 主机上，按 [在 Arch Linux 上运行 Reims-Go](docs/linux-arch.zh-CN.md) 操作。安装所列官方软件包、启用 KVM，用 `node scripts/build-linux.mjs` 构建，再启动 `.debug/runs/linux-client/reims-go`。Linux 构建不需要 Wails CLI。在线 `runtime fetch` 目前会提示 Linux 运行时尚未发布，启动虚拟机前需导入可信的本地 `linux-x86_64` 归档。客体网络使用 NAT，macOS 会把它识别为以太网。其他 Arch 主机、显卡和完整自动安装仍待验证。
-
-```sh
-node scripts/build-linux.mjs
-.debug/runs/linux-client/reims-go doctor
-.debug/runs/linux-client/reims-go
-```
-
-`node scripts/test.mjs ci` 包含前端、Go、Darwin 文件系统和模拟驱动测试。设置 `REIMS_TEST_KEYCHAIN=1` 可在该测试中启用随机专用凭据的钥匙串读写和清理。安装运行器后可运行 `node scripts/test.mjs applevz .debug/runs/macos-client/nivfold` 检查签名、协议和空目录状态，不启动虚拟机。
-
-插件机密在 Windows 继续使用 `dpapi:v1:`。Mac 在当前用户钥匙串的 `io.github.Nwflower.Reims-Go.plugin-secrets` 服务中首次写入时创建持久的 `master-v1` 主密钥。配置中的 `$secret` 对象保存 `keychain:v1:` 密文，AES-256-GCM 使用随机 nonce，并认证版本、插件、虚拟机引用和字段名。清空单个字段或写入失败不会删除共享主密钥。旧客户端无法解密新格式。升级保留既有选择，读取历史明文时才迁移该字段。跨系统、授权拒绝或密钥遗失时，须恢复原账户的凭据保护环境才能读取或替换原值。
-
-迁移在切换前验证扩展属性和源文件变化，包括符号链接自身。系统为目标生成 `com.apple.provenance`，隔离标记与普通属性须逐字节保留。若遇到 ACL、资源分支、不可变或压缩文件、不支持空洞的目标卷等无法可靠复制的情况，迁移会中止并保留源目录。
-
-在「新建虚拟机」中下载 Apple 为当前宿主提供的兼容恢复镜像，或选择已有的本地 `.ipsw`。「镜像」页也可下载和管理缓存。应用只在你点击下载后传输镜像，下载好的镜像可重复使用。创建会把系统安装到新虚拟磁盘；完成后点击「启动」，在独立窗口里手动完成客体的设置助理。命令行创建使用本地镜像的绝对路径：
-
-```sh
-client=.debug/runs/macos-client/reims-go
-"$client" vm create --ipsw /absolute/path/to/Restore.ipsw mac-test
-"$client" vm list
-"$client" vm start mac-test
-"$client" vm stop mac-test
-```
-
-Windows 上创建的 x86-64 虚拟机和快照不能在原生后端打开。实验版暂不支持快照、挂起、恢复点、共享文件夹或 Reims vGPU。
-
-</details>
-
-## 常见问题
-
-<details>
-<summary><b>在非 Apple 电脑上运行 macOS 合法吗？</b></summary>
-<br>
-
-macOS 许可协议只允许在 Apple 硬件上虚拟化，请勿用于学习与研究之外的用途。Reims-Go 不分发任何 Apple 文件，安装包由你的电脑直接从 Apple 下载。
-
-</details>
-
-<details>
-<summary><b>AMD 显卡或核显能用吗？</b></summary>
-<br>
-
-尚待验证。跑不起来时可以在虚拟机设置里把图形切到 VMware SVGA，能用但没有加速。
-
-</details>
-
-<details>
-<summary><b>exe 被 Windows 拦截怎么办？</b></summary>
-<br>
-
-程序暂未代码签名，点击「更多信息」再点「仍要运行」即可，也可对照发布页的 `SHA256SUMS.txt` 校验文件。
-
-</details>
-
-<details>
-<summary><b>需要管理员权限吗？会上传数据吗？</b></summary>
-<br>
-
-只有一键开启 WHPX 时需要管理员授权。应用只连接 Apple、GitHub 和插件市场，不收集使用统计。
-
-</details>
-
-<details>
-<summary><b>怎么卸载？</b></summary>
-<br>
-
-从托盘退出后，删除 exe 和你选的数据目录即可。
-
-</details>
-
-## 插件
-
-在应用的「插件」页可以安装主题、语言包、虚拟机模板等插件，也可以在[官网](https://reims.dev/plugins)浏览；插件导致启动异常时，用 `reims-go --safe-mode` 启动即可跳过。开发插件见 [`pkg/pluginproto`](./pkg/pluginproto)。
-
-## 社区
-
-- 欢迎加入 [Discord 服务器](https://discord.gg/Tj682rW5rS) 参与中英双语交流、排障与硬件实测。
-- 中文用户可加入 QQ 交流群 [1136042744](https://qm.qq.com/q/TBmRJlVbSo)。
-- 官方插件市场由 [`reims-go`](https://github.com/reims-go) GitHub 组织维护。
-
-问题反馈请提交到 [Issues](https://github.com/Nwflower/Reims-Go/issues)，附上 `reims-go doctor` 的输出。
+遇到问题请提交 [Issue](https://github.com/Nwflower/Reims-Go/issues)，或到上方的 Discord、QQ 群交流。友链：[LINUX DO](https://linux.do/)。
 
 ## 许可与致谢
 
-Reims-Go 采用 [Apache-2.0](./LICENSE) 协议，按「现状」提供。运行时组件的许可证声明见 [`NOTICE.md`](./NOTICE.md)。
+[Apache-2.0](./LICENSE)，第三方组件见 [NOTICE](./NOTICE.md)。本项目与 Apple 无关，也不分发任何 Apple 文件。
 
-感谢 [reims-vgpu](https://github.com/steelbrain/reims-vgpu)、[QEMU](https://www.qemu.org/)、[OpenCore](https://github.com/acidanthera/OpenCorePkg) 和 [Wails](https://wails.io/) 等项目。
-
-欢迎访问社区友链 [LINUX DO](https://linux.do/)。
+感谢 [reims-vgpu](https://github.com/steelbrain/reims-vgpu)、[OpenCore](https://github.com/acidanthera/OpenCorePkg)、[Lilu](https://github.com/acidanthera/Lilu)、[VirtualSMC](https://github.com/acidanthera/VirtualSMC)、[QEMU](https://www.qemu.org/) 和 [Wails](https://wails.io/)。
 
 ## Star History
 
 <a href="https://www.star-history.com/#Nwflower/Reims-Go&Date">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Nwflower/Reims-Go&type=Date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Nwflower/Reims-Go&type=Date" />
     <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Nwflower/Reims-Go&type=Date" />
   </picture>
 </a>
-
-<br />
-
-<p align="center"><sub>Reims-Go 与 Apple Inc. 及上游 reims-vgpu 项目均无隶属关系。macOS 是 Apple Inc. 的注册商标。</sub></p>

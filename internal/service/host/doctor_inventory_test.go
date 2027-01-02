@@ -1,7 +1,9 @@
 package host
 
 import (
+	"encoding/json"
 	"errors"
+	"github.com/Nwflower/reims-go/pkg/drivertest/graphics"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +14,48 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
+
+func TestDoctorFyRunReadinessIndependentOfDefault(t *testing.T) {
+	cfg := &config.Config{DataRoot: t.TempDir()}
+	dir := filepath.Join(cfg.RuntimesDir(), rt.FyRunKind, "test")
+	check := func(state string, macOS bool) {
+		t.Helper()
+		got := withActiveRuntime(host.Report{Capabilities: host.Capabilities{PortableRuntime: true}}, cfg, dataroot.Status{})
+		if got.FyRun.State != state || got.FyRun.MacOSQ35 != macOS || got.ActiveRuntime != nil ||
+			got.Host.Capabilities.Runner != host.NotReady || (got.FyRun.Runtime == nil) != (state == host.NotReady) {
+			t.Fatalf("unexpected doctor snapshot: %+v", got)
+		}
+	}
+	check(host.NotReady, false)
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest, err := json.Marshal(rt.Manifest{Kind: rt.FyRunKind, Commit: "test", Capabilities: []string{rt.FyRunMacOSCapability}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("manifest.json", manifest)
+	check(host.Failed, false)
+	inst := rt.Installed{Kind: rt.FyRunKind, Dir: dir}
+	write(filepath.Join("bin", filepath.Base(inst.ControlPath())), []byte("engine"))
+	check(host.Ready, false)
+	write("bin/reims_vgpu_c.dll", []byte("GPU"))
+	if err := os.Mkdir(filepath.Join(dir, "share"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write("share/ReimsGraphics.rom", []byte("ROM"))
+	check(host.Ready, false)
+	graphics.Write(t, dir, "v1")
+	check(host.Ready, rt.HostRuntimePlatform() == "windows-x86_64")
+	write("bin/reims_vgpu_c.dll", nil)
+	check(host.Ready, false)
+}
 
 func TestDoctorInventoryMatchesRuntimeResolver(t *testing.T) {
 	cfg := &config.Config{DataRoot: t.TempDir()}

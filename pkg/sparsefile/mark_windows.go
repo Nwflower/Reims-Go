@@ -1,6 +1,6 @@
 //go:build windows
 
-package distro
+package sparsefile
 
 import (
 	"os"
@@ -11,11 +11,11 @@ import (
 // (CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 49, METHOD_BUFFERED, FILE_SPECIAL_ACCESS)).
 const fsctlSetSparse uint32 = 0x000900C4
 
-// setSparseFile marks f as an NTFS sparse file before Truncate so sparse
+// Mark marks f as an NTFS sparse file before Truncate so sparse
 // multi-GB RAW outputs allocate zero physical blocks for unallocated clusters.
 // Filesystems that do not support sparse files (e.g. FAT32/exFAT) fall back
 // cleanly without failing conversion.
-func setSparseFile(f *os.File) error {
+func Mark(f *os.File) error {
 	var bytesReturned uint32
 	err := syscall.DeviceIoControl(
 		syscall.Handle(f.Fd()),

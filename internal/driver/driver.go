@@ -3,6 +3,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,6 +22,8 @@ const (
 	BuiltinReimsMacOSDriverID = contract.BuiltinReimsMacOSDriverID
 	// BuiltinStambhaDriverID is the ARM64 macOS driver's persisted ID.
 	BuiltinStambhaDriverID = "builtin.driver.stambha"
+	// BuiltinFyRunArm64DriverID is the native FyRun ARM64 vmapple macOS driver ID.
+	BuiltinFyRunArm64DriverID = "builtin.driver.macos-arm64-fyrun"
 	// OwnerMarkerFile persists the owning driver ID inside a VM directory.
 	OwnerMarkerFile = ".reims-go-driver"
 )
@@ -41,6 +44,7 @@ const (
 	CapCloudInit     = "cloud_init"
 	CapUEFIISO       = "uefi_iso"
 	CapSuspend       = "suspend"
+	CapResume        = "resume" // Existing saved state can be consumed independently of new saves.
 
 	// CapHosted marks VMs the driver runs itself: the host does not spawn,
 	// watch, pin or window-manage a process for them.
@@ -230,6 +234,7 @@ var (
 	ErrGracefulShutdownTimeout   = contract.ErrGracefulShutdownTimeout
 	ErrSessionGenerationMismatch = contract.ErrSessionGenerationMismatch
 	ErrVMNotRunning              = contract.ErrVMNotRunning
+	ErrStopSuperseded            = errors.New("shutdown superseded by a forced stop")
 )
 
 type NativeDisplayState = contract.NativeDisplayState

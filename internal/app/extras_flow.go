@@ -105,7 +105,8 @@ func computeStorageBreakdown(dataRoot, vmsDir, installersDir, imagesDir string) 
 	var out StorageBreakdown
 	if entries, err := os.ReadDir(vmsDir); err == nil {
 		for _, e := range entries {
-			if !e.IsDir() {
+			// .locks holds the per-VM operation locks, not a VM.
+			if !e.IsDir() || e.Name() == ".locks" {
 				continue
 			}
 			sz := dirSizeBytes(filepath.Join(vmsDir, e.Name()))

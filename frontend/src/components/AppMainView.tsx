@@ -17,6 +17,7 @@ import { pluginViewKey } from '../lib/pluginViewRouter'
 import type { PluginViewMeta } from '../lib/usePluginViews'
 import { Button } from '../ui/controls'
 import { hostCapabilities } from '../lib/hostCapabilities'
+import { isFyRunMacOSActive } from '../lib/runtimeStatus'
 import type { VMIconChoice, VMIconsMap } from '../lib/vmIconPrefs'
 import { vmRefKey } from '../lib/vmRef'
 import type { Task, VMInfo, VMListItem } from '../types'
@@ -215,6 +216,9 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
                 onSettings={onOpenSettings}
                 onRetryDetail={onRetryDetail}
                 onOpenAffinity={() => actions.setAffinityTarget({ name: selectedVM.name, driverID: selectedVM.driver_id ?? '' })}
+                onOpenFyRunMigrate={selectedIsMacOS && isFyRunMacOSActive(state.runtimes, state.active_runtime, state.fyrun)
+                  ? () => actions.setFyrunMigrateTarget({ name: selectedVM.name, driverID: selectedVM.driver_id ?? '', autoStart: false })
+                  : undefined}
                 onDelete={() => actions.setDeleteTarget(vmRefKey(selectedVM))}
                 onViewLogs={() => streams.openLogs('serial')}
                 onCopy={copy}

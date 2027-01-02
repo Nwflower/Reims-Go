@@ -1,0 +1,9 @@
+{
+  "authors": [
+    "Nwflower"
+  ],
+  "group": "fixes",
+  "order": 100,
+  "zh": "修复新建或迁移的 x86 macOS 虚拟机缺少 Metal 加速的问题。更新 FyRun 后关机再启动，标准 OpenCore 会自动备份并同步显卡驱动。",
+  "en": "Restore Metal acceleration for new and migrated x86 macOS VMs. Update FyRun, then shut down and start the VM to back up standard OpenCore and sync graphics drivers."
+}

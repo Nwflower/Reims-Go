@@ -1,14 +1,24 @@
 package cli
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/filelock"
+	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/fyrun"
+	"github.com/Nwflower/reims-go/internal/macos/registry"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
+	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
 )
 
 func TestCLICreateRespectsGUILockBeforeTargetExists(t *testing.T) {
@@ -90,5 +100,120 @@ func TestCLICreateRecordsReleaseExceptForDiskImports(t *testing.T) {
 		if err != nil || dir != target || reims.ReadReleaseRecord(dir) != tc.want {
 			t.Fatalf("mode=%q disk=%q, dir=%q release=%q err=%v", tc.mode, tc.disk, dir, reims.ReadReleaseRecord(dir), err)
 		}
+	}
+}
+
+func TestNewMacOSConsoleManagerDispatchesFyRunEndpoint(t *testing.T) {
+	vmDir := socketdir.NewAbsolute(t)
+	endpoint := fyrun.ControlEndpoint(vmDir)
+	ln, err := listenTestFyRunControl(endpoint)
+	if err != nil {
+		t.Fatalf("listen FyRun endpoint %s: %v", endpoint, err)
+	}
+	defer ln.Close()
+
+	type keyEvent struct {
+		Method  string `json:"method"`
+		Code    uint16
+		Pressed bool
+	}
+	var (
+		mu     sync.Mutex
+		events []keyEvent
+	)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			line, rerr := bufio.NewReader(conn).ReadBytes('\n')
+			if rerr == nil {
+				var req struct {
+					ID     int    `json:"id"`
+					Method string `json:"method"`
+					Params struct {
+						Code    uint16 `json:"code"`
+						Pressed bool   `json:"pressed"`
+					} `json:"params"`
+				}
+				if json.Unmarshal(line, &req) == nil {
+					mu.Lock()
+					events = append(events, keyEvent{Method: req.Method, Code: req.Params.Code, Pressed: req.Params.Pressed})
+					mu.Unlock()
+					fmt.Fprintf(conn, "{\"id\":%d,\"result\":{\"ok\":true}}\n", req.ID)
+				}
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	mgr := newMacOSConsoleManager(func(context.Context, string) string {
+		return "fyrun://" + endpoint
+	})
+	defer mgr.Close()
+
+	n, err := mgr.TypeText(t.Context(), vmDir, "a", nil)
+	_ = ln.Close()
+	<-done
+	if err != nil {
+		t.Fatalf("TypeText via FyRun endpoint failed: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("TypeText typed %d strokes, want 1", n)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 2 {
+		t.Fatalf("received %d FyRun RPCs (%+v), want 2 (down + up)", len(events), events)
+	}
+	if events[0] != (keyEvent{Method: "input.key", Code: 4, Pressed: true}) ||
+		events[1] != (keyEvent{Method: "input.key", Code: 4, Pressed: false}) {
+		t.Fatalf("unexpected FyRun key RPC sequence: %+v", events)
+	}
+}
+
+func TestResolveMacOSConsoleEndpointAndRegisteredVMDir(t *testing.T) {
+	dataRoot := t.TempDir()
+	vmDir := filepath.Join(t.TempDir(), "tahoe")
+	if err := os.MkdirAll(vmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REIMS_CTL_CONFIG_DIR", "")
+	store := registry.Store{Dir: registry.Dir(dataRoot)}
+	if err := store.RegisterVM(t.Context(), "tahoe", vmDir); err != nil {
+		t.Fatal(err)
+	}
+
+	gotDir, err := resolveRegisteredMacOSVMDir(dataRoot, "tahoe")
+	if err != nil || !strings.EqualFold(filepath.Clean(gotDir), filepath.Clean(vmDir)) {
+		t.Fatalf("resolveRegisteredMacOSVMDir = (%q, %v), want %q", gotDir, err, vmDir)
+	}
+	if _, err := resolveRegisteredMacOSVMDir(dataRoot, "missing-vm"); err == nil {
+		t.Fatal("expected error for unregistered VM")
+	}
+
+	fallbackQMP := filepath.Join(vmDir, "qmp.sock")
+	if got := resolveMacOSConsoleEndpoint(vmDir, fallbackQMP); got != fallbackQMP {
+		t.Fatalf("stopped VM endpoint = %q, want fallback QMP %q", got, fallbackQMP)
+	}
+
+	createdAt, _ := host.ProcessCreateTime(uint32(os.Getpid()))
+	wantEP := fyrun.ControlEndpoint(vmDir)
+	stateRaw, err := json.Marshal(fyrun.RuntimeState{
+		PID:       os.Getpid(),
+		CreatedAt: createdAt,
+		Endpoint:  wantEP,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vmDir, "fyrun.state.json"), stateRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveMacOSConsoleEndpoint(vmDir, fallbackQMP); got != "fyrun://"+wantEP {
+		t.Fatalf("live FyRun endpoint = %q, want %q", got, "fyrun://"+wantEP)
 	}
 }

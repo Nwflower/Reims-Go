@@ -59,3 +59,18 @@ func TestAnalyzeDiagnosticsEmptyAndThresholds(t *testing.T) {
 		t.Fatalf("expected failures from serial and app logs, got %+v", got)
 	}
 }
+
+func TestGuestGraphicsDisabled(t *testing.T) {
+	for _, msg := range []string{"guest drivers left: old", "guest bundle not used: missing"} {
+		log := "reims-vgpu: " + msg
+		got := AnalyzeDiagnostics(Report{}, log, "", nil)
+		if len(got) != 1 || got[0].Code != "guest_graphics_disabled" {
+			t.Fatalf("%+v", got)
+		}
+		for _, marker := range []string{"reims-vgpu: guest bundle used: current", "[Reims-Go] FyRun reboot"} {
+			if GuestGraphicsDisabled(log+"\n"+marker) || !GuestGraphicsDisabled(marker+"\n"+log) {
+				t.Fatal(marker)
+			}
+		}
+	}
+}

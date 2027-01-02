@@ -92,10 +92,10 @@ test('every kind lists its actions with the default first', () => {
   assert.deepEqual(lib.secondaryEndpointActions('rdp'), [])
 })
 
-test('macOS VMs keep every action; other VMs follow their capabilities', () => {
+test('macOS and other VMs require explicit suspend support', () => {
   const mac = lib.vmFeatures({ driver_id: 'builtin.driver.reims-macos', capabilities: [] })
   assert.deepEqual(
-    Object.entries(mac).filter(([k, v]) => k !== 'hosted' && v === false), [],
+    Object.entries(mac).filter(([k, v]) => k !== 'hosted' && v === false), [['suspend', false]],
   )
 
   const plain = lib.vmFeatures({ driver_id: 'acme.linux', capabilities: ['snapshot', 'qmp'] })
@@ -106,6 +106,9 @@ test('macOS VMs keep every action; other VMs follow their capabilities', () => {
   assert.equal(plain.screenshot, true)
   assert.equal(plain.sendText, true)
   assert.equal(plain.suspend, false)
+  assert.equal(lib.canSuspendOrResume({state: 'suspended', capabilities: ['resume']}), true)
+  assert.equal(lib.canSuspendOrResume({state: 'running', capabilities: ['resume']}), false)
+  assert.equal(lib.vmFeatures({driver_id: 'builtin.driver.reims-macos', capabilities: ['suspend']}).suspend, true)
   assert.equal(plain.fullscreen, true)
   assert.equal(plain.window, true)
 
@@ -185,4 +188,13 @@ test('the live VM info takes volatile fields from the polled list entry', () => 
 
   const other = lib.liveVMInfo(item, { ...info, driver_id: 'acme.other' })
   assert.equal(other.cpus, undefined)
+})
+
+test('ARM64 macOS uses recorded versions only and keeps its own driver route', () => {
+  const id = 'builtin.driver.macos-arm64-fyrun'
+  assert.equal(lib.guestFamilyOf({ driver_id: id }), 'macos')
+  assert.equal(lib.isMacOSDriver(id), false)
+  assert.equal(lib.arm64MacOSLabel(id, '27.2.1'), 'macOS 27.2.1')
+  assert.equal(lib.arm64MacOSLabel(id), 'macOS')
+  assert.equal(lib.arm64MacOSLabel('other'), '')
 })

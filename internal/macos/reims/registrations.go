@@ -1,6 +1,7 @@
 package reims
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,7 +12,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/macos/registry"
-	"github.com/Nwflower/reims-go/pkg/atomicfile"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -48,56 +48,21 @@ func relocateRegisteredVMsInDir(registryDir, dataRoot, previousDataRoot string) 
 		previousDataRoot = filepath.Clean(previousDataRoot)
 	}
 
-	path := filepath.Join(registryDir, "vms.toml")
-	raw, err := readVMMetadata(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	// Preserve fields written by other versions of reims-ctl.
-	var registry map[string]any
-	if err := toml.Unmarshal(raw, &registry); err != nil {
-		return 0, fmt.Errorf("parse %s: %w", path, err)
-	}
-	entries, ok := registry["vm"].([]any)
-	if !ok && registry["vm"] != nil {
-		return 0, fmt.Errorf("invalid VM entries in %s", path)
-	}
-
 	defaultVMsDir := filepath.Join((&config.Config{DataRoot: dataRoot}).XDGDataDir(), "reims-ctl", "vms")
 	updated := 0
-	for _, value := range entries {
-		entry, ok := value.(map[string]any)
-		if !ok {
-			return 0, fmt.Errorf("invalid VM entry in %s", path)
+	store := registry.Store{Dir: registryDir}
+	err := store.UpdateRegistry(context.Background(), func(r *registry.Registry) error {
+		for i, entry := range r.VMs {
+			next, ok := relocatedVMDir(entry.Name, entry.Dir, dataRoot, previousDataRoot, defaultVMsDir)
+			if ok && !samePathString(entry.Dir, next) {
+				r.VMs[i].Dir = next
+				updated++
+			}
 		}
-		name, nameOK := entry["name"].(string)
-		dir, dirOK := entry["dir"].(string)
-		if (!nameOK && entry["name"] != nil) || (!dirOK && entry["dir"] != nil) {
-			return 0, fmt.Errorf("invalid VM name or directory in %s", path)
-		}
-		if name == "" || strings.TrimSpace(dir) == "" {
-			continue
-		}
-		cleanDir := filepath.Clean(dir)
-		nextDir, ok := relocatedVMDir(name, cleanDir, dataRoot, previousDataRoot, defaultVMsDir)
-		if !ok || samePathString(cleanDir, nextDir) {
-			continue
-		}
-		entry["dir"] = nextDir
-		updated++
-	}
-	if updated == 0 {
-		return 0, nil
-	}
-	encoded, err := toml.Marshal(registry)
+		return nil
+	})
 	if err != nil {
-		return 0, fmt.Errorf("encode %s: %w", path, err)
-	}
-	if err := atomicfile.Write(path, encoded, 0o644); err != nil {
-		return 0, fmt.Errorf("write %s: %w", path, err)
+		return 0, err
 	}
 	return updated, nil
 }

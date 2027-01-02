@@ -166,7 +166,7 @@ func TestForceQuitCancelsDriverCreateBeforeWaiting(t *testing.T) {
 
 func TestForceQuitCancelsCreateWaitingForInstaller(t *testing.T) {
 	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(t.TempDir(), "location.json"))
-	a, _ := newDisplayCtlApp(t, displayCtlFixture{}, false)
+	a, _ := newDisplayCtlApp(t, displayCtlFixture{}, true)
 	const version = "26.7.3"
 	run, _ := a.tasks.installers.acquireOrJoin("offline", version, "existing-download", "installer-download")
 	defer a.tasks.installers.complete(run, nil, context.Canceled)

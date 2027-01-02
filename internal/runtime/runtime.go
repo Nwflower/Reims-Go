@@ -283,25 +283,12 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 	if match.BundledWith != "" {
 		return nil, fmt.Errorf("%w: %s", ErrBundledRuntime, match.BundledWith)
 	}
-	selected := strings.TrimPrefix(current.ActiveRuntime, DefaultKind+"/")
 	multiState, err := LoadMultiKindState(&current)
 	if err != nil {
 		return nil, err
 	}
-	kindSelected := multiState.ActiveForKind(match.Kind)
-	if match.Active ||
-		(kindSelected != "" && (kindSelected == match.Commit || kindSelected == match.Kind+"/"+match.Commit)) ||
-		(match.Kind == DefaultKind && (selected == match.Commit || selected == match.Commit+wire2Suffix)) {
-		return nil, fmt.Errorf("%w: %s", ErrRemoveActive, match.Commit)
-	}
-	// Removing files does not execute a runtime. Use the inventory and saved
-	// selection so that damage in an unrelated installation cannot prevent removal.
-	active := lookupSelection(list, current.ActiveRuntime)
-	if active == nil || active.Kind != DefaultKind {
-		active = fallbackRuntime(list, DefaultKind, current.ActiveRuntime)
-	}
-	if active != nil && (samePath(active.Dir, match.Dir) || active.BundledWith == match.Commit && match.Kind == DefaultKind) {
-		return nil, fmt.Errorf("%w: %s", ErrRemoveActive, match.Commit)
+	if err := checkRemovableSelection(current, list, multiState, *match); err != nil {
+		return nil, err
 	}
 	baseAbs, err := filepath.Abs(cfg.RuntimesDir())
 	if err != nil {
@@ -354,6 +341,7 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 	}
 	verifiedWire2Trees.Delete(dirAbs)
 	verifiedWire2Trees.Delete(filepath.Join(dirAbs, "compat", "wire2"))
+	clearRemovedLegacySelection(cfg, multiState, *match)
 	return match, nil
 }
 
@@ -501,6 +489,18 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 	if err := validateKindRequiredFiles(bundleDir, spec, registered); err != nil {
 		return nil, err
 	}
+	if kind == FyRunKind && m.HasCapability(FyRunMacOSCapability) {
+		payload := Installed{Kind: kind, Commit: m.Commit, Dir: bundleDir, Manifest: m, Spec: spec}
+		if err := payload.CheckFyRunMacOS(); err != nil {
+			return nil, err
+		}
+	}
+	if kind == FyRunKind && m.HasCapability(FyRunArm64RestoreCapability) {
+		payload := Installed{Kind: kind, Commit: m.Commit, Dir: bundleDir, Manifest: m, Spec: spec}
+		if err := payload.CheckFyRunArm64Restore(); err != nil {
+			return nil, err
+		}
+	}
 	finalDir := filepath.Join(cfg.RuntimesDir(), m.Commit)
 	if !spec.Builtin {
 		kindDir := filepath.Join(cfg.RuntimesDir(), kind)
@@ -579,64 +579,78 @@ func replaceRuntimeDirectory(bundleDir, finalDir, wantCommit, wantKind string) e
 	if _, err := os.Lstat(backupDir); err == nil {
 		bm, validBackup := readRegularRuntimeManifest(backupDir)
 		if !validBackup {
-			return fmt.Errorf("refusing to overwrite unidentified runtime backup path %s", backupDir)
-		}
-		bCommit, bKind := manifestIdentity(bm, dirCommit, subdirKind)
-		if (wantCommit != "" && bCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(bKind, wantKind)) {
-			return fmt.Errorf("refusing to overwrite runtime backup %s belonging to %s/%s while installing %s/%s", backupDir, bKind, bCommit, wantKind, wantCommit)
-		}
-		if hadRuntime {
-			finalMan, validFinal := isValidActivatedRuntimeDir(finalDir, dirCommit, subdirKind)
-			fCommit, fKind := manifestIdentity(finalMan, dirCommit, subdirKind)
-			if !validFinal || (wantCommit != "" && fCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(fKind, wantKind)) {
-				// Preserve the valid rollback backup until the new bundle is
-				// safely activated; move the damaged target to a unique sibling path.
-				brokenAside = fmt.Sprintf("%s.broken-%d.tmp", finalDir, time.Now().UnixNano())
-				if err := os.Rename(finalDir, brokenAside); err != nil {
-					return fmt.Errorf("move damaged runtime target aside: %w", err)
+			if strings.EqualFold(wantKind, FyRunKind) && isPartialFyRunBackup(backupDir) {
+				if err := removeRuntimeDir(backupDir); err != nil {
+					return fmt.Errorf("clean partial runtime backup %s: %w", backupDir, err)
 				}
-				preservedBackup = true
-				hadRuntime = false
-			} else if err := os.RemoveAll(backupDir); err != nil {
-				return fmt.Errorf("clean previous runtime backup: %w", err)
+			} else {
+				return fmt.Errorf("refusing to overwrite unidentified runtime backup path %s", backupDir)
 			}
 		} else {
-			if err := os.Rename(backupDir, finalDir); err != nil {
-				return fmt.Errorf("recover previous runtime from %s: %w", backupDir, err)
+			bCommit, bKind := manifestIdentity(bm, dirCommit, subdirKind)
+			if (wantCommit != "" && bCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(bKind, wantKind)) {
+				return fmt.Errorf("refusing to overwrite runtime backup %s belonging to %s/%s while installing %s/%s", backupDir, bKind, bCommit, wantKind, wantCommit)
 			}
-			hadRuntime = true
+			if hadRuntime {
+				finalMan, validFinal := isValidActivatedRuntimeDir(finalDir, dirCommit, subdirKind)
+				fCommit, fKind := manifestIdentity(finalMan, dirCommit, subdirKind)
+				if !validFinal || (wantCommit != "" && fCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(fKind, wantKind)) {
+					// Preserve the valid rollback backup until the new bundle is
+					// safely activated; move the damaged target to a unique sibling path.
+					brokenAside = fmt.Sprintf("%s.broken-%d.tmp", finalDir, time.Now().UnixNano())
+					if err := os.Rename(finalDir, brokenAside); err != nil {
+						return fmt.Errorf("move damaged runtime target aside: %w", err)
+					}
+					preservedBackup = true
+					hadRuntime = false
+				} else if err := removeRuntimeDir(backupDir); err != nil {
+					return fmt.Errorf("clean previous runtime backup: %w", err)
+				}
+			} else {
+				if err := os.Rename(backupDir, finalDir); err != nil {
+					return fmt.Errorf("recover previous runtime from %s: %w", backupDir, err)
+				}
+				hadRuntime = true
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect runtime backup: %w", err)
 	}
 
 	if hadRuntime {
-		if err := os.Rename(finalDir, backupDir); err != nil {
+		if err := renameRuntimeDir(finalDir, backupDir); err != nil {
 			return fmt.Errorf("%w: move installed runtime to backup: %w", ErrRuntimeInUse, err)
 		}
 	}
-	if err := os.Rename(bundleDir, finalDir); err != nil {
+	if err := renameRuntimeDir(bundleDir, finalDir); err != nil {
 		activateErr := fmt.Errorf("activate runtime dir: %w", err)
 		if hadRuntime {
-			if restoreErr := os.Rename(backupDir, finalDir); restoreErr != nil {
+			if restoreErr := renameRuntimeDir(backupDir, finalDir); restoreErr != nil {
 				return errors.Join(activateErr, fmt.Errorf("restore previous runtime from %s: %w", backupDir, restoreErr))
 			}
 		} else if brokenAside != "" {
-			_ = os.Rename(brokenAside, finalDir)
+			_ = renameRuntimeDir(brokenAside, finalDir)
 		}
 		return activateErr
 	}
 	if hadRuntime || preservedBackup {
-		_ = os.RemoveAll(backupDir)
+		_ = removeRuntimeDir(backupDir)
 	}
 	if brokenAside != "" {
-		_ = os.RemoveAll(brokenAside)
+		_ = removeRuntimeDir(brokenAside)
 	}
 	return nil
 }
 
 func renameRuntimeDir(src, dst string) error {
-	return os.Rename(src, dst)
+	var err error
+	for i := range 12 {
+		if err = os.Rename(src, dst); err == nil || !isTransientWindowsRenameErr(err) {
+			return err
+		}
+		time.Sleep(time.Duration(50*(i+1)) * time.Millisecond)
+	}
+	return err
 }
 
 func findBundleRoot(dir string) (string, error) {

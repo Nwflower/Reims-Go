@@ -23,6 +23,7 @@ const (
 	VMCloseCancel VMCloseChoice = iota
 	VMCloseShutdown
 	VMCloseSuspend
+	VMCloseForce
 )
 
 const (
@@ -30,6 +31,7 @@ const (
 	vcIDBody   = 101
 	vcIDLeft   = 111
 	vcIDRight  = 112
+	vcIDForce  = 113
 	vcIDCancel = 2 // IDCANCEL, including Escape in the dialog message loop.
 	vcWMAction = 0x8001
 )
@@ -223,13 +225,16 @@ func vcPaletteFor(dark bool) vcPalette {
 
 // ConfirmVMClose shows a native Win32 confirmation card owned by the VM
 // display window, offering Shutdown, Suspend (when supported), and Cancel.
-func ConfirmVMClose(ctx context.Context, owner uintptr, name string, loc i18n.Locale, theme string, canSuspend bool) (VMCloseChoice, error) {
+func ConfirmVMClose(ctx context.Context, owner uintptr, name string, loc i18n.Locale, theme string, canSuspend, gpuBlocked bool) (VMCloseChoice, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	desc := "window.close.description"
 	if !canSuspend {
 		desc = "window.close.description_no_suspend"
+		if gpuBlocked {
+			desc = "suspendGPUUnavailable"
+		}
 	}
 	title := i18n.M(loc, "window.close.title", i18n.Vars{"name": name})
 	body := i18n.T(loc, desc)
@@ -292,6 +297,10 @@ func ConfirmVMClose(ctx context.Context, owner uintptr, name string, loc i18n.Lo
 				if canSuspend {
 					return VMCloseSuspend, nil
 				}
+			case vcIDForce:
+				if !canSuspend {
+					return VMCloseForce, nil
+				}
 			case vcIDCancel:
 				return VMCloseCancel, nil
 			}
@@ -318,7 +327,7 @@ func vcBuildDialogTemplate(title, body, left, right, cancel string, disableRight
 	addStr(title)
 	data = append(data, 9)
 	addStr(vcFontFace(loc))
-	addItem := func(class, id uint16, caption string, disabled bool) {
+	addItem := func(class, id uint16, caption string) {
 		if len(data)%2 != 0 {
 			data = append(data, 0)
 		}
@@ -327,9 +336,6 @@ func vcBuildDialogTemplate(title, body, left, right, cancel string, disableRight
 		if class == clsButton {
 			style |= 1      // WS_TABSTOP
 			ctlStyle = 0x0b // BS_OWNERDRAW
-			if disabled {
-				style |= 0x0800 // WS_DISABLED
-			}
 		} else {
 			ctlStyle = 0x0d // SS_OWNERDRAW
 		}
@@ -338,11 +344,15 @@ func vcBuildDialogTemplate(title, body, left, right, cancel string, disableRight
 		data = append(data, 0)
 		data[4]++
 	}
-	addItem(clsStatic, vcIDTitle, title, false)
-	addItem(clsStatic, vcIDBody, body, false)
-	addItem(clsButton, vcIDLeft, left, false)
-	addItem(clsButton, vcIDRight, right, disableRight)
-	addItem(clsButton, vcIDCancel, cancel, false)
+	addItem(clsStatic, vcIDTitle, title)
+	addItem(clsStatic, vcIDBody, body)
+	addItem(clsButton, vcIDLeft, left)
+	if !disableRight {
+		addItem(clsButton, vcIDRight, right)
+	} else {
+		addItem(clsButton, vcIDForce, i18n.T(loc, "forceStop"))
+	}
+	addItem(clsButton, vcIDCancel, cancel)
 	return data
 }
 
@@ -401,13 +411,17 @@ func vcLayout(hwnd uintptr, st *vcDialogState) {
 	btnH := s(32)
 	gap := s(8)
 	btnW := (innerW - gap*2) / 3
+	right, _, _ := vcGetDlgItem.Call(hwnd, vcIDRight)
+	if right == 0 {
+		right, _, _ = vcGetDlgItem.Call(hwnd, vcIDForce)
+	}
 	if h, _, _ := vcGetDlgItem.Call(hwnd, vcIDCancel); h != 0 {
 		vcMoveWindow.Call(h, uintptr(pad), uintptr(y), uintptr(btnW), uintptr(btnH), 0)
 	}
 	if h, _, _ := vcGetDlgItem.Call(hwnd, vcIDLeft); h != 0 {
 		vcMoveWindow.Call(h, uintptr(pad+btnW+gap), uintptr(y), uintptr(btnW), uintptr(btnH), 0)
 	}
-	if h, _, _ := vcGetDlgItem.Call(hwnd, vcIDRight); h != 0 {
+	if h := right; h != 0 {
 		vcMoveWindow.Call(h, uintptr(pad+(btnW+gap)*2), uintptr(y), uintptr(innerW-(btnW+gap)*2), uintptr(btnH), 0)
 	}
 	height := y + btnH + pad
@@ -483,7 +497,7 @@ var vcDialogProc = syscall.NewCallback(func(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 	case 0x0111: // WM_COMMAND
 		id := wp & 0xffff
-		if wp>>16 == 0 && (id == vcIDLeft || id == vcIDRight || id == vcIDCancel) {
+		if wp>>16 == 0 && (id == vcIDLeft || id == vcIDRight || id == vcIDForce || id == vcIDCancel) {
 			vcPostMessage.Call(hwnd, vcWMAction, id, 0)
 			return 1
 		}
@@ -536,7 +550,7 @@ func vcPaintItem(dlg uintptr, it *vcDrawItem) {
 		return
 	}
 
-	// Owner-drawn buttons: Cancel, Left (Shutdown), Right (Suspend).
+	// Owner-drawn buttons: Cancel, Left (Shutdown), Right (Suspend or Force Stop).
 	disabled := it.itemState&0x0004 != 0 // ODS_DISABLED
 	selected := it.itemState&0x0001 != 0 // ODS_SELECTED
 	fill, border, fg := pal.btnFill, pal.btnBorder, pal.text
@@ -553,7 +567,7 @@ func vcPaintItem(dlg uintptr, it *vcDrawItem) {
 		} else {
 			fg = pal.textDisabled
 		}
-	case vcIDLeft:
+	case vcIDForce:
 		fg = pal.dangerText
 	}
 

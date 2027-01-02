@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "id": "reims.driver.linux-vmm",
+  "id": "reims.driver.linux-fyrun",
   "version": "0.1.0",
   "name": {
-    "zh-CN": "Linux 虚拟机驱动 (reims-vmm)",
-    "en-US": "Linux VM Driver (reims-vmm)"
+    "zh-CN": "Linux 虚拟机驱动 (FyRun)",
+    "en-US": "Linux VM Driver (FyRun)"
   },
   "description": {
-    "zh-CN": "基于自主 Rust WHP 虚拟化引擎 reims-vmm 运行官方 Linux 内核与 Cloud-Init 虚拟机，无需 QEMU。",
-    "en-US": "Run official Linux kernels and Cloud-Init virtual machines on the standalone Rust WHP runtime reims-vmm without QEMU."
+    "zh-CN": "基于自主 Rust WHP 虚拟化引擎 FyRun 运行官方 Linux 内核与 Cloud-Init 虚拟机，无需 QEMU。",
+    "en-US": "Run official Linux kernels and Cloud-Init virtual machines on the standalone Rust WHP runtime FyRun without QEMU."
   },
   "publisher": "reims-go",
   "license": "MIT",
@@ -17,38 +17,38 @@
     "pluginApi": "^1.3.0"
   },
   "entry": {
-    "sidecar": "bin/reims-driver-linux-vmm.exe"
+    "sidecar": "bin/reims-driver-linux-fyrun.exe"
   },
   "permissions": ["driver:vm"],
   "contributes": {
     "runtimeKinds": [
       {
-        "kind": "reims-vmm",
+        "kind": "fyrun",
         "name": {
-          "zh-CN": "Reims VMM (WHP)",
-          "en-US": "Reims VMM (WHP)"
+          "zh-CN": "FyRun (WHP)",
+          "en-US": "FyRun (WHP)"
         },
-        "requiredFiles": ["bin/reims-vmm.exe"],
+        "requiredFiles": ["bin/fyrun.exe"],
         "defaultApiVersion": "1.0.0",
-        "controlExecutable": "reims-vmm"
+        "controlExecutable": "fyrun"
       }
     ],
     "guestDrivers": [
       {
-        "id": "reims.driver.linux-vmm",
+        "id": "reims.driver.linux-fyrun",
         "name": {
-          "zh-CN": "Linux (reims-vmm)",
-          "en-US": "Linux (reims-vmm)"
+          "zh-CN": "Linux (FyRun)",
+          "en-US": "Linux (FyRun)"
         },
-        "runtimeKind": "reims-vmm",
+        "runtimeKind": "fyrun",
         "runtimeApiRange": "^1.0.0",
         "consoleEndpoint": "driver",
         "capabilities": ["hosted", "native_display", "graceful_shutdown", "console", "ssh", "cloud_init", "uefi_iso", "create_plan", "snapshot", "cow_clone"],
-        "vmRoots": ["vms/linux-vmm"],
+        "vmRoots": ["vms/linux-fyrun"],
         "createSchema": {
           "title": {
-            "zh-CN": "创建 Linux 虚拟机 (reims-vmm)",
-            "en-US": "Create Linux VM (reims-vmm)"
+            "zh-CN": "创建 Linux 虚拟机 (FyRun)",
+            "en-US": "Create Linux VM (FyRun)"
           },
           "x-scope": "vm",
           "x-order": [

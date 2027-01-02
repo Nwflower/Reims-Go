@@ -2,6 +2,7 @@ import { AlertTriangle, Archive, ArrowDown, ChevronDown, ChevronUp, Copy, Eraser
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { shortcut } from '../lib/shortcuts'
 import { t } from '../i18n'
+import type { VMLogMode } from '../lib/endpoints'
 import { LogLine, countLogLines, formatLogLines, formatSelectedLogRows, isLargeLogPayload } from '../lib/logs'
 import { taskDetail, taskInstallerPhase, taskStopAction, taskTitle } from '../lib/tasks'
 import { HostReport, Locale, Task } from '../types'
@@ -22,7 +23,7 @@ interface Props {
   unseenErrors: number
   onClear: () => void
   vmLog: string
-  logMode: 'app' | 'serial' | 'driver'
+  logMode: VMLogMode
   onRefreshVMLog: () => void
   task: Task | null
   runningTasks: number
@@ -359,7 +360,8 @@ export const LogPanel: React.FC<Props> = ({
               onKeyDown={(e) => {
                 if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
                 e.preventDefault()
-                const order: LogTab[] = logMode === 'serial' ? ['app', 'serial', 'qemu'] : logMode === 'driver' ? ['app', 'qemu'] : ['app']
+                const hasSerialTab = logMode === 'serial' || logMode === 'fyrun'
+                const order: LogTab[] = hasSerialTab ? ['app', 'serial', 'qemu'] : logMode === 'driver' ? ['app', 'qemu'] : ['app']
                 const cur = Math.max(0, order.indexOf(tab))
                 const isRTL = getComputedStyle(e.currentTarget).direction === 'rtl'
                 const delta = (e.key === 'ArrowRight') !== isRTL ? 1 : -1
@@ -372,14 +374,30 @@ export const LogPanel: React.FC<Props> = ({
               <button type="button" role="tab" className="tab rg-p-tab" tabIndex={tab === 'app' ? 0 : -1} aria-selected={tab === 'app'} onClick={() => onTab('app')}>
                 {tr('logActivity')}
               </button>
-              {logMode === 'serial' && (
-                <button type="button" role="tab" className="tab rg-p-tab" tabIndex={tab === 'serial' ? 0 : -1} aria-selected={tab === 'serial'} onClick={() => onTab('serial')}>
-                  {tr('logSerial')}
+              {(logMode === 'serial' || logMode === 'fyrun') && (
+                <button
+                  type="button"
+                  role="tab"
+                  className="tab rg-p-tab"
+                  tabIndex={tab === 'serial' ? 0 : -1}
+                  aria-selected={tab === 'serial'}
+                  title={logMode === 'fyrun' ? 'fyrun-serial.log' : 'serial.log'}
+                  onClick={() => onTab('serial')}
+                >
+                  {tr(logMode === 'fyrun' ? 'logFyRunSerial' : 'logSerial')}
                 </button>
               )}
               {logMode !== 'app' && (
-                <button type="button" role="tab" className="tab rg-p-tab" tabIndex={tab === 'qemu' ? 0 : -1} aria-selected={tab === 'qemu'} onClick={() => onTab('qemu')}>
-                  {tr(logMode === 'driver' ? 'logDriver' : 'logQemu')}
+                <button
+                  type="button"
+                  role="tab"
+                  className="tab rg-p-tab"
+                  tabIndex={tab === 'qemu' ? 0 : -1}
+                  aria-selected={tab === 'qemu'}
+                  title={logMode === 'fyrun' ? 'fyrun.log' : logMode === 'serial' ? 'qemu.log' : undefined}
+                  onClick={() => onTab('qemu')}
+                >
+                  {tr(logMode === 'fyrun' ? 'logFyRun' : logMode === 'driver' ? 'logDriver' : 'logQemu')}
                 </button>
               )}
             </div>

@@ -17,9 +17,9 @@ func TestDenylistAndRMFourSafetyGatesAndExactBatch(t *testing.T) {
 		`C:\Windows\explorer.exe`,
 		`C:\Program Files\Huorong\Sysdiag\bin\HipsDaemon.exe`,
 		`C:\Windows\System32\ctfmon.exe`,
-		`C:\Program Files\Reims\reims-vmm.exe`,
+		`C:\Program Files\Reims\fyrun.exe`,
 		`C:\Program Files\Reims\reims-native-agent.exe`,
-		`/usr/bin/reims-vmm.exe`,
+		`/usr/bin/fyrun.exe`,
 	} {
 		if !IsDenylistedImage(critical) {
 			t.Fatalf("expected %q to be denylisted", critical)

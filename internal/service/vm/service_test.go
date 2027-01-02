@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,57 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
+
+func TestSuspendProbeRefreshesInventory(t *testing.T) {
+	vm := driver.VMListItem{DriverID: driver.BuiltinReimsMacOSDriverID, State: "running"}
+	var before, after strings.Builder
+	AppendPollSignature(&before, "vm", "", vm)
+	if CanSuspendMacOS([]driver.VMListItem{vm}) {
+		t.Fatal("implicit support")
+	}
+	vm.Capabilities = []string{driver.CapSuspend}
+	AppendPollSignature(&after, "vm", "", vm)
+	if before.String() == after.String() || !CanSuspendMacOS([]driver.VMListItem{vm}) {
+		t.Fatal("probe result cannot reach UI")
+	}
+}
+
+func TestShutdownWaitsOnlyInterruptsMatchingDriver(t *testing.T) {
+	var waits ShutdownWaits
+	x86 := driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, "mac")
+	arm := driver.NewVMRef(driver.BuiltinFyRunArm64DriverID, "mac")
+	err := waits.Run(t.Context(), arm, false, func(armCtx context.Context) error {
+		err := waits.Run(t.Context(), x86, false, func(x86Ctx context.Context) error {
+			waits.Interrupt(x86)
+			if armCtx.Err() != nil || !errors.Is(context.Cause(x86Ctx), driver.ErrStopSuperseded) {
+				t.Fatal("interrupted wrong shutdown")
+			}
+			// A simultaneous clean exit must not let a restart proceed.
+			return nil
+		})
+		if !errors.Is(err, driver.ErrStopSuperseded) || StopResult(err) != nil {
+			t.Fatalf("invalid shutdown result %v", err)
+		}
+		return armCtx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCloseTargetSeparatesSameNamedGuests(t *testing.T) {
+	x86, arm := 123, 456
+	rows := []driver.VMListItem{{DriverID: driver.BuiltinFyRunArm64DriverID, Name: "mac", State: "running", PID: &arm}, {Name: "mac", State: "running", PID: &x86}}
+	for key, want := range map[string]int{"mac": x86, driver.BuiltinReimsMacOSDriverID + ":mac": x86, driver.BuiltinFyRunArm64DriverID + ":mac": arm, "other:mac": 0} {
+		if _, pid := CloseTarget(rows, key); pid != want {
+			t.Errorf("%s matched %d", key, pid)
+		}
+	}
+	rows[0].Headless = true
+	if _, pid := CloseTarget(rows, driver.BuiltinFyRunArm64DriverID+":mac"); pid != 0 {
+		t.Fatal("headless guest matched")
+	}
+}
 
 type stubDriver struct {
 	id         string

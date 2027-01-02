@@ -1,9 +1,13 @@
 package plugin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,15 +28,16 @@ type InUseChecker func(pluginID string) (inUse bool, reason string, err error)
 // PluginDef defines a compiled-in builtin or external/bundled plugin registered
 // in the unified Registry (§3.1, §4.1).
 type PluginDef struct {
-	Manifest   Manifest
-	Source     SourceKind
-	Trust      TrustLevel
-	InstallDir string
-	EntryPath  string
-	EntryHash  string
-	LogPath    string
-	Removable  bool
-	Activate   Activator
+	ApprovedRawArgsHash string
+	Manifest            Manifest
+	Source              SourceKind
+	Trust               TrustLevel
+	InstallDir          string
+	EntryPath           string
+	EntryHash           string
+	LogPath             string
+	Removable           bool
+	Activate            Activator
 	// Desired controls whether Reconcile wants this plugin active.
 	Desired bool
 	// ApprovedPermissions records permissions explicitly approved by the user.
@@ -52,6 +57,7 @@ type serviceRecord struct {
 
 type pluginEntry struct {
 	def             PluginDef
+	defGen          uint64
 	state           State
 	activating      bool
 	errMsg          string
@@ -96,17 +102,23 @@ type InProcessEndpoint interface {
 // Registry is the unified extension-point and lifecycle kernel for both
 // compiled-in builtins and external/bundled plugins.
 type Registry struct {
-	reconcileMu sync.Mutex // serializes Reconcile passes
-	mu          sync.RWMutex
+	reconcileMu    sync.Mutex // serializes Reconcile passes
+	mu             sync.RWMutex
+	reconcileOwner uint64 // guarded by mu, including during activation/disposal callbacks
+	reconcileAgain bool
+	disposePending bool
+	matchVersion   func(string, string) bool
 
-	entries      map[string]*pluginEntry
-	services     map[string]serviceRecord // serviceName -> record
-	inUseChecker InUseChecker
-	busyChecker  InUseChecker
-	onChange     []func()
-	logger       func(source, line string)
-	localeFn     func() i18n.Locale
-	ruleSettings func(pluginID, vmName string, maskSecrets bool) map[string]any
+	entries         map[string]*pluginEntry
+	services        map[string]serviceRecord // serviceName -> record
+	changedServices map[string]struct{}      // touched in the current activation wave, guarded by mu
+	inUseChecker    InUseChecker
+	busyChecker     InUseChecker
+	onChange        []func()
+	logger          func(source, line string)
+	hookWarning     func(string, string, error)
+	localeFn        func() i18n.Locale
+	ruleSettings    func(pluginID, vmName string, maskSecrets bool) map[string]any
 
 	// Extension point tables.
 	themes             map[string]ThemeContribution
@@ -132,6 +144,7 @@ type Registry struct {
 // NewRegistry creates an initialized plugin registry.
 func NewRegistry(logger func(source, line string)) *Registry {
 	r := &Registry{
+		matchVersion:       MatchesRange,
 		entries:            make(map[string]*pluginEntry),
 		services:           make(map[string]serviceRecord),
 		logger:             logger,
@@ -228,36 +241,40 @@ func (r *Registry) Register(def PluginDef) error {
 	if strings.TrimSpace(def.Manifest.ID) == "" {
 		return errors.New("plugin manifest missing id")
 	}
-	if def.Manifest.Version == "" {
-		def.Manifest.Version = "0.0.0"
-	}
-	if def.System {
-		def.Desired = true
-	}
+	def.Manifest.Version = cmp.Or(def.Manifest.Version, "0.0.0")
+	def.Desired = def.Desired || def.System
 	var oldScope *Scope
 	r.mu.Lock()
-	if existing, ok := r.entries[def.Manifest.ID]; ok {
-		// If upgrading an already-active plugin, tear down the old scope so
-		// Reconcile activates the new definition cleanly.
-		if existing.scope != nil && (existing.def.Manifest.Version != def.Manifest.Version || existing.def.InstallDir != def.InstallDir || existing.def.EntryHash != def.EntryHash) {
-			oldScope = existing.scope
-			existing.scope = nil
-			existing.state = StateOff
-		}
-		existing.def = def
-		existing.updatedAt = time.Now()
-	} else {
-		r.entries[def.Manifest.ID] = &pluginEntry{
-			def:       def,
-			state:     StateOff,
-			updatedAt: time.Now(),
-		}
+	e := r.entries[def.Manifest.ID]
+	if e == nil {
+		e = &pluginEntry{state: StateOff}
+		r.entries[def.Manifest.ID] = e
+	} else if sameDefinition(e.def, def) {
+		r.mu.Unlock()
+		return nil
 	}
+	prev := e.def
+	if e.scope != nil && (prev.Manifest.Version != def.Manifest.Version ||
+		prev.InstallDir != def.InstallDir || prev.EntryHash != def.EntryHash ||
+		prev.Manifest.Sandbox != def.Manifest.Sandbox || prev.Manifest.rawHash() != def.Manifest.rawHash()) {
+		oldScope, e.scope, e.state = e.scope, nil, StateOff
+	}
+	e.defGen++
+	e.def, e.activating, e.updatedAt = def, false, time.Now()
+	r.reconcileAgain = r.reconcileOwner != 0
 	r.mu.Unlock()
 	if oldScope != nil {
 		oldScope.Dispose()
 	}
 	return nil
+}
+
+// DeepEqual always rejects non-nil functions. Compare the function values
+// separately so closures with the same code but different captures stay distinct.
+func sameDefinition(a, b PluginDef) bool {
+	same := reflect.ValueOf(a.Activate) == reflect.ValueOf(b.Activate)
+	a.Activate, b.Activate = nil, nil
+	return same && reflect.DeepEqual(a, b)
 }
 
 // Unregister disposes and removes a plugin from the registry if not in use.
@@ -336,10 +353,7 @@ func (r *Registry) checkNotInUse(id string) error {
 		return fmt.Errorf("cannot verify whether plugin %q is in use (treated as in use): %w", id, err)
 	}
 	if inUse {
-		if reason == "" {
-			reason = "referenced by existing VMs"
-		}
-		return fmt.Errorf("plugin %q is in use and cannot be removed: %s", id, reason)
+		return fmt.Errorf("plugin %q is in use and cannot be removed: %s", id, cmp.Or(reason, "referenced by existing VMs"))
 	}
 	return nil
 }
@@ -357,10 +371,7 @@ func (r *Registry) checkNotBusy(id string) error {
 		return fmt.Errorf("cannot verify whether plugin %q has running VMs (treated as running): %w", id, err)
 	}
 	if busy {
-		if reason == "" {
-			reason = "a VM is running"
-		}
-		return fmt.Errorf("plugin %q cannot be disabled while its VMs run; stop them first: %s", id, reason)
+		return fmt.Errorf("plugin %q cannot be disabled while its VMs run; stop them first: %s", id, cmp.Or(reason, "a VM is running"))
 	}
 	return nil
 }
@@ -369,16 +380,8 @@ func (r *Registry) checkNotBusy(id string) error {
 func (r *Registry) PluginHasPermission(pluginID, perm string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	e, ok := r.entries[pluginID]
-	if !ok {
-		return false
-	}
-	for _, p := range e.def.Manifest.Permissions {
-		if p == perm {
-			return true
-		}
-	}
-	return false
+	e := r.entries[pluginID]
+	return e != nil && slices.Contains(e.def.Manifest.Permissions, perm)
 }
 
 // MarkDegraded marks an active plugin as degraded with a reason.
@@ -402,6 +405,9 @@ func (r *Registry) MarkFailed(pluginID, reason string) {
 		return
 	}
 	sc := e.scope
+	if sc != nil && r.reconcileOwner != 0 {
+		r.reconcileAgain = true
+	}
 	e.scope = nil
 	e.state = StateFailed
 	e.errMsg = reason
@@ -442,21 +448,43 @@ func (r *Registry) RecordHookOutcome(pluginID string, err error) {
 	}
 }
 
+// DisposeAll has no context parameter. Only an exact match on the current
+// runtime stack header can bypass the lock. Unknown formats must wait.
+func currentOwner() uint64 {
+	var buf [64]byte
+	var id uint64
+	_, _ = fmt.Sscanf(string(buf[:runtime.Stack(buf[:], false)]), "goroutine %d ", &id)
+	return id
+}
+
 // DisposeAll shuts down every active plugin in reverse dependency order.
 func (r *Registry) DisposeAll() {
 	r.mu.Lock()
-	for _, e := range r.entries {
-		e.def.Desired = false
+	if r.reconcileOwner != 0 && r.reconcileOwner == currentOwner() {
+		r.disableAllLocked()
+		r.mu.Unlock()
+		return
 	}
 	r.mu.Unlock()
-	r.Reconcile(context.Background())
+	r.reconcile(context.Background(), true)
+}
+
+func (r *Registry) disableAllLocked() {
+	for _, e := range r.entries {
+		r.disposePending = r.disposePending || e.scope != nil
+		e.def.Desired = false
+	}
 }
 
 // --- Service lookup ---
 
 func (r *Registry) provideService(pluginID, name, version string, svc any) {
 	r.mu.Lock()
+	prev, exists := r.services[name]
 	r.services[name] = serviceRecord{pluginID: pluginID, version: version, instance: svc}
+	if r.changedServices != nil && (!exists || prev.version != version) {
+		r.changedServices[name] = struct{}{}
+	}
 	r.mu.Unlock()
 }
 
@@ -473,8 +501,5 @@ func (r *Registry) LookupService(name string) (any, bool) {
 	r.mu.RLock()
 	rec, ok := r.services[name]
 	r.mu.RUnlock()
-	if !ok {
-		return nil, false
-	}
-	return rec.instance, true
+	return rec.instance, ok
 }

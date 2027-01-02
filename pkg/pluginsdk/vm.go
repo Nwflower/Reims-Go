@@ -77,3 +77,12 @@ func (s *Server) CreateSnapshot(ctx context.Context, vm, name string) error {
 func (s *Server) RestoreSnapshot(ctx context.Context, vm, name string) error {
 	return s.callFeature(ctx, "host/vm.snapshot.restore", pluginproto.SnapshotNameParams{VM: vm, Name: name}, nil)
 }
+
+// VMUseDiagnostics probes host support without changing VM or bridge state.
+// An older host returns *Error with Code MethodNotFound (also when the
+// handshake omits this feature). In that case use the original VM methods.
+func (s *Server) VMUseDiagnostics(ctx context.Context) (pluginproto.VMUseDiagnostics, error) {
+	var res pluginproto.VMUseDiagnostics
+	err := s.callFeature(ctx, "host/vmuse.diagnostics", struct{}{}, &res)
+	return res, err
+}

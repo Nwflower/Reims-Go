@@ -219,8 +219,8 @@ type dropWebDAVFS struct {
 var _ webdav.FileSystem = (*dropWebDAVFS)(nil)
 
 func (*dropWebDAVFS) Mkdir(context.Context, string, os.FileMode) error { return os.ErrPermission }
-func (*dropWebDAVFS) RemoveAll(context.Context, string) error         { return os.ErrPermission }
-func (*dropWebDAVFS) Rename(context.Context, string, string) error    { return os.ErrPermission }
+func (*dropWebDAVFS) RemoveAll(context.Context, string) error          { return os.ErrPermission }
+func (*dropWebDAVFS) Rename(context.Context, string, string) error     { return os.ErrPermission }
 
 type virtualFileInfo struct {
 	name string
@@ -239,11 +239,11 @@ type virtualDAVDir struct {
 	entries []os.FileInfo
 }
 
-func (d *virtualDAVDir) Stat() (os.FileInfo, error)  { return d.info, nil }
-func (*virtualDAVDir) Close() error                  { return nil }
-func (*virtualDAVDir) Read([]byte) (int, error)      { return 0, os.ErrInvalid }
+func (d *virtualDAVDir) Stat() (os.FileInfo, error)   { return d.info, nil }
+func (*virtualDAVDir) Close() error                   { return nil }
+func (*virtualDAVDir) Read([]byte) (int, error)       { return 0, os.ErrInvalid }
 func (*virtualDAVDir) Seek(int64, int) (int64, error) { return 0, os.ErrInvalid }
-func (*virtualDAVDir) Write([]byte) (int, error)     { return 0, os.ErrPermission }
+func (*virtualDAVDir) Write([]byte) (int, error)      { return 0, os.ErrPermission }
 
 func (d *virtualDAVDir) Readdir(n int) ([]os.FileInfo, error) {
 	if n > 0 && len(d.entries) == 0 {

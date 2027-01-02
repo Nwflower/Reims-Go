@@ -36,6 +36,7 @@ type ManagedProcess struct {
 // permission checking, sensitive field redaction, per-plugin rate limiting,
 // rotating audit log, and host-managed process launching (§3.1, §5.3, §7).
 type Broker struct {
+	readOnly bool
 	mu       sync.Mutex
 	layout   PluginsLayout
 	reg      *Registry
@@ -209,7 +210,7 @@ var fileOnlyTags = map[string]bool{
 // Audit appends a redacted audit or stderr line to `<DataRoot>/plugins/logs/<id>.log`
 // with automatic rotation at 2 MiB (§6.1), and to the app log as `plugin:<id>`.
 func (b *Broker) Audit(pluginID, tag, msg string) {
-	if b == nil || b.layout.Root == "" || pluginID == "" {
+	if b == nil || b.readOnly || b.layout.Root == "" || pluginID == "" {
 		return
 	}
 	if strings.ContainsAny(pluginID, `/\`) || strings.Contains(pluginID, "..") {

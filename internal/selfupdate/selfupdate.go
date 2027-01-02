@@ -10,8 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/updatesupport"
 )
 
 // releaseName matches the file name release assets carry, such as
@@ -30,20 +31,11 @@ func Target(exe, assetName string) string {
 	return exe
 }
 
-// ErrDevBuild is returned by Supported for `wails dev` builds, whose
-// executable is the developer's build output, not an installed copy.
-var ErrDevBuild = errors.New("in-app update is disabled in development builds")
+// ErrDevBuild is returned by Supported for development builds.
+var ErrDevBuild = updatesupport.ErrDevBuild
 
 // Supported reports whether this build can update itself.
-func Supported() error {
-	if devBuild {
-		return ErrDevBuild
-	}
-	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
-		return fmt.Errorf("in-app update is only supported on Windows AMD64")
-	}
-	return nil
-}
+func Supported() error { return updatesupport.Supported() }
 
 // Executable returns the running executable's real path.
 func Executable() (string, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"sync"
 	"time"
@@ -18,9 +19,9 @@ import (
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
+	"github.com/Nwflower/reims-go/internal/uihost"
 	"github.com/Nwflower/reims-go/internal/version"
-	"github.com/wailsapp/wails/v2/pkg/options"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func (a *App) OpenWindowsSecurityExclusions() error {
@@ -38,12 +39,6 @@ func (a *App) GetDefenderExclusionCommand() string {
 	return host.DefenderExclusionCommand(dataRoot)
 }
 
-type PendingChange struct {
-	Field string `json:"field"`
-	From  string `json:"from"`
-	To    string `json:"to"`
-}
-
 // VMListItem augments the driver inventory for the window only. These fields
 // are read-only host metadata and never participate in driver polling.
 type VMListItem struct {
@@ -59,6 +54,7 @@ type AppState struct {
 	Optimizations     []host.Optimization        `json:"optimizations"`
 	Runtimes          []rt.Installed             `json:"runtimes"`
 	ActiveRuntime     *rt.Installed              `json:"active_runtime,omitempty"`
+	FyRun             hostsvc.FyRunStatus        `json:"fyrun"`
 	CanSuspend        bool                       `json:"can_suspend"`
 	VMs               []VMListItem               `json:"vms"`
 	VMListError       string                     `json:"vm_list_error,omitempty"`
@@ -105,6 +101,7 @@ func vmNameFromKey(key string) string {
 
 type App struct {
 	ctx         context.Context
+	ui          uihost.Connection
 	mu          sync.Mutex
 	configMu    sync.Mutex // serializes config writes and data root changes
 	selectionMu sync.Mutex // keeps a GUI selection in its data root across UAC
@@ -130,18 +127,34 @@ type App struct {
 	shell    desktopShellController
 }
 
-// Lifecycle exposes Wails lifecycle callbacks without exporting them as
-// frontend-bound methods on *App.
+// CoreCallbacks are set once before startup by a split-process desktop.
+type CoreCallbacks struct {
+	EnsureUI            func() error
+	Quit                func()
+	OnSuspend, OnResume func()
+	AcquireVMMutation   func(string, string) (func(), error)
+	Events              uihost.UIHost
+}
+
 type Lifecycle struct {
+	Core                   *CoreCallbacks
+	BindContext            func(context.Context)
+	WaitRoot               func(context.Context) bool
+	AttachUI               func(uihost.UIHost) *uihost.Session
+	DataRoot               func() string
+	NativeActive           func() bool
+	DrainForUpdate         func() (<-chan struct{}, error)
+	ResumeAfterUpdate      func()
 	OnStartup              func(context.Context)
 	OnBeforeClose          func(context.Context) bool
 	OnShutdown             func(context.Context)
-	OnSecondInstanceLaunch func(options.SecondInstanceData)
+	OnSecondInstanceLaunch func(uihost.SecondInstanceEvent) error
+	DetachUI               func()
 	OnSuspend              func()
 	OnResume               func()
 }
 
-func New(trayIcon []byte, launch appwindow.WindowArgs) (*App, Lifecycle) {
+func New(trayIcon []byte, launch appwindow.WindowArgs, hosts ...uihost.UIHost) (*App, Lifecycle) {
 	i18n.SetDetailRedactor(host.RedactText)
 	cfg, needsSetup, err := config.Resolve()
 	launchPrevDataRoot := ""
@@ -174,17 +187,60 @@ func New(trayIcon []byte, launch appwindow.WindowArgs) (*App, Lifecycle) {
 			launch:             launch,
 			launchPrevDataRoot: launchPrevDataRoot,
 			trayIcon:           trayIcon,
-			startup:            hostsvc.NewStartup(),
 			uiHealth:           uiHealthState{windowHidden: launch.Background},
 		},
 	}
+	a.vm.dirs.Wake = a.wakePoll
 	a.hostAPI.app = a
 	a.hostAPI.pluginFiles = make(map[string]pluginFileGrant)
 	a.syncGitHubMirrorLocked()
+	// Only a bound desktop promises to open a root. Standalone callers of
+	// New can inspect state without ever starting a desktop.
+	bind := func(ctx context.Context) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.ctx = ctx
+		if a.shell.startup == nil {
+			a.shell.startup = hostsvc.NewStartup()
+		}
+	}
+	shutdown := a.shutdown
+	if len(hosts) > 0 {
+		// Wails may dispatch bindings before its asynchronous OnStartup.
+		// The real Wails context replaces this provisional one on startup.
+		ctx, cancel := context.WithCancel(context.Background())
+		bind(ctx)
+		shutdown = func(ctx context.Context) { cancel(); a.shutdown(ctx) }
+	}
+	attach := func(h uihost.UIHost) *uihost.Session {
+		ctx := a.baseCtx()
+		attachUI(a, ctx, h)
+		a.bindGuideEvents()
+		a.startUIHealthWatchdog(ctx)
+		return a.ui.Current()
+	}
 	return a, Lifecycle{
-		OnStartup:              a.startup,
+		Core: &a.shell.core, DataRoot: a.currentDataRoot,
+		BindContext: bind,
+		WaitRoot: func(ctx context.Context) bool {
+			a.mu.Lock()
+			startup := a.shell.startup
+			a.mu.Unlock()
+			return startup.WaitRoot(ctx)
+		},
+		NativeActive:   func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.shell.quitMode == nativeHandoff },
+		DrainForUpdate: a.drainForUpdate, ResumeAfterUpdate: a.resumeAfterUpdate,
+		OnStartup: func(ctx context.Context) {
+			bind(ctx)
+			if len(hosts) > 0 {
+				attach(hosts[0])
+			}
+			a.startup(ctx)
+		},
+		AttachUI:               attach,
+		DetachUI:               a.ui.DetachUI,
 		OnBeforeClose:          a.beforeClose,
-		OnShutdown:             a.shutdown,
+		OnShutdown:             shutdown,
 		OnSecondInstanceLaunch: a.onSecondInstance,
 		OnSuspend:              a.onSystemSuspend,
 		OnResume:               a.onSystemResume,
@@ -192,22 +248,27 @@ func New(trayIcon []byte, launch appwindow.WindowArgs) (*App, Lifecycle) {
 }
 
 func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
 	pollCtx, cancel := context.WithCancel(ctx)
 	a.mu.Lock()
 	a.vm.stopPoll = cancel
 	needsSetup := a.needsSetup
 	a.mu.Unlock()
-	a.bindGuideEvents(ctx)
-	a.startTray()
 	// Before first-run setup there is no chosen folder to open; CompleteSetup
 	// opens the one the user picks and starts plugins then.
 	if !needsSetup {
 		a.openDataRoot()
 	}
 	a.shell.startup.RootOpened()
+	if ctx.Err() != nil {
+		a.shell.startup.Finish()
+		return
+	}
+	a.startTray()
 	a.initPlugins()
 	a.shell.startup.Finish()
+	if ctx.Err() != nil {
+		return
+	}
 	a.emitStateChanged() // the poller stays silent when there are no VMs
 	a.syncFullscreenHotkeyTargets()
 	a.syncAspectLockTargets()
@@ -224,7 +285,6 @@ func (a *App) startup(ctx context.Context) {
 		}
 	}
 	go a.finishAppUpdate()
-	a.startUIHealthWatchdog(pollCtx)
 	go a.pollVMs(pollCtx)
 	a.afterStartup()
 }
@@ -258,6 +318,10 @@ func (a *App) startIMEBridge() {
 }
 
 func (a *App) beforeClose(ctx context.Context) bool {
+	ui := a.ui.CloseSession(ctx)
+	if ctx.Err() != nil || (ui != nil && !ui.IsAlive()) {
+		return true
+	}
 	a.mu.Lock()
 	allow := a.shell.allowQuit
 	quitting := a.shell.quitMode != "" || a.shell.migratingData
@@ -271,14 +335,15 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		return true
 	}
 	if toTray && hasTray {
-		a.setWindowHidden(true)
-		wailsRuntime.WindowHide(ctx)
+		if a.ui.Commit(ui.Generation(), func() { a.setWindowHidden(true) }) == nil {
+			ui.WindowHide()
+		}
 		return true
 	}
 	if a.tasks.mgr.hasRunningDownload() || a.tasks.mgr.hasRunningRestore() {
 		// Closing now would abort a download or restore: ask first. The window's
 		// confirmation calls QuitApp, which lets the next close through.
-		a.emit("reims:confirm-close-downloads", true)
+		emitUI(ui, "reims:confirm-close-downloads", true)
 		return true
 	}
 	return false
@@ -290,6 +355,9 @@ func (a *App) shutdown(ctx context.Context) {
 	// during init can never wedge shutdown.
 	a.mu.Lock()
 	a.shell.shuttingDown = true
+	if release := a.shell.releaseUpdate; release != nil {
+		defer release()
+	}
 	a.display.inputShuttingDown = true
 	stopPoll := a.vm.stopPoll
 	a.vm.stopPoll = nil
@@ -300,6 +368,8 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	a.shell.finishReloadLocked()
 	a.mu.Unlock()
+	a.vm.dirs.Close()
+	a.ui.DetachUI()
 	a.shell.appleVZProbe.Invalidate(true)
 	if stopPoll != nil {
 		stopPoll()
@@ -376,9 +446,6 @@ func (a *App) emitLog(source, line string) {
 		c.add(redacted)
 	}
 	a.mu.Unlock()
-	if a.ctx == nil {
-		return
-	}
 	a.emit("reims:log", map[string]string{
 		"ts":     ts,
 		"source": source,
@@ -389,13 +456,17 @@ func (a *App) emitLog(source, line string) {
 func (a *App) GetState() AppState { return a.stateWith(a.inspectHost) }
 
 func (a *App) stateWith(inspect hostInspector) AppState {
-	a.noteUIAlive()
+	a.mu.Lock()
+	startup, ctx := a.shell.startup, a.baseCtxLocked()
+	a.mu.Unlock()
+	if !startup.WaitRoot(ctx) {
+		return AppState{Config: &config.Config{}, DataRoot: dataroot.Status{ReadOnly: true, Reason: dataroot.ReasonBusy}}
+	}
+	a.ui.Current().NoteAlive()
 	cfgCopy := a.runtimeConfig()
 	a.mu.Lock()
 	trCopy := make(map[string]string, len(a.vm.transitions))
-	for k, v := range a.vm.transitions {
-		trCopy[k] = v
-	}
+	maps.Copy(trCopy, a.vm.transitions)
 	pcCopy := make(map[string][]PendingChange, len(a.vm.pendingChanges))
 	for k, v := range a.vm.pendingChanges {
 		pcCopy[k] = append([]PendingChange(nil), v...)
@@ -414,10 +485,16 @@ func (a *App) stateWith(inspect hostInspector) AppState {
 	if rep.Capabilities.HypervisorBoot && (needsSetup || rootStatus.ReadOnly) {
 		rep.PendingHypervisorBoot = host.ReadPendingHypervisorBoot("", rep.WHPX)
 	}
-	runtimes, _ := rt.List(&cfgCopy)
+	runtimes := snapshot.Runtimes
 	active := snapshot.ActiveRuntime
-	// The poller's list (at most polledMaxAge old, and invalidated by wakePoll after
-	// start/stop/delete) instead of another `reims-ctl list` per refresh.
+	if fyRunMacOSHost() && snapshot.FyRun.Runtime != nil {
+		active = snapshot.FyRun.Runtime
+		rep.Capabilities.Runner = snapshot.FyRun.State
+		if !snapshot.FyRun.MacOSQ35 && rep.Capabilities.Runner == host.Ready {
+			rep.Capabilities.Runner = host.NotReady
+		}
+	}
+	// Reuse the poller's list instead of running another `reims-ctl list` per refresh.
 	var listError string
 	listable := !needsSetup && !rootStatus.ReadOnly && !migrating
 	vmsLoading := listable && rep.Probing // listing may wait on drivers
@@ -456,7 +533,8 @@ func (a *App) stateWith(inspect hostInspector) AppState {
 		Optimizations:       opts,
 		Runtimes:            runtimes,
 		ActiveRuntime:       active,
-		CanSuspend:          rep.Capabilities.WindowsRuntime && active != nil && active.Manifest.HasCapability("vm-suspend"),
+		FyRun:               snapshot.FyRun,
+		CanSuspend:          rep.Capabilities.WindowsRuntime && vmsvc.CanSuspendMacOS(vms),
 		VMs:                 stateVMs(vms, migrating),
 		VMListError:         listError,
 		VMsLoading:          vmsLoading,
@@ -517,37 +595,35 @@ func (a *App) SetAgentTakeoverPauseSec(seconds int) error {
 	return a.setPreference(func(cfg *config.Config) { cfg.AgentTakeoverPauseSec = &v })
 }
 
-// showMainWindow restores and focuses the Wails window from the system tray.
-func (a *App) showMainWindow() {
-	if a.ctx == nil {
-		return
+func (a *App) showMainWindow() error {
+	if ensure := a.shell.core.EnsureUI; ensure != nil {
+		if err := ensure(); err != nil {
+			return err
+		}
+	}
+	return showWindow(a, a.ui.Current())
+}
+func showWindow(a *App, ui *uihost.Session) error {
+	if err := ui.WindowShow(); err != nil {
+		return err
 	}
 	a.setWindowHidden(false)
-	wailsRuntime.WindowUnminimise(a.ctx)
-	wailsRuntime.WindowShow(a.ctx)
-	a.scheduleUIHealthProbe("window restore", 1500*time.Millisecond)
+	ui.ScheduleProbe(watchdog(a, ui), "window restore", 1500*time.Millisecond)
+	return nil
 }
 
 // RequestClose handles the custom titlebar close button: hides to system tray
 // when MinimizeToTray is enabled, or quits the application otherwise.
 func (a *App) RequestClose() {
-	if a.ctx != nil {
-		wailsRuntime.Quit(a.ctx) // beforeClose applies the window-close preference.
-	}
+	_ = a.ui.Current().Quit() // beforeClose applies the window-close preference.
 }
 
 func (a *App) PickDirectory(title string) (string, error) {
-	return wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
-		Title: title,
-	})
+	return a.ui.Current().OpenDirectoryDialog(uihost.OpenDialogOptions{Title: title})
 }
 
 func (a *App) PickFile(title, pattern string) (string, error) {
-	opts := wailsRuntime.OpenDialogOptions{Title: title}
-	if pattern != "" {
-		opts.Filters = []wailsRuntime.FileFilter{{DisplayName: pattern, Pattern: pattern}}
-	}
-	return wailsRuntime.OpenFileDialog(a.ctx, opts)
+	return a.ui.Current().OpenFileDialog(uihost.OpenDialogOptions{Title: title, Filters: uihost.Filters(pattern)})
 }
 
 // Opens Windows Performance Options as administrator (one UAC prompt) for the

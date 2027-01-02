@@ -6,6 +6,8 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"github.com/Nwflower/reims-go/internal/host/window"
 )
 
 var (
@@ -31,17 +33,8 @@ const (
 	logPixelsX          = 88
 )
 
-type winRect struct {
-	Left, Top, Right, Bottom int32
-}
-
-type monitorInfoExW struct {
-	Size    uint32
-	Monitor winRect
-	Work    winRect
-	Flags   uint32
-	Device  [32]uint16
-}
+type winRect = window.WindowRect
+type monitorInfoExW = window.MonitorInfo
 
 type displayDeviceW struct {
 	Size         uint32

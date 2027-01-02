@@ -268,7 +268,7 @@ func newDisplayCtlApp(t *testing.T, vm displayCtlFixture, useDriver bool) (*App,
 	}
 	a := &App{}
 	if useDriver {
-		a = newDisplayTestApp(t, macosdriver.NewReimsMacOSDriver(func() config.Config { return cfg }))
+		a = newDisplayTestApp(t, macosdriver.NewReimsMacOSDriver(func() config.Config { return cfg }, macosdriver.Options{LegacyRuntime: true}))
 	}
 	a.cfg = &cfg
 	a.vm.transitions = map[string]string{}
@@ -597,9 +597,9 @@ func TestCreateVMWithAutoResolution(t *testing.T) {
 			{name: "SVGA without resolution", graphics: "vmware-svga"},
 		} {
 			t.Run(fmt.Sprintf("driver=%t/%s", useDriver, tc.name), func(t *testing.T) {
-				a, fixture := newDisplayCtlApp(t, displayCtlFixture{}, false)
+				a, fixture := newDisplayCtlApp(t, displayCtlFixture{}, true)
 				if useDriver {
-					d := macosdriver.NewReimsMacOSDriver(func() config.Config { return *a.cfg })
+					d := macosdriver.NewReimsMacOSDriver(func() config.Config { return *a.cfg }, macosdriver.Options{LegacyRuntime: true})
 					req := driver.CreateRequest{Name: displayFixtureVM, Options: map[string]any{"auto_resolution": true, "resolution": tc.resolution, "graphics": tc.graphics}}
 					if err := d.Create(t.Context(), req, io.Discard, io.Discard); err != nil {
 						t.Fatal(err)
@@ -624,7 +624,7 @@ func TestCreateVMWithAutoResolution(t *testing.T) {
 }
 
 func TestCreateVMWithAutoResolutionRefreshesAfterDiskConversion(t *testing.T) {
-	a, fixture := newDisplayCtlApp(t, displayCtlFixture{}, false)
+	a, fixture := newDisplayCtlApp(t, displayCtlFixture{}, true)
 	source := filepath.Join(a.cfg.DataRoot, "source.raw")
 	if err := os.WriteFile(source, []byte("raw disk"), 0o600); err != nil {
 		t.Fatal(err)
@@ -655,7 +655,7 @@ func TestClonePreservesAutoResolution(t *testing.T) {
 	if _, err := vmstart.SaveVMDisplay(source, vmstart.VMDisplayConfig{TargetDisplay: "DISPLAY2", AutoResolution: true, LockAspectRatio: true}); err != nil {
 		t.Fatal(err)
 	}
-	d := macosdriver.NewReimsMacOSDriver(func() config.Config { return *a.cfg })
+	d := macosdriver.NewReimsMacOSDriver(func() config.Config { return *a.cfg }, macosdriver.Options{LegacyRuntime: true})
 	if err := d.CloneCoW(t.Context(), displayFixtureVM, displayFixtureClone, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}

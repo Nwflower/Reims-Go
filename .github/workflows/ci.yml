@@ -115,7 +115,7 @@ jobs:
           $exe = '.debug/runs/ci/reims-go.exe'
           go vet -tags desktop,production ./...
           if ($LASTEXITCODE -ne 0) { throw 'Go desktop vet failed' }
-          go build -trimpath -tags desktop,production -ldflags "-H windowsgui" -o $exe .
+          go build -trimpath -tags desktop,production -ldflags "-H windowsgui -s -w" -o $exe .
           if ($LASTEXITCODE -ne 0) { throw 'Go desktop build failed' }
           ./scripts/check-release-artifact.ps1 -Executable $exe -Version $env:REIMS_APP_VERSION
 

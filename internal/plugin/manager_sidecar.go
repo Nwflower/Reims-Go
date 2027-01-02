@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -209,6 +212,15 @@ func (m *Manager) ChannelMessage(ctx context.Context, pluginID, channelID, sessi
 	return response.Message, nil
 }
 
+func (o SidecarOptions) setWorkingDirectory(cmd *exec.Cmd) error {
+	cmd.Dir = o.QueryWorkDir
+	if cmd.Dir != "" || o.DataDir == "" {
+		return nil
+	}
+	cmd.Dir = o.DataDir
+	return os.MkdirAll(o.DataDir, 0o755)
+}
+
 func (m *Manager) buildSidecarActivator(man Manifest, exePath string) Activator {
 	return func(ctx context.Context, sc *Scope) error {
 		pid := man.ID
@@ -234,10 +246,29 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string) Activator 
 		if strings.TrimSpace(m.layout.Root) != "" {
 			appDataRoot = filepath.Dir(filepath.Clean(m.layout.Root))
 		}
+		dataDir := m.layout.DataDir(pid)
+		var queryDir string
+		if m.opts.ReadOnly {
+			dir, err := os.MkdirTemp("", "reims-plugin-query-*")
+			if err != nil {
+				return err
+			}
+			sc.OnDispose(func() { _ = os.RemoveAll(dir) })
+			queryDir = dir
+			// Keep existing plugin settings readable, but never create a
+			// missing data directory in the VM library for a query.
+			if _, err := os.Stat(dataDir); errors.Is(err, os.ErrNotExist) {
+				dataDir = dir
+			} else if err != nil {
+				return err
+			}
+		}
 		sup := NewSidecarSupervisor(SidecarOptions{
 			PluginID:      pid,
 			ExePath:       exePath,
-			DataDir:       m.layout.DataDir(pid),
+			Sandbox:       man.Sandbox,
+			DataDir:       dataDir,
+			QueryWorkDir:  queryDir,
 			AppDataRoot:   appDataRoot,
 			Broker:        m.broker,
 			Registry:      m.registry,
@@ -279,10 +310,12 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string) Activator 
 		for _, hk := range man.Contributes.Hooks {
 			h := hk
 			m.registry.Hooks().Subscribe(sc, HookRegistration{
-				PluginID: pid,
-				Event:    h.Event,
-				Priority: h.Priority,
-				Blocking: h.Blocking,
+				PluginID:        pid,
+				Event:           h.Event,
+				Priority:        h.Priority,
+				Blocking:        h.Blocking,
+				BlockingAllowed: h.Event == EventVMBeforeStart && slices.Contains(man.Permissions, "vm:intent"),
+				OnFailure:       h.OnFailure,
 				Handler: func(hctx context.Context, payload any) (any, error) {
 					switch h.Event {
 					case EventVMBeforeStart:
@@ -364,7 +397,7 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string) Activator 
 
 		// Eagerly start only if activation explicitly includes "onStartup" (§8).
 		for _, act := range man.Activation {
-			if strings.EqualFold(act, "onStartup") {
+			if !m.opts.ReadOnly && strings.EqualFold(act, "onStartup") {
 				if err := sup.EnsureStarted(ctx); err != nil {
 					return err
 				}

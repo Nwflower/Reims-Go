@@ -21,7 +21,6 @@ func (a *App) RefreshHost() { a.shell.appleVZProbe.Invalidate(false) }
 // GetStartupState is GetState for the first paint: it skips the slow host
 // probes and marks its report as probing. The window replaces it with GetState.
 func (a *App) GetStartupState() AppState {
-	a.shell.startup.WaitRoot() // a read-only folder must not flash the workspace
 	return a.stateWith(hostsvc.InspectDoctorStartup)
 }
 
@@ -29,5 +28,7 @@ func (a *App) GetStartupState() AppState {
 // not published the drivers yet.
 func (a *App) driversStarting(err error) bool {
 	var unavailable *ServiceUnavailableError
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	return errors.As(err, &unavailable) && unavailable.Reason == "not_initialized" && a.shell.startup.Starting()
 }

@@ -37,15 +37,15 @@ export function useThemeEvents({ view, selectedVM, vms, transitions, tasks }: Op
       }
     }
   }, [vms, transitions])
-  const taskStatesRef = useRef<Record<string, { status: string; percent: number }> | null>(null)
+  const taskStatesRef = useRef<Record<string, Task> | null>(null)
   useEffect(() => {
     const prev = taskStatesRef.current
-    const next: Record<string, { status: string; percent: number }> = {}
-    for (const t of Object.values(tasks)) next[t.id] = { status: t.status, percent: t.percent }
-    taskStatesRef.current = next
+    taskStatesRef.current = tasks
     if (!prev) return
-    for (const t of Object.values(tasks)) {
-      const was = prev[t.id]
+    for (const id in tasks) {
+      const t = tasks[id]
+      const was = prev[id]
+      if (was === t || (was?.status === t.status && was.percent === t.percent)) continue
       const info = { id: t.id, kind: t.kind, vm: t.vm ?? '', percent: t.percent }
       if (!was && t.status === 'running') emitThemeEvent('task.started', info)
       else if (was?.status === 'running' && t.status === 'running' && was.percent !== t.percent) emitThemeEvent('task.progress', info)

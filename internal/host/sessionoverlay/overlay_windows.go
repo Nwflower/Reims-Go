@@ -241,6 +241,7 @@ type entry struct {
 	shieldHwnd    uintptr
 	owner         uintptr
 	hookPID       uint32
+	discovery     ownerDiscovery
 	unhookEvents  func()
 	unhookFG      func()
 	visible       bool

@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 100,
+  "authors": ["Nwflower"],
+  "zh": "修复原生模式等待 QEMU 首帧时关机请求可能超时，以及子进程继承输出管道导致退出卡住的问题。会话日志目录被清理后，保存和加锁可自动重建目录。",
+  "en": "Fix shutdown timeouts while native mode waits for QEMU’s first frame and exit hangs caused by inherited output pipes. Saving or locking the session journal now recreates its directory if it was removed."
+}

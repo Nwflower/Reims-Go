@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 37,
+  "authors": ["Nwflower"],
+  "zh": "精简 Windows 和 Linux 独立宿主 reims-host 的依赖，并在 Linux、macOS 和持续集成构建中移除调试符号，减小可执行文件体积。",
+  "en": "Reduce the size of the standalone Windows and Linux reims-host by removing desktop and plugin dependencies. Strip debug symbols from Linux, macOS and CI builds."
+}

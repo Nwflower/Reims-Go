@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -52,17 +51,6 @@ type recoveryAsset struct {
 	AssetToken   string
 	ChunklistURL string
 	ChunkToken   string
-}
-
-func (c *Client) listOnlineReleases(ctx context.Context) []OnlineRelease {
-	raw, err := c.run(ctx, nil, "online-installer", "list")
-	if err == nil {
-		var list []OnlineRelease
-		if json.Unmarshal(raw, &list) == nil && len(list) > 0 {
-			return list
-		}
-	}
-	return builtinOnlineReleases
 }
 
 func resolveOnlineRelease(list []OnlineRelease, query string) (OnlineRelease, bool) {
@@ -328,100 +316,72 @@ func fetchMatchingRecoveryAsset(ctx context.Context, client *http.Client, baseUR
 	return nil, "", lastErr
 }
 
-// downloadOnlineAccelerated downloads Apple's online recovery BaseSystem.dmg
-// using the active multi-connection downloader plugin and verifies every chunk
-// against Apple's BaseSystem.chunklist (CNKL).
-func (c *Client) downloadOnlineAccelerated(ctx context.Context, version string, prov downloader.Provider, onUpdate func(Update)) (*Result, bool, error) {
-	releases := c.listOnlineReleases(ctx)
-	rel, ok := resolveOnlineRelease(releases, version)
-	if !ok || rel.BoardID == "" {
-		return nil, false, nil
-	}
-	finalPath := filepath.Join(c.InstallersDir, onlineImageFilename(rel))
-	if st, err := os.Stat(finalPath); err == nil && st.Size() > 100<<20 {
-		// Already downloaded completely; let reims-util verify and return.
-		return nil, false, nil
-	}
-
-	httpClient := newDirectRecoveryHTTPClient()
-	osType := recoveryOSTypeForBoard(rel.Slug)
+func (c *Client) recoveryRequest(ctx context.Context, rel OnlineRelease, expected []byte, update func(Update)) (downloader.Request, *downloader.Chunklist, error) {
 	step := fmt.Sprintf("contacting Apple recovery for %s", rel.Name)
-	onUpdate(Update{Kind: KindStep, Message: step, Step: step, Percent: -1})
-
-	asset, err := fetchRecoveryAsset(ctx, httpClient, osRecoveryBaseURL, rel.BoardID, osType)
-	if err != nil {
-		alt := "latest"
-		if osType == "latest" {
-			alt = "default"
-		}
-		asset, err = fetchRecoveryAsset(ctx, httpClient, osRecoveryBaseURL, rel.BoardID, alt)
-		osType = alt
+	update(Update{Kind: KindStep, Message: step, Step: step, Percent: -1})
+	client := c.httpClient
+	if client == nil {
+		client = newDirectRecoveryHTTPClient()
 	}
+	asset, osType, err := fetchMatchingRecoveryAsset(ctx, client, osRecoveryBaseURL, rel.BoardID, rel.Slug, expected)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, true, ctx.Err()
-		}
-		return nil, false, nil
+		return downloader.Request{}, nil, err
 	}
-	clBytes, err := fetchRecoveryChunklist(ctx, httpClient, asset)
+	data, err := fetchRecoveryChunklist(ctx, client, asset)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, true, ctx.Err()
-		}
-		return nil, false, nil
+		return downloader.Request{}, nil, err
 	}
-	cl, err := parseSignedRecoveryChunklist(clBytes)
+	cl, err := parseSignedRecoveryChunklist(data)
 	if err != nil {
-		return nil, true, err
+		return downloader.Request{}, nil, err
 	}
-
-	partPath := finalPath + ".part"
-	dlStep := fmt.Sprintf("downloading %s recovery (%s)", rel.Name, prov.ID())
-	onUpdate(Update{Kind: KindStep, Message: dlStep, Step: dlStep, Percent: -1})
-
-	dlErr := prov.Download(ctx, downloader.Request{
-		URL:                 asset.AssetURL,
-		DestPath:            partPath,
-		ExpectedSize:        cl.TotalSize,
-		IntegrityBytes:      clBytes,
-		Headers:             recoveryHeaders(asset.AssetToken),
-		Resume:              true,
-		DirectHint:          true,
-		SameOriginRedirects: true,
+	if len(expected) > 0 && !bytes.Equal(expected, data) {
+		return downloader.Request{}, nil, errors.New("recovery chunklist changed during download")
+	}
+	return downloader.Request{
+		URL: asset.AssetURL, ExpectedSize: cl.TotalSize, IntegrityBytes: data, Headers: recoveryHeaders(asset.AssetToken), Resume: true, DirectHint: true, SameOriginRedirects: true,
 		RefreshHeaders: func(rctx context.Context) (map[string]string, error) {
-			fresh, rerr := fetchRecoveryAsset(rctx, httpClient, osRecoveryBaseURL, rel.BoardID, osType)
-			if rerr != nil {
-				return nil, rerr
+			fresh, err := fetchRecoveryAsset(rctx, client, osRecoveryBaseURL, rel.BoardID, osType)
+			if err != nil {
+				return nil, err
+			}
+			if fresh.AssetURL != asset.AssetURL {
+				return nil, errors.New("recovery asset changed during download")
 			}
 			return recoveryHeaders(fresh.AssetToken), nil
 		},
-	}, func(p downloader.Progress) {
-		onUpdate(Update{
-			Kind:    KindProgress,
-			Step:    dlStep,
-			Done:    p.Done,
-			Total:   p.Total,
-			Percent: percentOf(p.Done, p.Total),
-		})
-	})
-	if dlErr != nil {
-		if ctx.Err() != nil {
-			return nil, true, ctx.Err()
-		}
-		onUpdate(Update{Kind: KindNote, Message: fmt.Sprintf("Downloader plugin %s failed for recovery (%v); falling back to reims-util", prov.ID(), dlErr), Percent: -1})
-		return nil, false, nil
-	}
+	}, cl, nil
+}
 
-	if err := verifyRecoveryImage(ctx, partPath, cl); err != nil {
-		return nil, true, err
+func (c *Client) downloadOnline(ctx context.Context, version string, update func(Update)) (*Result, error) {
+	rel, ok := resolveOnlineRelease(builtinOnlineReleases, version)
+	if !ok {
+		return nil, fmt.Errorf("no recovery image for %q", version)
 	}
-	if err := os.Rename(partPath, finalPath); err != nil {
-		return nil, true, err
+	req, cl, err := c.recoveryRequest(ctx, rel, nil, update)
+	if err != nil {
+		return nil, err
 	}
-	parts := strings.Fields(rel.Name)
-	ver := ""
-	if len(parts) > 0 {
-		ver = parts[len(parts)-1]
+	path := filepath.Join(c.InstallersDir, onlineImageFilename(rel))
+	words := strings.Fields(rel.Name)
+	result := &Result{Image: path, Version: words[len(words)-1]}
+	if st, err := os.Lstat(path); err == nil && !st.Mode().IsRegular() {
+		return nil, errors.New("invalid cached recovery image")
 	}
-	return &Result{Image: finalPath, Version: ver}, true, nil
+	if err := verifyRecoveryImage(ctx, path, cl); err == nil {
+		return result, nil
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("existing recovery image: %w", err)
+	}
+	req.DestPath = path + ".part"
+	if err := c.transfer(ctx, req, "downloading "+rel.Name+" recovery", update); err != nil {
+		return nil, err
+	}
+	if err := verifyRecoveryImage(ctx, req.DestPath, cl); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(req.DestPath, path); err != nil {
+		return nil, err
+	}
+	return result, nil
 }

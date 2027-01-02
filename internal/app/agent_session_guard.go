@@ -7,6 +7,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
@@ -15,7 +16,6 @@ import (
 // guard-pinned plugin manager only after commit.
 func (a *App) resumeAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, name string, guard *controlResumeGuard) error {
 	key := vmKeyForDriver(driverID, name)
-	var pluginID string
 	found := false
 	a.sessions.mu.Lock()
 	target := a.sessions.active[key]
@@ -34,16 +34,12 @@ func (a *App) resumeAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, nam
 	gerr := a.withControlGuardLocked(guard, func() {
 		if sess := a.sessions.active[key]; sess == target && sess != nil {
 			clearAgentSessionPauseLocked(sess)
-			pluginID = sess.pluginID
 			found = true
 		}
 	})
 	a.sessions.mu.Unlock()
-	if gerr != nil {
+	if gerr != nil || !found {
 		return gerr
-	}
-	if !found {
-		return nil
 	}
 
 	a.syncTakeoverTargets()
@@ -52,21 +48,20 @@ func (a *App) resumeAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, nam
 		mgr = a.currentPlugins().pluginMgr
 	}
 	if mgr != nil {
-		mgr.NotifySidecar(pluginID, "session/resumed", map[string]any{"vm": key})
+		notifySession(a, mgr, guard, target, "session/resumed", map[string]any{})
 		if mgr.Broker() != nil {
-			mgr.Broker().Audit(pluginID, "SESSION_RESUME", key)
+			mgr.Broker().Audit(target.pluginID, "SESSION_RESUME", key)
 		}
 	}
 	a.refreshAgentSessionVisuals(key)
-	a.emitStateChanged()
+	a.emitStateChangedScope("session")
 	return nil
 }
 
 func clearAgentSessionPauseLocked(sess *agentSession) {
 	sess.takeoverPaused = false
 	sess.takeoverUntil = time.Time{}
-	sess.pausedForUser = false
-	sess.hostPaused = false
+	sess.pausedForUser, sess.hostPaused = false, false
 	if sess.status == "paused_for_user" {
 		sess.status = "running"
 		sess.message = ""
@@ -134,10 +129,7 @@ func (a *App) stopAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, name 
 			if sess.secretSetting != "" && !a.hasActiveAgentSession(key) {
 				_ = mgr.SetSecretSetting(sess.pluginID, key, sess.secretSetting, "")
 			}
-			mgr.NotifySidecar(sess.pluginID, "session/stopped", map[string]any{
-				"vm":     key,
-				"reason": "user_stopped",
-			})
+			notifySession(a, mgr, guard, sess, "session/stopped", map[string]any{"reason": "user_stopped"})
 			if mgr.Broker() != nil {
 				mgr.Broker().Audit(sess.pluginID, "SESSION_STOP", key)
 			}
@@ -152,7 +144,7 @@ func (a *App) stopAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, name 
 	if restoreGuide {
 		a.wakePoll()
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("session")
 	return nil
 }
 
@@ -231,6 +223,7 @@ func (a *App) finishAutoInstallSessionForWatch(
 }
 
 type sessionOptions struct {
+	request                          context.Context // bounds initialization only, never the durable session
 	label, stage, policy             string
 	ephemeral, autoInstall, armWatch bool
 	mode, secretKey                  string
@@ -249,6 +242,7 @@ func (c *agentSessionController) armWatchLocked(sess *agentSession) (context.Con
 // Commit the session, grants and optional watcher together. Once detached, the
 // old session's tokens are immutable. Never use a wildcard for delayed cleanup.
 func (a *App) beginAgentSessionGuarded(mgr *plugin.Manager, pluginID string, vm driver.VMInfo, opts sessionOptions, guard *controlResumeGuard) (context.Context, uint64, bool, error) {
+	request := sessionRequest(opts.request)
 	key := vm.Ref().Key()
 	pName := a.pluginDisplayName(mgr, pluginID)
 	isAuto := opts.autoInstall || a.isAutoInstallerPlugin(mgr, pluginID)
@@ -260,19 +254,29 @@ func (a *App) beginAgentSessionGuarded(mgr *plugin.Manager, pluginID string, vm 
 	a.sessions.mu.Lock()
 	a.confirm.mu.Lock()
 	a.mu.Lock()
-	if err := a.verifyControlResumeGuardLocked(guard); err != nil {
+	err := a.verifyControlResumeGuardLocked(guard)
+	if err == nil {
+		err = request.Err()
+	}
+	gen, target := a.controlGen, a.sessions.active[key]
+	created := target == nil || target.pluginID != pluginID || target.controlGen != gen
+	var hold string
+	if err == nil && created && target != nil {
+		hold = hostHold(target)
+	}
+	if err != nil || hold != "" {
 		a.mu.Unlock()
 		a.confirm.mu.Unlock()
 		a.sessions.mu.Unlock()
+		if hold != "" {
+			err = a.computerUseHostError(hold, "err.computer_use."+hold, i18n.Vars{"name": vm.Name})
+		}
 		return nil, 0, false, err
 	}
 	if a.sessions.active == nil {
 		a.sessions.active = map[string]*agentSession{}
 	}
 	delete(a.sessions.completedOverlays, key)
-	gen := a.controlGen
-	target := a.sessions.active[key]
-	created := target == nil || target.pluginID != pluginID || target.controlGen != gen
 	if created {
 		previous = target
 		ctx, cancel := context.WithCancel(a.pluginGeneration.context())
@@ -340,7 +344,7 @@ func (a *App) beginAgentSessionGuarded(mgr *plugin.Manager, pluginID string, vm 
 			if previous.secretSetting != "" {
 				_ = mgr.SetSecretSetting(previous.pluginID, key, previous.secretSetting, "")
 			}
-			mgr.NotifySidecar(previous.pluginID, "session/stopped", map[string]any{"vm": key, "reason": "session_replaced"})
+			notifySession(a, mgr, guard, previous, "session/stopped", map[string]any{"reason": "session_replaced"})
 			if mgr.Broker() != nil {
 				mgr.Broker().Audit(previous.pluginID, "SESSION_END", key+" session_replaced")
 			}
@@ -357,11 +361,11 @@ func (a *App) beginAgentSessionGuarded(mgr *plugin.Manager, pluginID string, vm 
 	if created && mgr != nil && mgr.Broker() != nil {
 		mgr.Broker().Audit(pluginID, "SESSION_BEGIN", key)
 	}
-	a.refreshAgentSessionVisuals(key)
-	a.syncTakeoverTargets()
+	a.refreshAgentSessionVisuals(key, request)
+	a.syncTakeoverTargets(request)
 	if unbound {
 		a.wakePoll()
 	}
-	a.emitStateChanged()
-	return watchCtx, watchGen, watchCtx != nil, nil
+	a.emitStateChangedScope("session")
+	return watchCtx, watchGen, watchCtx != nil, request.Err()
 }

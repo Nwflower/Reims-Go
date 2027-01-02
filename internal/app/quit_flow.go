@@ -11,61 +11,98 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
-func (a *App) beginVMStart() (func(), error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.beginVMStartLocked()
-}
+const quitVMTimeout = vmsvc.QuitVMTimeout
 
-func (a *App) beginVMStartGuarded(guard *controlResumeGuard) (func(), error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if guard != nil {
-		if err := a.verifyControlResumeGuardLocked(guard); err != nil {
-			return nil, err
-		}
-	}
-	return a.beginVMStartLocked()
-}
-
-func (a *App) beginVMCreate() (context.Context, func(), error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	release, err := a.beginVMStartLocked()
+// beginVMMutation shares admission with starts, including automation callers.
+func (a *App) beginVMMutation() (*vmlifecycle.Service, func(), error) {
+	release, err := a.beginVMStart()
 	if err != nil {
 		return nil, nil, err
 	}
-	// Register before unlocking so quit can cancel even a create still in validation.
-	if a.vm.createCtx == nil {
-		a.vm.createCtx, a.vm.cancelCreates = context.WithCancel(a.baseCtx())
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		release()
+		return nil, nil, err
 	}
-	return a.vm.createCtx, release, nil
+	return svc, release, nil
 }
 
-func (a *App) beginVMStartLocked() (func(), error) {
-	if a.shell.quitMode != "" || a.shell.allowQuit {
-		return nil, errors.New(i18n.T(a.cfg.Locale, "quitInProgress"))
+func (a *App) beginVMStart() (func(), error) {
+	return a.beginVMStartGuarded(nil)
+}
+
+func (a *App) beginVMStartGuarded(guard *controlResumeGuard) (func(), error) {
+	_, release, err := admitMutation(a, guard, false)
+	return release, err
+}
+
+func (a *App) beginVMCreate() (context.Context, func(), error) {
+	return admitMutation(a, nil, true)
+}
+
+// Count the reservation before doing I/O so quit and migration see it.
+// Revalidate and publish the create context in one critical section.
+func admitMutation(a *App, guard *controlResumeGuard, create bool) (context.Context, func(), error) {
+	check := func() error {
+		if err := a.verifyControlResumeGuardLocked(guard); err != nil {
+			return err
+		}
+		if a.shell.quitMode != "" || a.shell.allowQuit || a.shell.shuttingDown {
+			return errors.New(i18n.T(a.cfg.Locale, "quitInProgress"))
+		}
+		return a.requireWritableDataRootLocked()
 	}
-	if err := a.requireWritableDataRootLocked(); err != nil {
-		return nil, err
+	a.mu.Lock()
+	if err := check(); err != nil {
+		a.mu.Unlock()
+		return nil, nil, err
 	}
-	release, err := config.LockForUse(a.cfg.Locale)
+	root, gen, loc, admit := a.cfg.DataRoot, a.shell.dataRootGen, a.cfg.Locale, a.shell.core.AcquireVMMutation
+	if a.vm.mutations == 0 {
+		a.vm.drained = make(chan struct{})
+	}
+	a.vm.mutations++
+	a.mu.Unlock()
+	unlock, err := vmsvc.AcquireMutation(root, loc, admit)
+	release := func() {
+		if unlock != nil {
+			unlock()
+		}
+		a.mu.Lock()
+		a.vm.mutations--
+		if a.vm.mutations == 0 {
+			close(a.vm.drained)
+			a.vm.drained = nil
+		}
+		a.mu.Unlock()
+	}
+	a.mu.Lock()
+	if err == nil {
+		if root != a.cfg.DataRoot || gen != a.shell.dataRootGen {
+			err = config.ErrVMAdmissionFrozen
+		} else {
+			err = check()
+		}
+	}
 	if err != nil {
-		return nil, err
-	}
-	a.vm.starts.Add(1)
-	return func() {
+		a.mu.Unlock()
 		release()
-		a.vm.starts.Done()
-	}, nil
+		return nil, nil, err
+	}
+	if create && a.vm.createCtx == nil {
+		a.vm.createCtx, a.vm.cancelCreates = context.WithCancel(a.baseCtxLocked())
+	}
+	ctx := a.vm.createCtx
+	a.mu.Unlock()
+	return ctx, release, nil
 }
 
 // QuitApp exits the desktop app and leaves its guests running.
 func (a *App) QuitApp() {
-	_ = a.quitApp(false)
+	_ = a.quitApp("", nil)
 }
 
 // finishUpdateQuit atomically transitions a reserved "update" quit into a real
@@ -79,56 +116,136 @@ func (a *App) finishUpdateQuit() {
 		a.mu.Unlock()
 		return
 	}
-	if a.vm.cancelCreates != nil {
-		a.vm.cancelCreates()
-		a.vm.createCtx, a.vm.cancelCreates = nil, nil
+	a.vm.cancelPendingCreates()
+	a.commitQuitLocked()
+}
+
+func (v *vmInventoryController) cancelPendingCreates() {
+	if v.cancelCreates != nil {
+		v.cancelCreates()
+		v.createCtx, v.cancelCreates = nil, nil
 	}
+}
+
+// commitQuitLocked releases App.mu before notifying the process owner.
+func (a *App) commitQuitLocked() error {
+	ui := a.ui.Current()
+	handoff := a.shell.quitMode == nativeHandoff
 	a.shell.allowQuit = true
 	a.mu.Unlock()
-	if a.ctx != nil {
-		wailsRuntime.Quit(a.ctx)
+	if quit := a.shell.core.Quit; quit != nil {
+		quit()
+		return nil
 	}
+	err := ui.Quit()
+	if err != nil && handoff {
+		a.mu.Lock()
+		a.shell.allowQuit = false
+		a.mu.Unlock()
+	}
+	return err
 }
 
 // ForceQuitApp powers off all running guests before exiting.
 func (a *App) ForceQuitApp() error {
-	return a.quitApp(true)
+	return a.quitApp("force", a.forceStopRunningVMs)
 }
 
-func (a *App) quitApp(force bool) error {
-	a.mu.Lock()
-	if a.shell.migratingData {
-		err := a.requireWritableDataRootLocked()
-		a.mu.Unlock()
+const nativeHandoff = "native-handoff"
+
+// StartVMNativeMode transfers a stopped VM to the standalone supervisor.
+func (a *App) StartVMNativeMode(driverID, name string) error {
+	ref := driver.NewVMRef(driverID, name)
+	if err := vmsvc.CheckNativeTarget(ref); err != nil {
 		return err
 	}
-	if a.shell.allowQuit || a.shell.quitMode != "" {
-		a.mu.Unlock()
-		return nil
-	}
-	if a.vm.cancelCreates != nil {
-		a.vm.cancelCreates()
-		a.vm.createCtx, a.vm.cancelCreates = nil, nil
-	}
-	if force {
-		a.shell.quitMode = "force"
-		a.mu.Unlock()
-		a.emitStateChanged()
-		a.vm.starts.Wait()
-		err := a.forceStopRunningVMs(a.baseCtx())
-		a.mu.Lock()
+	return a.quitApp(nativeHandoff, func(ctx context.Context) error {
+		svc, err := a.requireLifecycleService()
 		if err != nil {
-			a.shell.quitMode = ""
+			return err
+		}
+		a.mu.Lock()
+		cfg, resolve, lifetime := *a.cfg, a.shell.nativeRuntime, a.pluginGeneration.context()
+		a.mu.Unlock()
+		release, err := config.LockForUse(cfg.Locale)
+		if err != nil {
+			return err
+		}
+		defer release()
+		return vmsvc.NewNativeHandoffService(nil, svc).HandoffVM(ctx, &cfg, ref, resolve, func() error {
+			a.mu.Lock()
+			if ctx.Err() != nil || lifetime.Err() != nil || a.shell.shuttingDown || a.shell.reloadDone != nil || a.lifecycleSvc != svc {
+				a.mu.Unlock()
+				return errors.New("native handoff canceled or driver lifecycle changed")
+			}
+			return a.commitQuitLocked()
+		})
+	})
+}
+
+func (a *App) quitApp(mode string, prepare func(context.Context) error) error {
+	a.mu.Lock()
+	if a.shell.migratingData || mode == nativeHandoff {
+		if err := a.requireWritableDataRootLocked(); err != nil {
 			a.mu.Unlock()
-			a.emitStateChanged()
 			return err
 		}
 	}
-	a.shell.allowQuit = true
-	a.mu.Unlock()
-	if a.ctx != nil {
-		wailsRuntime.Quit(a.ctx)
+	if a.shell.allowQuit || a.shell.quitMode != "" {
+		var err error
+		if mode == nativeHandoff {
+			err = errors.New(i18n.T(a.cfg.Locale, "quitInProgress"))
+		}
+		a.mu.Unlock()
+		return err
 	}
+	a.vm.cancelPendingCreates()
+	if prepare == nil {
+		a.commitQuitLocked()
+		return nil
+	}
+	a.shell.quitMode = mode
+	if mode == "force" {
+		a.vm.shutdowns.InterruptAll()
+	}
+	drained, ctx := a.vm.drained, a.baseCtxLocked()
+	if mode == nativeHandoff {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		stop := context.AfterFunc(a.pluginGeneration.context(), cancel)
+		defer stop()
+	}
+	a.mu.Unlock()
+	a.emitStateChanged()
+	if drained != nil {
+		select {
+		case <-drained:
+		case <-ctx.Done():
+		}
+	}
+	err := ctx.Err()
+	if err == nil {
+		err = prepare(ctx)
+	}
+	a.mu.Lock()
+	if mode == nativeHandoff && err == nil {
+		// Only the authenticated ACK callback may commit this exit.
+		if a.shell.allowQuit {
+			a.mu.Unlock()
+			return nil
+		}
+		err = errors.New("native handoff ended without a confirmed exit")
+	}
+	if err != nil {
+		if !errors.Is(err, vmsvc.ErrAgentTerminationUnconfirmed) {
+			a.shell.quitMode = ""
+		}
+		a.mu.Unlock()
+		a.emitStateChanged()
+		return err
+	}
+	a.commitQuitLocked()
 	return nil
 }
 
@@ -171,55 +288,13 @@ func (a *App) forceStopRunningVMs(ctx context.Context) error {
 		if err != nil {
 			return nil, err
 		}
-		return listVMsWithService(ctx, svc)
+		return vmsvc.ListItems(ctx, svc)
 	}
-	return stopListedVMs(ctx, loc, list, func(ctx context.Context, vm driver.VMListItem) error {
+	return vmsvc.StopListedVMs(ctx, loc, list, func(ctx context.Context, vm driver.VMListItem) error {
 		svc, err := a.lifecycleServiceForForceQuit(ctx)
 		if err != nil {
 			return err
 		}
 		return a.stopVMWithService(ctx, svc, vm.DriverID, vm.Name, true)
 	})
-}
-
-const quitVMTimeout = 10 * time.Second
-
-func stopListedVMs(ctx context.Context, loc i18n.Locale, list func(context.Context) ([]driver.VMListItem, error), stop func(context.Context, driver.VMListItem) error) error {
-	stopped := make(map[string]bool)
-	for {
-		listCtx, cancel := context.WithTimeout(ctx, quitVMTimeout)
-		vms, err := list(listCtx)
-		cancel()
-		if err != nil {
-			return err
-		}
-		var next *driver.VMListItem
-		for i := range vms {
-			vm := vms[i]
-			if vm.State == "running" {
-				key := vmKeyForDriver(vm.DriverID, vm.Name)
-				if stopped[key] {
-					return errors.New(i18n.M(loc, "err.quit.stop_failed", i18n.Vars{"name": vm.Name}))
-				}
-				if next == nil {
-					cp := vm
-					next = &cp
-				}
-			}
-		}
-		if next == nil {
-			return nil
-		}
-		stopCtx, cancel := context.WithTimeout(ctx, quitVMTimeout)
-		err = stop(stopCtx, *next)
-		ctxErr := stopCtx.Err()
-		cancel()
-		if errors.Is(ctxErr, context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
-			return errors.New(i18n.M(loc, "err.quit.timeout", i18n.Vars{"name": next.Name}))
-		}
-		if err != nil {
-			return errors.New(i18n.M(loc, "err.quit.stop_failed", i18n.Vars{"name": next.Name}))
-		}
-		stopped[vmKeyForDriver(next.DriverID, next.Name)] = true
-	}
 }

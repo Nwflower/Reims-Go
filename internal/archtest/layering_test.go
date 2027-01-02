@@ -1,10 +1,56 @@
 package archtest
 
 import (
+	"go/ast"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+// The reviewed Wails contract still exposes native DTOs. Register only its
+// compiler-generated mirrors, with a tighter type-only boundary below.
+var bindingMirrors = map[string]string{
+	"internal/corehost":    "internal/corehost/dispatch_gen.go",
+	"internal/uishell/app": "internal/uishell/app/proxy_gen.go",
+}
+
+func init() {
+	for dir, file := range bindingMirrors {
+		macosSourceFiles[dir] = []string{file}
+	}
+}
+
+func TestNativeBindingTypesOnly(t *testing.T) {
+	allowed := map[string]string{
+		"installer": " Cached Release ",
+		"opencore":  " SMBIOSIdentity ",
+		"reims":     " SetOpts ExtraDevice CreateOpts VMDetail USBStatus ValidationIssue ",
+	}
+	for _, s := range sources(t) {
+		file, ok := bindingMirrors[s.dir()]
+		if !ok {
+			continue
+		}
+		for alias, path := range s.imports() {
+			if !isMacOSDir(path) {
+				continue
+			}
+			if s.rel != file || !isGeneratedGoSource(s) || path != "internal/macos/"+alias || allowed[alias] == "" {
+				t.Errorf("%s: forbidden native import %s", s.rel, path)
+			}
+			ast.Inspect(s.file, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if id, ok := sel.X.(*ast.Ident); ok && id.Name == alias && !strings.Contains(allowed[alias], " "+sel.Sel.Name+" ") {
+					t.Errorf("%s: unexpected native symbol %s.%s", s.rel, alias, sel.Sel.Name)
+				}
+				return true
+			})
+		}
+	}
+}
 
 func isSubtree(dir, root string) bool {
 	return dir == root || strings.HasPrefix(dir, root+"/")
@@ -22,7 +68,13 @@ func packageTier(dir string) int {
 	switch {
 	case isSubtree(dir, "pkg"):
 		return 0
-	case dir == "." || isSubtree(dir, "internal/app") || isSubtree(dir, "internal/cli"):
+	case dir == "internal/corehost/protocol", dir == "internal/contracts/driver", dir == "internal/linux/vmmproto",
+		dir == "internal/updatesupport", dir == "internal/host/window", dir == "internal/host/paging":
+		return 1
+	case dir == "cmd/gen-uiproxy" || dir == "internal/corehost" || dir == "internal/desktopcore" || isSubtree(dir, "internal/uishell"):
+		return 4
+	case dir == "." || dir == "internal/uihost/wailsadapter" || isSubtree(dir, "internal/app") || isSubtree(dir, "internal/cli") ||
+		isSubtree(dir, "internal/hostcli") || isSubtree(dir, "cmd/reims-host") || isSubtree(dir, "cmd/reims-native-agent"):
 		return 4
 	case isSubtree(dir, "internal/service"):
 		return 3
@@ -36,11 +88,18 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/dataroot") ||
 		isSubtree(dir, "internal/linux") ||
 		isSubtree(dir, "internal/android") ||
+		isSubtree(dir, "internal/nativemode/displayctl") ||
+		isSubtree(dir, "internal/nativemode/handoff") ||
+		isSubtree(dir, "internal/nativemode/qemuadapter") ||
+		isSubtree(dir, "internal/nativemode/supervisor") ||
+		isSubtree(dir, "internal/nativemode/vmmadapter") ||
 		isMacOSDir(dir):
 		return 2
 	case isSubtree(dir, "internal/config") ||
 		isSubtree(dir, "internal/console") ||
 		isSubtree(dir, "internal/control") ||
+		isSubtree(dir, "internal/coreipc") ||
+		isSubtree(dir, "internal/corectl") ||
 		isSubtree(dir, "internal/distro") ||
 		isSubtree(dir, "internal/downloader") ||
 		isSubtree(dir, "internal/envutil") ||
@@ -49,6 +108,15 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/filelock") ||
 		isSubtree(dir, "internal/host") ||
 		isSubtree(dir, "internal/i18n") ||
+		isSubtree(dir, "internal/nativemode/budget") ||
+		isSubtree(dir, "internal/nativemode/cleanlogin") ||
+		isSubtree(dir, "internal/nativemode/firstframe") ||
+		isSubtree(dir, "internal/nativemode/journal") ||
+		isSubtree(dir, "internal/nativemode/linuxhost") ||
+		isSubtree(dir, "internal/nativemode/overlay") ||
+		isSubtree(dir, "internal/nativemode/prociso") ||
+		isSubtree(dir, "internal/nativemode/reclaim") ||
+		isSubtree(dir, "internal/nativemode/reimsos") ||
 		isSubtree(dir, "internal/netproxy") ||
 		isSubtree(dir, "internal/networkmsg") ||
 		isSubtree(dir, "internal/packetbridge") ||
@@ -59,12 +127,51 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/syncutil") ||
 		isSubtree(dir, "internal/thumb") ||
 		isSubtree(dir, "internal/tray") ||
+		dir == "internal/uihost" ||
 		isSubtree(dir, "internal/version") ||
 		isSubtree(dir, "internal/vmstart") ||
 		isSubtree(dir, "locales"):
 		return 1
 	default:
 		return -1
+	}
+}
+
+func TestUIHostBoundary(t *testing.T) {
+	imports := map[string][]string{}
+	for _, s := range sources(t) {
+		if s.isTest() {
+			continue
+		}
+		for _, imp := range s.file.Imports {
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			imports[s.dir()] = append(imports[s.dir()], path)
+		}
+	}
+	seen := map[string]bool{}
+	var visit func(string, string)
+	visit = func(dir, chain string) {
+		if seen[dir] {
+			return
+		}
+		seen[dir] = true
+		for _, path := range imports[dir] {
+			if isSubtree(path, "github.com/wailsapp/wails/v2") || isSubtree(path, modulePath+"/internal/uihost/wailsadapter") {
+				t.Errorf("desktop dependency in UI-independent code: %s -> %s", chain, path)
+			} else if next, ok := strings.CutPrefix(path, modulePath+"/"); ok {
+				visit(next, chain+" -> "+next)
+			}
+		}
+	}
+	visit("internal/app", "internal/app")
+	visit("internal/corehost", "internal/corehost")
+	for dir := range imports {
+		if isSubtree(dir, "internal/app") || dir == "internal/uihost" {
+			visit(dir, dir)
+		}
 	}
 }
 

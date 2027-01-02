@@ -53,6 +53,9 @@ func TestSanitizeVMNoteAndStorageBreakdown(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, "cache", "download.tmp"), make([]byte, 75), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "reims-go.json"), make([]byte, 25), 0o644)
 
+	if err := os.MkdirAll(filepath.Join(vms, ".locks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	bd := computeStorageBreakdown(root, vms, inst, imgs)
 	if bd.VMsBytes != 1500 || bd.InstallersBytes != 1000 || bd.ImagesBytes != 2000 || bd.RuntimesBytes != 400 || bd.TotalBytes != 4900 {
 		t.Fatalf("breakdown = %+v", bd)

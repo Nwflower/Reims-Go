@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 36,
+  "authors": ["Nwflower"],
+  "zh": "插件可使用结构化回环端口转发。原始启动参数改为高风险权限，启用前显示完整参数，更新后参数变化需重新确认。修复插件启动拦截和虚拟机事件权限检查，逐次报告钩子失败，按十分钟窗口统计崩溃。Windows 后台插件可选择 AppContainer 隔离。新增实验性硬件配置和设备后端清单契约。",
+  "en": "Plugins can request loopback port forwarding. Raw launch arguments now require high-risk approval and renewed consent when they change. Fix startup vetoes and VM event permissions, report each hook failure and count crashes within ten minutes. Windows sidecars can opt into AppContainer isolation. Add experimental hardware profile and device backend metadata."
+}

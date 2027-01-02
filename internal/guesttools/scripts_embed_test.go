@@ -9,11 +9,11 @@ import (
 
 func TestEmbeddedGuestScriptsLFAndPlaceholders(t *testing.T) {
 	scripts := map[string][]byte{
-		"guest-tools.sh":                 GuestAgentScript(),
-		"Install-Reims-Tools.command":    GuestInstallScript(),
-		"Uninstall-Reims-Tools.command":  GuestUninstallScript(),
+		"guest-tools.sh":                    GuestAgentScript(),
+		"Install-Reims-Tools.command":       GuestInstallScript(),
+		"Uninstall-Reims-Tools.command":     GuestUninstallScript(),
 		"Apply-Prevent-Sleep-pmset.command": GuestPmsetScript(),
-		"Apply-Timezone.command":         []byte(guestApplyTimezone),
+		"Apply-Timezone.command":            []byte(guestApplyTimezone),
 	}
 	for name, body := range scripts {
 		if len(body) == 0 {

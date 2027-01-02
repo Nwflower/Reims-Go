@@ -8,11 +8,33 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
+
+func (m Manifest) validateHardware() error {
+	if m.Sandbox != "" && (m.Sandbox != SandboxAppContainer || strings.TrimSpace(m.Entry.Sidecar) == "") {
+		return fmt.Errorf("sandbox requires an appcontainer sidecar")
+	}
+	for _, p := range m.Contributes.HardwareProfiles {
+		if err := p.Validate(); err != nil {
+			return err
+		}
+	}
+	for _, d := range m.Contributes.DeviceBackends {
+		if !pluginproto.ValidDeviceKind(d.Kind) || d.ABIMajor != 1 || d.Features&1 == 0 || d.Sandbox != SandboxAppContainer {
+			return fmt.Errorf("invalid RDBP v1 backend %q: requires PRIVATE_SHM_COPY and appcontainer", d.Kind)
+		}
+		if !slices.Contains(m.Permissions, "device:"+d.Kind) {
+			return fmt.Errorf("missing device:%s permission", d.Kind)
+		}
+	}
+	return nil
+}
 
 // ValidateManifest validates plugin.json schema, ID, SemVer, engines, platforms,
 // and permissions (§6.2, §7.1, §9).
@@ -48,6 +70,12 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 		permSet := make(map[string]bool, len(m.Permissions))
 		for _, p := range m.Permissions {
 			permSet[p] = true
+		}
+		if err := m.validateLaunchPolicy(); err != nil {
+			return err
+		}
+		if err := m.validateHardware(); err != nil {
+			return err
 		}
 		hasThemeUIScript := false
 		for _, th := range m.Contributes.Themes {

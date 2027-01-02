@@ -1,6 +1,7 @@
 package reims
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,8 +9,7 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/pkg/atomicfile"
-	"github.com/pelletier/go-toml/v2"
+	"github.com/Nwflower/reims-go/internal/macos/registry"
 )
 
 // RegisterVMDirectory adds an existing reims-ctl VM directory to this data
@@ -56,49 +56,11 @@ func RegisterVMDirectory(dataRoot, dir string) (driver.VMInfo, error) {
 		}
 	}
 
-	regDir := registryDirForDataRoot(dataRoot)
-	if err := os.MkdirAll(regDir, 0o700); err != nil {
-		return driver.VMInfo{}, err
-	}
-	regPath := filepath.Join(regDir, "vms.toml")
-	raw, err := readVMMetadata(regPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return driver.VMInfo{}, err
-	}
-	registry := map[string]any{}
-	if len(raw) > 0 {
-		if err := toml.Unmarshal(raw, &registry); err != nil {
-			return driver.VMInfo{}, fmt.Errorf("parse %s: %w", regPath, err)
-		}
-	}
-	var entries []any
-	if value, ok := registry["vm"]; ok && value != nil {
-		list, ok := value.([]any)
-		if !ok {
-			return driver.VMInfo{}, fmt.Errorf("invalid VM entries in %s", regPath)
-		}
-		entries = list
-	}
-	for _, entry := range entries {
-		fields, ok := entry.(map[string]any)
-		if !ok {
-			return driver.VMInfo{}, fmt.Errorf("invalid VM entry in %s", regPath)
-		}
-		registeredName, _ := fields["name"].(string)
-		registeredDir, _ := fields["dir"].(string)
-		if strings.EqualFold(registeredName, vmName) {
-			return driver.VMInfo{}, fmt.Errorf("a VM named %q is already registered", registeredName)
-		}
-		if registeredDir != "" && samePathString(registeredDir, abs) {
-			return driver.VMInfo{}, fmt.Errorf("%s is already registered as %q", abs, registeredName)
-		}
-	}
-	registry["vm"] = append(entries, map[string]any{"name": vmName, "dir": abs})
-	out, err := toml.Marshal(registry)
+	store := registry.Store{Dir: registryDirForDataRoot(dataRoot)}
+	err = store.UpdateRegistry(context.Background(), func(r *registry.Registry) error {
+		return r.Append(vmName, abs)
+	})
 	if err != nil {
-		return driver.VMInfo{}, err
-	}
-	if err := atomicfile.Write(regPath, out, 0o600); err != nil {
 		return driver.VMInfo{}, err
 	}
 	return driver.VMInfo{Name: vmName, DriverID: driver.BuiltinReimsMacOSDriverID, Directory: abs}, nil

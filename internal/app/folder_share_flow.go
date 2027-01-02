@@ -2,17 +2,20 @@ package app
 
 import (
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/internal/service/guestlink"
 )
 
 type SharedFolderInfo struct {
@@ -41,86 +44,8 @@ func newSharedFolderID(name string) string {
 	return slug + "-" + strings.ToLower(rand.Text()[:6])
 }
 
-func pathContains(parent, child string) bool {
-	parent = strings.ToLower(filepath.Clean(parent))
-	child = strings.ToLower(filepath.Clean(child))
-	return child == parent || strings.HasPrefix(child, strings.TrimRight(parent, string(os.PathSeparator))+string(os.PathSeparator))
-}
-
-func folderPathsOverlap(first, second string) bool {
-	return first != "" && second != "" && (pathContains(first, second) || pathContains(second, first))
-}
-
-func canonicalPolicyPath(path string) string {
-	if path == "" {
-		return ""
-	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return path
-	}
-	if runtime.GOOS == "windows" {
-		if volume, err := host.ResolveDirectoryVolume(abs); err == nil {
-			return volume.CanonicalPath
-		}
-	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return resolved
-	}
-	return abs
-}
-
-type folderPathPolicy struct {
-	dataRoot string
-	subtrees []string
-	roots    []string
-}
-
-func (a *App) folderPolicy() folderPathPolicy {
-	a.mu.Lock()
-	dataRoot := a.cfg.DataRoot
-	a.mu.Unlock()
-	profile := os.Getenv("USERPROFILE")
-	systemDrive := os.Getenv("SystemDrive")
-	policy := folderPathPolicy{
-		dataRoot: canonicalPolicyPath(dataRoot),
-		subtrees: []string{os.Getenv("SystemRoot"), os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"),
-			os.Getenv("ProgramData"), os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA")},
-		roots: []string{profile},
-	}
-	if systemDrive != "" {
-		root := systemDrive + string(os.PathSeparator)
-		policy.subtrees = append(policy.subtrees, filepath.Join(root, "Program Files"),
-			filepath.Join(root, "Program Files (x86)"), filepath.Join(root, "ProgramData"))
-		policy.roots = append(policy.roots, filepath.Join(root, "Users"))
-	}
-	if profile != "" {
-		policy.subtrees = append(policy.subtrees, filepath.Join(profile, ".ssh"))
-	}
-	for i, path := range policy.subtrees {
-		policy.subtrees[i] = canonicalPolicyPath(path)
-	}
-	for i, path := range policy.roots {
-		policy.roots[i] = canonicalPolicyPath(path)
-	}
-	return policy
-}
-
-func (p folderPathPolicy) blocked(path string) bool {
-	if filepath.Dir(path) == path || folderPathsOverlap(p.dataRoot, path) {
-		return true
-	}
-	for _, tree := range p.subtrees {
-		if folderPathsOverlap(tree, path) {
-			return true
-		}
-	}
-	for _, root := range p.roots {
-		if root != "" && pathContains(path, root) {
-			return true
-		}
-	}
-	return false
+func (a *App) folderPolicy() guestlink.FolderPathPolicy {
+	return guestlink.FolderPolicyForRoot(a.currentDataRoot())
 }
 
 func (a *App) directoryVolume(path string) (host.DirectoryVolume, error) {
@@ -133,18 +58,7 @@ func (a *App) directoryVolume(path string) (host.DirectoryVolume, error) {
 	return host.ResolveDirectoryVolume(path)
 }
 
-func folderVolumeIssue(policy folderPathPolicy, vol host.DirectoryVolume, err error) string {
-	if errors.Is(err, os.ErrNotExist) {
-		return "missing"
-	}
-	if err != nil || !vol.FixedInternal || vol.IsVolumeRoot || (runtime.GOOS == "windows" && vol.VolumeGUID == "") ||
-		policy.blocked(vol.CanonicalPath) {
-		return "blocked"
-	}
-	return ""
-}
-
-func (a *App) resolveSharedFolders(cfg guesttools.VMConfig, policy folderPathPolicy) (SharedFolderSettings, []guesttools.ResolvedSharedFolder) {
+func (a *App) resolveSharedFolders(cfg guesttools.VMConfig, policy guestlink.FolderPathPolicy) (SharedFolderSettings, []guesttools.ResolvedSharedFolder) {
 	settings := SharedFolderSettings{
 		RequiredAgentVersion: guesttools.SharedFolderAgentVersion,
 		Folders:              make([]SharedFolderInfo, len(cfg.SharedFolders)),
@@ -152,7 +66,7 @@ func (a *App) resolveSharedFolders(cfg guesttools.VMConfig, policy folderPathPol
 	if len(cfg.SharedFolders) == 0 {
 		return settings, nil
 	}
-	sharedDir := canonicalPolicyPath(cfg.SharedDir)
+	sharedDir := guestlink.CanonicalPolicyPath(cfg.SharedDir)
 	volumes := make([]host.DirectoryVolume, len(cfg.SharedFolders))
 	paths := make([]string, len(cfg.SharedFolders))
 	ids := make(map[string]int, len(cfg.SharedFolders))
@@ -169,7 +83,7 @@ func (a *App) resolveSharedFolders(cfg guesttools.VMConfig, policy folderPathPol
 		if paths[i] == "" {
 			paths[i] = folder.HostPath
 		}
-		info.Issue = folderVolumeIssue(policy, vol, err)
+		info.Issue = guestlink.FolderVolumeIssue(policy, vol, err)
 		if err == nil {
 			switch {
 			case !strings.EqualFold(folder.VolumeGUID, vol.VolumeGUID):
@@ -190,11 +104,11 @@ func (a *App) resolveSharedFolders(cfg guesttools.VMConfig, policy folderPathPol
 	for i := range settings.Folders {
 		info := &settings.Folders[i]
 		if info.Issue == "" {
-			if folderPathsOverlap(paths[i], sharedDir) || ids[info.ID] > 1 || names[strings.ToLower(info.Name)] > 1 {
+			if guestlink.FolderPathsOverlap(paths[i], sharedDir) || ids[info.ID] > 1 || names[strings.ToLower(info.Name)] > 1 {
 				info.Issue = "overlap"
 			}
 			for j, other := range paths {
-				if i != j && folderPathsOverlap(paths[i], other) {
+				if i != j && guestlink.FolderPathsOverlap(paths[i], other) {
 					info.Issue = "overlap"
 					break
 				}
@@ -212,8 +126,12 @@ func (a *App) resolveSharedFolders(cfg guesttools.VMConfig, policy folderPathPol
 }
 
 func (a *App) validatedShareConfig(cfg guesttools.VMConfig) (guesttools.VMConfig, SharedFolderSettings) {
+	return captureGuestRoot(a).validatedShareConfig(a, cfg)
+}
+
+func (root guestRoot) validatedShareConfig(a *App, cfg guesttools.VMConfig) (guesttools.VMConfig, SharedFolderSettings) {
 	cfg = validatedDriveConfigForVolumes(cfg, shareableFixedDrives())
-	if sharedDir := a.vmSharedDir(cfg.VMName); sharedDir != "" {
+	if sharedDir := root.sharedDir(cfg.VMName); sharedDir != "" {
 		cfg.SharedDir = sharedDir
 	}
 	if len(cfg.SharedFolders) == 0 {
@@ -223,7 +141,7 @@ func (a *App) validatedShareConfig(cfg guesttools.VMConfig) (guesttools.VMConfig
 			RequiredAgentVersion: guesttools.SharedFolderAgentVersion, Folders: []SharedFolderInfo{},
 		}
 	}
-	policy := a.folderPolicy()
+	policy := guestlink.FolderPolicyForRoot(root.path)
 	settings, resolved := a.resolveSharedFolders(cfg, policy)
 	cfg.ResolvedFolders = resolved
 	cfg.VerifyFolderRoot = func(root *os.Root, folder guesttools.ResolvedSharedFolder) error {
@@ -236,7 +154,7 @@ func (a *App) validatedShareConfig(cfg guesttools.VMConfig) (guesttools.VMConfig
 		if err != nil {
 			return err
 		}
-		if folderVolumeIssue(policy, vol, nil) != "" || !strings.EqualFold(vol.VolumeGUID, folder.VolumeGUID) ||
+		if guestlink.FolderVolumeIssue(policy, vol, nil) != "" || !strings.EqualFold(vol.VolumeGUID, folder.VolumeGUID) ||
 			vol.CanonicalPath != folder.RootPath {
 			return os.ErrPermission
 		}
@@ -294,10 +212,15 @@ func (a *App) RemoveVMSharedFolder(name, folderID string) (SharedFolderSettings,
 }
 
 func (a *App) changeVMSharedFolder(vmName, vmDir, folderID, action, hostPath string, epoch uint64) (SharedFolderSettings, error) {
+	end, err := a.beginVMStart()
+	if err != nil {
+		return SharedFolderSettings{}, err
+	}
+	defer end()
 	if vmDir == "" {
 		return SharedFolderSettings{}, fmt.Errorf("VM %s has no directory", vmName)
 	}
-	srv, port, err := a.ensureGuestToolsBridge()
+	srv, _, err := a.ensureGuestToolsBridge()
 	if err != nil {
 		return SharedFolderSettings{}, err
 	}
@@ -309,11 +232,10 @@ func (a *App) changeVMSharedFolder(vmName, vmDir, folderID, action, hostPath str
 	if err := requireGuestToolsVM(vmDir); err != nil {
 		return SharedFolderSettings{}, err
 	}
-	cfg, configured, err := guesttools.ReadVMConfigStrict(vmDir)
+	cfg, err := guesttools.Preferences(vmDir, vmName)
 	if err != nil {
 		return SharedFolderSettings{}, fmt.Errorf("shared folder: corrupt_config")
 	}
-	cfg.VMName, cfg.Port = vmName, port
 	if sharedDir := a.vmSharedDir(vmName); sharedDir != "" {
 		cfg.SharedDir = sharedDir
 	}
@@ -326,7 +248,7 @@ func (a *App) changeVMSharedFolder(vmName, vmDir, folderID, action, hostPath str
 	switch action {
 	case "add":
 		volume, err := a.directoryVolume(hostPath)
-		if issue := folderVolumeIssue(a.folderPolicy(), volume, err); issue != "" {
+		if issue := guestlink.FolderVolumeIssue(a.folderPolicy(), volume, err); issue != "" {
 			return SharedFolderSettings{}, fmt.Errorf("shared folder: %s", issue)
 		}
 		names := make(map[string]bool, len(cfg.SharedFolders))
@@ -368,19 +290,155 @@ func (a *App) changeVMSharedFolder(vmName, vmDir, folderID, action, hostPath str
 	if (logMode == "ro" || logMode == "rw") && !settings.Folders[index].Available {
 		return SharedFolderSettings{}, fmt.Errorf("shared folder: %s", settings.Folders[index].Issue)
 	}
-	if !configured {
-		initial, err := guesttools.LoadOrCreateVMConfig(vmDir, vmName, cfg.SharedDir, port)
-		if err != nil {
-			return SharedFolderSettings{}, err
-		}
-		cfg.Token, cfg.PreventSleep = initial.Token, initial.PreventSleep
-		validated.Token, validated.PreventSleep = cfg.Token, cfg.PreventSleep
-	}
 	if err := guesttools.SaveVMConfig(vmDir, cfg); err != nil {
 		return SharedFolderSettings{}, err
 	}
-	srv.RegisterVM(validated)
+	if choice := guestChoice(a, vmName); cfg.IntegrationAllowed() && (choice == nil || *choice) {
+		a.setGuestPeer(&validated, vmDir)
+		srv.RegisterVM(validated)
+	}
 	a.emitVMLog(vmName, fmt.Sprintf("Shared folder id=%s mode=%s count=%d", id, logMode, len(cfg.SharedFolders)))
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return settings, nil
+}
+
+// The VM configuration mutex and start observation share the VM's lifetime.
+// inFlightStart and barrier are protected by App.mu, independently of the
+// configuration lock held inside the driver's before-start hook.
+type guestVMState struct {
+	guestlink.Runtime
+	inFlightStart int
+	barrier       uint64
+	choiceMu      sync.Mutex
+}
+
+func guestState(a *App, name string) *guestVMState {
+	entry, _ := a.net.guestToolsConfigLocks.LoadOrStore(strings.ToLower(name), &guestVMState{})
+	return entry.(*guestVMState)
+}
+
+func canRestoreGuest(a *App, srv *guesttools.Server) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !srv.Managed() || a.lifecycleSvc != nil && a.pluginMgr != nil
+}
+
+func (a *App) setGuestPeer(live *guesttools.VMConfig, dir string) {
+	if fyRunMacOSHost() && isMacOSDriverID(live.DriverID) && live.QEMUPath == "" {
+		live.QEMUPath, live.VMDir = a.activeQemuPath(), dir
+	}
+}
+
+func publishGuest(a *App, srv *guesttools.Server, dir string, c *guesttools.VMConfig, live guesttools.VMConfig) (uint64, error) {
+	a.setGuestPeer(&live, dir)
+	key := vmKey(c.VMName)
+	if choice := guestChoice(a, c.VMName); choice != nil && !*choice {
+		return 0, guesttools.ErrIntegrationDisabled
+	}
+	state := guestState(a, c.VMName)
+	return guestlink.Publish(srv, dir, c, live, &state.Runtime, func(since time.Time) bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.guestTools != srv {
+			return true
+		}
+		if state.inFlightStart > 0 || a.vm.transitions[key] == "resuming" {
+			return false
+		}
+		if a.lifecycleSvc == nil {
+			return true
+		}
+		return a.vm.lastVMListErr == nil && a.vm.lastVMsAt.After(since) && a.vm.observed.Order > state.barrier && a.vm.live[key].State != "running"
+	})
+}
+
+func guestChoice(a *App, name string) *bool {
+	if builtin.GuestRotationPending(captureGuestRoot(a).path, name) {
+		return new(false)
+	}
+	return savedGuestChoice(a, name)
+}
+
+func savedGuestChoice(a *App, name string) *bool {
+	return builtin.SavedGuestChoice(a.currentPlugins().pluginMgr, captureGuestRoot(a).path, name)
+}
+
+func applyGuestChoice(a *App, key string) {
+	ref, ok := driver.ParseVMRef(key)
+	if !ok || ref.DriverID != driver.BuiltinReimsMacOSDriverID {
+		return
+	}
+	root := captureGuestRoot(a)
+	srv := a.currentGuestToolsServer()
+	choice := savedGuestChoice(a, ref.Name)
+	if choice == nil {
+		return
+	}
+	if !*choice && srv != nil {
+		srv.UnregisterVM(key)
+	}
+	end, err := root.admit(a)
+	if err != nil {
+		return
+	}
+	defer end()
+	epoch := a.vmDeleteEpoch(ref.Name)
+	vm, err := a.resolveVMInfoContext(a.baseCtx(), ref.DriverID, ref.Name)
+	if err != nil || vm.Directory == "" {
+		a.emitVMLog(ref.Name, "Guest Tools policy saved, could not resolve the VM to update its local configuration")
+		return
+	}
+	unlock := a.lockGuestToolsVM(ref.Name)
+	if a.vmDeleteEpoch(ref.Name) != epoch || requireGuestToolsVM(vm.Directory) != nil {
+		unlock()
+		return
+	}
+	var cfg guesttools.VMConfig
+	if !*choice || builtin.GuestRotationPending(root.path, ref.Name) {
+		cfg, err = guestlink.Configure(srv, vm.Directory, ref.Name, false, new(false))
+		if err == nil {
+			err = builtin.SetGuestRotation(root.path, ref.Name, false)
+		}
+	}
+	if err == nil && *choice {
+		cfg, err = guestlink.Enable(srv, vm.Directory, ref.Name)
+	}
+	unlock()
+	if err != nil {
+		a.emitVMLog(ref.Name, err.Error())
+		return
+	}
+	if srv != nil && cfg.IntegrationAllowed() && vm.State == "running" {
+		a.registerSavedGuestToolsConfig(root, srv, guestlink.Port(srv), ref.Name, vm.Directory, epoch)
+	}
+	a.emitStateChangedScope("vm")
+}
+
+// Destructive deletion retires both historical setting keys. Keeping the
+// files preserves the association for a later re-registration.
+func forgetGuestChoice(a *App, name string, keepFiles bool) error {
+	if keepFiles {
+		return nil
+	}
+	state := guestState(a, name)
+	state.choiceMu.Lock()
+	defer state.choiceMu.Unlock()
+	return builtin.ForgetGuestChoice(a.currentPlugins().pluginMgr, captureGuestRoot(a).path, name)
+}
+
+func guestStartChoice(a *App, name string) *bool {
+	// A stored opt-in belongs to the previous identity until an explicit
+	// enable or installer has established this VM's local configuration.
+	if choice := guestChoice(a, name); choice != nil && !*choice {
+		return choice
+	}
+	return nil
+}
+
+func guestExit(a *App, key string) func(bool) {
+	ref, ok := driver.ParseVMRef(key)
+	if !ok || ref.DriverID != driver.BuiltinReimsMacOSDriverID {
+		return func(bool) {}
+	}
+	return guestState(a, ref.Name).OnExit(a.currentGuestToolsServer(), key)
 }

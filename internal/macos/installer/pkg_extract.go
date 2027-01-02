@@ -55,7 +55,7 @@ func FindFileInHFSPlusImage(f *os.File, targetName string) (offset, size int64, 
 	entriesLBA := binary.LittleEndian.Uint64(gptHdr[72:80])
 	numEntries := binary.LittleEndian.Uint32(gptHdr[80:84])
 	entrySize := binary.LittleEndian.Uint32(gptHdr[84:88])
-	if entrySize < 128 || numEntries == 0 || numEntries > 1024 {
+	if entrySize < 128 || entrySize > 4096 || numEntries == 0 || numEntries > 1024 {
 		return 0, 0, fmt.Errorf("invalid GPT table (entries=%d size=%d)", numEntries, entrySize)
 	}
 
@@ -85,7 +85,7 @@ func FindFileInHFSPlusImage(f *os.File, targetName string) (offset, size int64, 
 		return 0, 0, fmt.Errorf("unexpected HFS+ signature %q", string(vh[0:2]))
 	}
 	blockSize := int64(binary.BigEndian.Uint32(vh[40:44]))
-	if blockSize == 0 || blockSize%512 != 0 {
+	if blockSize == 0 || blockSize > 1<<20 || blockSize%512 != 0 {
 		return 0, 0, fmt.Errorf("invalid HFS+ block size %d", blockSize)
 	}
 
@@ -118,7 +118,7 @@ func FindFileInHFSPlusImage(f *os.File, targetName string) (offset, size int64, 
 		fLink := binary.BigEndian.Uint32(nodeBuf[0:4])
 		kind := int8(nodeBuf[8])
 		numRecs := int(binary.BigEndian.Uint16(nodeBuf[10:12]))
-		if kind != -1 {
+		if kind != -1 || numRecs > int(nodeSize)/2 {
 			break
 		}
 		for r := 0; r < numRecs; r++ {
@@ -160,7 +160,12 @@ func FindFileInHFSPlusImage(f *os.File, targetName string) (offset, size int64, 
 			forkOff := dataOff + 88
 			logicalSize := int64(binary.BigEndian.Uint64(nodeBuf[forkOff : forkOff+8]))
 			startBlock := int64(binary.BigEndian.Uint32(nodeBuf[forkOff+16 : forkOff+20]))
-			return partStart + startBlock*blockSize, logicalSize, nil
+			off := partStart + startBlock*blockSize
+			blocks := int64(binary.BigEndian.Uint32(nodeBuf[forkOff+20 : forkOff+24]))
+			if off < partStart || off > info.Size() || logicalSize < 0 || logicalSize > info.Size()-off || logicalSize > blocks*blockSize {
+				return 0, 0, errors.New("invalid or fragmented HFS+ data fork")
+			}
+			return off, logicalSize, nil
 		}
 		curNode = fLink
 	}

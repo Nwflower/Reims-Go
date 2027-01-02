@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 35,
+  "authors": ["Nwflower"],
+  "zh": "优化托管驱动的虚拟机列表查询与后台轮询开销，在驱动能力描述中新增可选的 list_includes_session 字段，声明后列表查询不再逐台回退调用 Show，未声明的外部驱动继续保持原有回退兼容，同时改进慢轮询间隔计算与完成态会话浮层清理复杂度。",
+  "en": "Optimize hosted driver VM listing and background polling overhead by adding an optional list_includes_session capability flag so drivers whose List already reports live session state skip per-VM Show fallbacks (external drivers that omit the flag retain the existing fallback), while preserving full poll intervals after slow listings and reducing completed-overlay cleanup complexity."
+}

@@ -22,7 +22,15 @@ var callDesktopAutoInstall = func(ctx context.Context, req control.AutoInstallRe
 	return control.Call(ctx, control.HostPluginID, control.ChannelAutoInstall, req, out)
 }
 
-var desktopPIDForAutoInstall = DesktopWindowPID
+var desktopPIDForAutoInstall = desktopOwner
+
+func autoInstallQuery(sub string) bool {
+	switch sub {
+	case "list", "preflight", "status", "diagnostic":
+		return true
+	}
+	return false
+}
 
 func isDesktopDataRootMismatch(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "data_root_mismatch")
@@ -114,8 +122,15 @@ func cmdVMAutoInstall(cfg *config.Config, _ i18n.Locale, args []string) error {
 			}
 			return err
 		}
-		if sub == "stop" && !isDesktopDataRootMismatch(err) {
-			if desktopPIDForAutoInstall() != 0 {
+		if sub == "stop" {
+			pid, discoverErr := desktopPIDForAutoInstall(ctx)
+			if discoverErr != nil {
+				return fmt.Errorf("cannot confirm desktop state: %w", discoverErr)
+			}
+			if isDesktopDataRootMismatch(err) {
+				return err
+			}
+			if pid != 0 {
 				return fmt.Errorf("Reims-Go desktop app is running, but the control channel could not be reached (%w); stop auto-install from the desktop app to avoid leaving a live session running", err)
 			}
 			if !isDesktopControlUnavailable(err) {
@@ -127,7 +142,7 @@ func cmdVMAutoInstall(cfg *config.Config, _ i18n.Locale, args []string) error {
 		}
 	}
 
-	mgr, _, err := openCLIPluginManager(cfg, false)
+	mgr, _, err := bootstrapCLI(cfg, false, autoInstallQuery(sub))
 	if err != nil {
 		return err
 	}

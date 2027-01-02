@@ -19,6 +19,7 @@ interface Props {
 }
 
 const FINDING_COPY: Record<DiagnosticFinding['code'], { title: I18nKey; desc: I18nKey }> = {
+  guest_graphics_disabled: { title: 'guestGraphicsDisabled', desc: 'guestGraphicsRemedy' },
   gpu_device_lost: { title: 'diagFindingGpuDeviceLostTitle', desc: 'diagFindingGpuDeviceLostDesc' },
   gpu_vulkan_floor: { title: 'diagFindingGpuVulkanFloorTitle', desc: 'diagFindingGpuVulkanFloorDesc' },
   whpx_unavailable: { title: 'diagFindingWhpxUnavailableTitle', desc: 'diagFindingWhpxUnavailableDesc' },

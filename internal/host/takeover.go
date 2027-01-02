@@ -20,11 +20,11 @@ const (
 	takeoverWMXButtonUp   = 0x020C
 	takeoverWMMouseHWheel = 0x020E
 
-	takeoverVKTab       = 0x09
-	takeoverVKMenu      = 0x12
-	takeoverVKEscape    = 0x1B
-	takeoverVKLWin      = 0x5B
-	takeoverVKRWin      = 0x5C
+	takeoverVKTab         = 0x09
+	takeoverVKMenu        = 0x12
+	takeoverVKEscape      = 0x1B
+	takeoverVKLWin        = 0x5B
+	takeoverVKRWin        = 0x5C
 	takeoverVKLMenu       = 0xA4
 	takeoverVKRMenu       = 0xA5
 	takeoverLLKHFLowerInj = 0x00000002

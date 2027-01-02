@@ -51,7 +51,8 @@ func (m *Manager) InstallArchiveWithSource(ctx context.Context, archivePath stri
 		rec = &PluginRecord{ID: installed.Manifest.ID}
 		// Establish the initial pin from the verified archive. Updates must
 		// preserve disabled choices and pass the existing approval gate below.
-		if officialMarket && !m.safeMode {
+		if officialMarket && !m.safeMode && !slices.Contains(installed.Manifest.Permissions, PermRawLaunchArgs) {
+			rec.ApprovedSandbox = installed.Manifest.Sandbox
 			rec.ApprovedPermissions = append([]string(nil), installed.Manifest.Permissions...)
 			rec.ApprovedEntryHash = installed.EntryHash
 			rec.Enabled = true
@@ -62,6 +63,8 @@ func (m *Manager) InstallArchiveWithSource(ctx context.Context, archivePath stri
 		// replacement, even with identical entry bytes.
 		rec.ApprovedPermissions = nil
 		rec.ApprovedEntryHash = ""
+		rec.ApprovedRawArgsHash = ""
+		rec.ApprovedSandbox = ""
 		rec.Enabled = false
 	}
 	if !slices.Contains(rec.InstalledVersions, installed.Manifest.Version) {
@@ -73,7 +76,7 @@ func (m *Manager) InstallArchiveWithSource(ctx context.Context, archivePath stri
 	rec.UpdatedAt = time.Now()
 
 	// If upgrade introduces unapproved high-risk permissions or changed binary hash, pause it (§7.1).
-	if computeNeedsApproval(installed.Manifest, installed.Trust, rec.ApprovedPermissions, rec.ApprovedEntryHash, installed.EntryHash) {
+	if rec.needsApproval(installed.Manifest, installed.Trust, installed.EntryHash) {
 		rec.Enabled = false
 	}
 	if err := m.saveStateLocked(); err != nil {
@@ -171,6 +174,8 @@ func (m *Manager) Enable(ctx context.Context, id string, approveHighRisk bool) e
 		}
 		rec.ApprovedPermissions = perms
 		rec.ApprovedEntryHash = info.EntryHash
+		rec.ApprovedRawArgsHash = info.RawArgsHash
+		rec.ApprovedSandbox = info.Sandbox
 	}
 	dir := info.InstallDir
 	recCopy := *rec
@@ -179,7 +184,7 @@ func (m *Manager) Enable(ctx context.Context, id string, approveHighRisk bool) e
 
 	// Re-read pinned entries in case files changed while disabled.
 	var err error
-	recheck := approveHighRisk || officialMarket || prev.ApprovedEntryHash != ""
+	recheck := approveHighRisk || officialMarket || prev.ApprovedEntryHash != "" || prev.ApprovedRawArgsHash != "" || prev.ApprovedSandbox != ""
 	if recheck && dir != "" && info.Source != SourceBuiltin && info.Source != SourceBundled {
 		err = m.registerExternalDir(dir, &recCopy, false)
 	}
@@ -189,6 +194,7 @@ func (m *Manager) Enable(ctx context.Context, id string, approveHighRisk bool) e
 	if err != nil {
 		m.mu.Lock()
 		rec.Enabled, rec.ApprovedPermissions, rec.ApprovedEntryHash = prev.Enabled, prev.ApprovedPermissions, prev.ApprovedEntryHash
+		rec.ApprovedRawArgsHash, rec.ApprovedSandbox = prev.ApprovedRawArgsHash, prev.ApprovedSandbox
 		m.mu.Unlock()
 		return err
 	}

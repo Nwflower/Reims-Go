@@ -1,6 +1,7 @@
 package host
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,57 +21,72 @@ type InputFilterRule struct {
 	Horizontal bool            `json:"horizontal"`
 }
 
-// EvalWheelFilter evaluates declarative wheel-invert rules for vmName and axis.
-// Pure Go function so rule evaluation is deterministically unit-tested on every OS.
-func EvalWheelFilter(rules []InputFilterRule, vmName string, horizontal bool, delta int16) (int16, bool) {
-	if delta == 0 || len(rules) == 0 {
-		return delta, false
-	}
+type wheelMask uint8
+
+const (
+	invertVertical wheelMask = 1 << iota
+	invertHorizontal
+	installHook
+)
+
+type wheelIndex struct {
+	all  wheelMask
+	byVM map[string]wheelMask
+}
+
+func compileWheelRules(rules []InputFilterRule) *wheelIndex {
+	idx := &wheelIndex{byVM: make(map[string]wheelMask)}
 	for _, r := range rules {
 		if !strings.EqualFold(r.Event, "mouse_wheel") || !strings.EqualFold(r.Transform, "invert") {
 			continue
 		}
-		if len(r.VMNames) > 0 && !r.VMNames[vmName] {
-			continue
-		}
+		var mask wheelMask
 		axis := strings.ToLower(strings.TrimSpace(r.Axis))
-		matchAxis := false
-		if horizontal {
-			matchAxis = r.Horizontal || axis == "horizontal" || axis == "both"
-		} else {
-			matchAxis = r.Vertical || axis == "vertical" || axis == "both" || (axis == "" && !r.Horizontal)
+		if r.Horizontal || axis == "horizontal" || axis == "both" {
+			mask |= invertHorizontal
 		}
-		if matchAxis {
-			// Guard against int16(-32768) overflow on negation.
-			if delta == -32768 {
-				return 32767, true
+		if r.Vertical || axis == "vertical" || axis == "both" || (axis == "" && !r.Horizontal) {
+			mask |= invertVertical
+		}
+		// An omitted axis defaults to vertical for evaluation, but on its
+		// own did not opt in to installing a global hook.
+		if r.Vertical || r.Horizontal || r.Axis != "" {
+			mask |= installHook
+		}
+		if len(r.VMNames) == 0 {
+			idx.all |= mask
+		}
+		for name, enabled := range r.VMNames {
+			if enabled {
+				idx.byVM[name] |= mask
 			}
-			return -delta, true
 		}
 	}
-	return delta, false
+	return idx
 }
 
-// hasMatchingWheelTarget returns true when at least one running target VM is
-// matched by at least one active mouse_wheel filter rule (§5.4 on-demand hook).
-func hasMatchingWheelTarget(rules []InputFilterRule, targets []IMETarget) bool {
-	if len(rules) == 0 || len(targets) == 0 {
-		return false
+func (idx *wheelIndex) mask(name string) wheelMask {
+	return idx.all | idx.byVM[name]
+}
+
+func (idx *wheelIndex) eval(vmName string, horizontal bool, delta int16) (int16, bool) {
+	axis := invertVertical
+	if horizontal {
+		axis = invertHorizontal
 	}
-	for _, t := range targets {
-		if t.PID == 0 {
-			continue
-		}
-		for _, r := range rules {
-			if !strings.EqualFold(r.Event, "mouse_wheel") || !strings.EqualFold(r.Transform, "invert") {
-				continue
-			}
-			if !r.Vertical && !r.Horizontal && r.Axis == "" {
-				continue
-			}
-			if len(r.VMNames) == 0 || r.VMNames[t.VMName] {
-				return true
-			}
+	if delta == 0 || idx.mask(vmName)&axis == 0 {
+		return delta, false
+	}
+	if delta == -32768 {
+		return 32767, true
+	}
+	return -delta, true
+}
+
+func (idx *wheelIndex) matches(targets []IMETarget) bool {
+	for _, target := range targets {
+		if target.PID > 0 && idx.mask(target.VMName)&installHook != 0 {
+			return true
 		}
 	}
 	return false
@@ -85,8 +101,9 @@ type InputService struct {
 	imeBridge   *IMEBridge
 	targets     []IMETarget
 	targetByPID atomic.Pointer[map[uint32]IMETarget]
-	rules       atomic.Pointer[[]InputFilterRule]
+	rules       atomic.Pointer[wheelIndex]
 	mouseHook   *mouseWheelHook
+	retryHook   bool
 	closed      bool
 }
 
@@ -98,8 +115,7 @@ func NewInputService(onIMEText func(target IMETarget, text string)) *InputServic
 	}
 	emptyTargets := make(map[uint32]IMETarget)
 	s.targetByPID.Store(&emptyTargets)
-	emptyRules := []InputFilterRule{}
-	s.rules.Store(&emptyRules)
+	s.rules.Store(compileWheelRules(nil))
 	return s
 }
 
@@ -137,6 +153,12 @@ func (s *InputService) SetTargets(targets []IMETarget) {
 	if s.closed {
 		return
 	}
+	if slices.Equal(s.targets, targets) {
+		if s.retryHook {
+			s.reconcileMouseHookLocked()
+		}
+		return
+	}
 	cp := append([]IMETarget(nil), targets...)
 	s.targets = cp
 	m := make(map[uint32]IMETarget, len(cp))
@@ -160,8 +182,7 @@ func (s *InputService) SetFilterRules(rules []InputFilterRule) {
 	if s.closed {
 		return
 	}
-	cp := append([]InputFilterRule(nil), rules...)
-	s.rules.Store(&cp)
+	s.rules.Store(compileWheelRules(rules))
 	s.reconcileMouseHookLocked()
 }
 
@@ -180,15 +201,13 @@ func (s *InputService) IsMouseHookInstalled() bool {
 }
 
 func (s *InputService) reconcileMouseHookLocked() {
-	rulesPtr := s.rules.Load()
-	var rules []InputFilterRule
-	if rulesPtr != nil {
-		rules = *rulesPtr
-	}
-	need := hasMatchingWheelTarget(rules, s.targets)
+	need := s.rules.Load().matches(s.targets)
+	s.retryHook = false
 	if need && s.mouseHook == nil {
 		if mh, err := startMouseWheelHook(s); err == nil {
 			s.mouseHook = mh
+		} else {
+			s.retryHook = true
 		}
 	} else if !need && s.mouseHook != nil {
 		s.mouseHook.Close()

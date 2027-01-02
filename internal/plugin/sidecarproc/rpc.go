@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/Nwflower/reims-go/internal/control/vmtrace"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -50,6 +52,9 @@ type RPCRequestHandler func(ctx context.Context, params json.RawMessage) (any, e
 // RPCConn implements bidirectional Content-Length framed JSON-RPC 2.0 over
 // stdio pipes with a single writer goroutine and bounded queue (§8).
 type RPCConn struct {
+	life        context.Context
+	stop        context.CancelFunc
+	inbound     pluginproto.Inflight
 	r           *bufio.Reader
 	w           io.Writer
 	writeCh     chan []byte
@@ -65,6 +70,7 @@ type RPCConn struct {
 	pending    map[string]chan rpcEnvelope
 	handlers   map[string]RPCRequestHandler
 	inboundSem chan struct{}
+	inboundWG  sync.WaitGroup
 	closed     bool
 	writeErr   error
 	doneCh     chan struct{}
@@ -88,6 +94,7 @@ func NewRPCConn(r io.Reader, w io.Writer) *RPCConn {
 		inboundSem:  make(chan struct{}, 32),
 		doneCh:      make(chan struct{}),
 	}
+	c.life, c.stop = context.WithCancel(context.Background())
 	go c.writeLoop()
 	go c.readLoop()
 	return c
@@ -105,13 +112,39 @@ func (c *RPCConn) Handle(method string, h RPCRequestHandler) {
 	c.mu.Unlock()
 }
 
+// RegisteredFeatures filters a fresh catalog in place. Shared features
+// require every stable method in the group, including embedder methods.
+func (c *RPCConn) RegisteredFeatures(features []string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	missing := make(map[string]bool)
+	for method, spec := range pluginproto.HostMethods {
+		if spec.Status == pluginproto.StatusStable && c.handlers[method] == nil {
+			missing[pluginproto.Feature(method)] = true
+		}
+	}
+	if missing["host.console.screenshot"] {
+		missing["host.console.screenshot.region"] = true
+	}
+	if missing["host.download"] {
+		missing["host.download.timeouts"] = true
+		missing["host.download.customMirror"] = true
+	}
+	return slices.DeleteFunc(features, func(feature string) bool { return missing[feature] })
+}
+
 // Call sends a JSON-RPC 2.0 request and waits for the response or ctx cancellation.
 func (c *RPCConn) Call(ctx context.Context, method string, params any, out any) error {
+	defer vmtrace.StartSpan(ctx, vmtrace.SidecarRPC).End()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if c.writesSealed() {
 		return errRPCWriteClosed
 	}
 	idNum := c.nextID.Add(1)
-	idKey := strconv.FormatUint(idNum, 10)
+	rawID := json.RawMessage(strconv.FormatUint(idNum, 10))
+	idKey := pluginproto.RequestKey(rawID)
 	var rawParams json.RawMessage
 	if params != nil {
 		b, err := json.Marshal(params)
@@ -122,7 +155,7 @@ func (c *RPCConn) Call(ctx context.Context, method string, params any, out any) 
 	}
 	env := rpcEnvelope{
 		JSONRPC: "2.0",
-		ID:      json.RawMessage(idKey),
+		ID:      rawID,
 		Method:  method,
 		Params:  rawParams,
 	}
@@ -163,6 +196,9 @@ func (c *RPCConn) Call(ctx context.Context, method string, params any, out any) 
 		}
 		return nil
 	case <-ctx.Done():
+		cancelCtx, stop := context.WithTimeout(c.life, 100*time.Millisecond)
+		defer stop()
+		_ = c.Notify(cancelCtx, pluginproto.CancelRequest, pluginproto.CancelParams{ID: env.ID})
 		return ctx.Err()
 	case <-c.closeCh:
 		return errors.New("rpc connection closed")
@@ -216,6 +252,10 @@ func (c *RPCConn) enqueue(ctx context.Context, payload []byte) error {
 		}
 		return ctx.Err()
 	}
+	return c.publishReserved(payload)
+}
+
+func (c *RPCConn) publishReserved(payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.writesSealed() {
@@ -305,6 +345,7 @@ func (c *RPCConn) writeFrames() error {
 func (c *RPCConn) readLoop() {
 	defer func() {
 		c.Close()
+		c.inboundWG.Wait()
 		close(c.doneCh)
 	}()
 	for {
@@ -316,22 +357,52 @@ func (c *RPCConn) readLoop() {
 		if err := json.Unmarshal(frame, &env); err != nil {
 			continue
 		}
+		if env.Method != "" && pluginproto.InvalidRequestID(env.ID) {
+			// An invalid call has no matchable ID. Never wait for the peer
+			// to read its error before processing subsequent cancellations.
+			select {
+			case c.writeSlots <- struct{}{}:
+				_ = c.publishReserved([]byte(pluginproto.InvalidIDResponse))
+			default:
+			}
+			continue
+		}
+		if env.Method == pluginproto.CancelRequest {
+			c.inbound.Cancel(env.Params)
+			continue
+		}
 		if env.Method != "" {
-			// Bounded inbound concurrency so a misbehaving sidecar cannot spawn
-			// unbounded goroutines in the host.
 			select {
 			case c.inboundSem <- struct{}{}:
-				go func(e rpcEnvelope) {
+				ctx, done, ok := c.inbound.Start(c.life, env.ID)
+				if !ok {
+					return
+				}
+				c.inboundWG.Add(1)
+				go func() {
+					defer c.inboundWG.Done()
 					defer func() { <-c.inboundSem }()
-					c.dispatchInbound(e)
-				}(env)
+					defer done()
+					c.dispatch(ctx, env)
+				}()
 			case <-c.closeCh:
 				return
+			default:
+				// Never block the reader behind handlers that may need the next
+				// frame (a cancellation or a nested RPC response) to finish.
+				if len(env.ID) > 0 {
+					ctx, cancel := context.WithTimeout(c.life, 100*time.Millisecond)
+					err := c.sendResponse(ctx, env.ID, nil, &RPCError{Code: -32000, Message: "too many in-flight requests"})
+					cancel()
+					if err != nil {
+						return
+					}
+				}
 			}
 			continue
 		}
 		if len(env.ID) > 0 {
-			key := strings.TrimSpace(string(env.ID))
+			key := pluginproto.RequestKey(env.ID)
 			c.mu.Lock()
 			ch := c.pending[key]
 			delete(c.pending, key)
@@ -346,56 +417,77 @@ func (c *RPCConn) readLoop() {
 	}
 }
 
-func (c *RPCConn) dispatchInbound(env rpcEnvelope) {
+func (c *RPCConn) dispatch(ctx context.Context, env rpcEnvelope) {
 	c.mu.Lock()
 	h := c.handlers[env.Method]
 	c.mu.Unlock()
 
 	if h == nil {
 		if len(env.ID) > 0 {
-			c.sendResponse(env.ID, nil, &RPCError{Code: RPCMethodNotFound, Message: "method not found: " + env.Method})
+			c.sendResponse(c.life, env.ID, nil, &RPCError{Code: RPCMethodNotFound, Message: "method not found: " + env.Method})
 		}
 		return
 	}
-	res, err := h(context.Background(), env.Params)
-	if len(env.ID) == 0 {
-		return // notification
-	}
-	if err != nil {
-		// A handler that names a JSON-RPC code keeps it, so a rejected request
-		// is distinguishable from a failed one.
-		var rpcErr *RPCError
-		if errors.As(err, &rpcErr) {
-			c.sendResponse(env.ID, nil, rpcErr)
-			return
+	ctx, request := vmtrace.Begin(ctx, env.Method, vmtrace.SidecarRPC)
+	completed := false
+	var err error
+	defer request.EndOnReturn(&completed, &err)
+	res, err := h(ctx, env.Params)
+	if len(env.ID) > 0 {
+		if err == nil {
+			err = c.sendResponse(c.life, env.ID, res, nil)
+		} else {
+			// Keep the handler's JSON-RPC code and trace the original failure.
+			var rpcErr *RPCError
+			if !errors.As(err, &rpcErr) {
+				rpcErr = &RPCError{Code: -32000, Message: err.Error()}
+			}
+			c.sendResponse(c.life, env.ID, nil, rpcErr)
 		}
-		c.sendResponse(env.ID, nil, &RPCError{Code: -32000, Message: err.Error()})
-		return
 	}
-	c.sendResponse(env.ID, res, nil)
+	completed = true
 }
 
-func (c *RPCConn) sendResponse(id json.RawMessage, result any, rpcErr *RPCError) {
+func (c *RPCConn) sendResponse(ctx context.Context, id json.RawMessage, result any, rpcErr *RPCError) error {
 	env := rpcEnvelope{
 		JSONRPC: "2.0",
 		ID:      id,
 		Error:   rpcErr,
 	}
+	var resultErr error
 	if rpcErr == nil {
 		if result == nil {
 			env.Result = json.RawMessage("null")
-		} else if b, err := json.Marshal(result); err == nil {
-			env.Result = b
+		} else {
+			// Still send the envelope on failure, but report it to the trace.
+			env.Result, resultErr = json.Marshal(result)
 		}
 	}
-	if b, err := json.Marshal(env); err == nil {
-		_ = c.enqueue(context.Background(), b)
+	b, err := json.Marshal(env)
+	if err != nil {
+		return err
 	}
+	if len(b) > MaxRPCFrameBytes {
+		resultErr = errors.New("RPC response exceeds frame limit")
+		env.Result = nil
+		env.Error = &RPCError{Code: -32000, Message: resultErr.Error()}
+		b, err = json.Marshal(env)
+		if err != nil || len(b) > MaxRPCFrameBytes {
+			return resultErr
+		}
+	}
+	if err := c.enqueue(ctx, b); err != nil {
+		return err
+	}
+	return resultErr
 }
 
 // Close closes the RPC connection and fails all pending outbound calls.
 func (c *RPCConn) Close() {
 	c.closeOnce.Do(func() {
+		if c.stop != nil {
+			c.stop()
+		}
 		c.writeMu.Lock()
 		if !c.writesSealed() {
 			close(c.writeSealed)

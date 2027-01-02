@@ -99,8 +99,14 @@ func TestAppGuestToolsHostDNSToggle(t *testing.T) {
 	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}, guestTools: srv,
 		lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil)}
 	imagePath := a.guestToolsImagePath(name)
+	// This test exercises DNS changes on a VM that already has an agent.
+	installed, err := guesttools.LoadOrCreateVMConfig(vmDir, name, a.vmSharedDir(name), port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.RegisterVM(installed)
 	const imageContents = "existing REIMSTOOLS image"
-	var token string
+	token := installed.Token
 	for _, enabled := range []bool{true, false} {
 		if !enabled {
 			report := func(body string) {

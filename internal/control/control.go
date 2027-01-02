@@ -108,7 +108,30 @@ func Call(ctx context.Context, pluginID, channel string, payload any, out any) e
 	return nil
 }
 
+const ConnectVersion = 1
+
+// ConnectHello contains no plugin payload. Legacy hosts reject the frame
+// before dispatch and keep the connection open for a legacy client.
+type ConnectHello struct {
+	Version  int    `json:"version"`
+	DataRoot string `json:"data_root"`
+	Explicit bool   `json:"explicit,omitempty"`
+}
+
+type ConnectAck struct {
+	Version    int    `json:"version"`
+	ControlGen uint64 `json:"control_gen"`
+}
+
+const LegacyMissingMessage = "plugin, channel and valid JSON message are required"
+
+var (
+	ErrDataRootMismatch = errors.New("data_root_mismatch")
+	ErrHostUpgrade      = errors.New("host_upgrade_required")
+)
+
 type Request struct {
+	Hello      *ConnectHello   `json:"hello,omitempty"`
 	PluginID   string          `json:"plugin_id,omitempty"`
 	Channel    string          `json:"channel,omitempty"`
 	Message    json.RawMessage `json:"message,omitempty"`
@@ -117,6 +140,7 @@ type Request struct {
 }
 
 type Response struct {
+	Ack       *ConnectAck     `json:"ack,omitempty"`
 	RequestID json.RawMessage `json:"request_id,omitempty"`
 	Message   json.RawMessage `json:"message,omitempty"`
 	Error     string          `json:"error,omitempty"`
@@ -140,6 +164,8 @@ type Target struct {
 //   - OnSessionClose runs unconditionally once per connection after OnSessionEnd
 //     so per-connection metadata never leaks on idle connections.
 type Options struct {
+	// CheckRoot checks the desktop's current root and generation together.
+	CheckRoot         func(string, uint64) error
 	InitialGeneration uint64
 	OnSessionStart    func(session string)
 	OnSessionEnd      func(session string, targets []Target)
@@ -206,6 +232,15 @@ func pipeNameForExecutable(exe string) string {
 
 func executableScope(exe string) (exeHash, userScope string) {
 	identity := filepath.Clean(exe)
+	// Keep both the primary endpoint and all Unix fallback candidates
+	// separate from the installed desktop, even for the same executable.
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		location := os.Getenv("REIMS_GO_LOCATION_FILE")
+		if abs, err := filepath.Abs(location); err == nil {
+			location = abs
+		}
+		identity += "\x00first-run\x00" + location
+	}
 	if runtime.GOOS == "windows" {
 		identity = strings.ToLower(identity)
 	}

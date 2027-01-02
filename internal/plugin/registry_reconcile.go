@@ -3,144 +3,211 @@ package plugin
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/plugin/internal/topology"
 )
 
-// Reconcile brings active plugins into convergence with desired state and
-// service dependency graph using close-then-open fixed-point iteration.
+// Reconcile closes consumers first, then opens providers first. Callbacks run
+// without mu held. reconcileMu serializes the two graphs across passes.
 func (r *Registry) Reconcile(ctx context.Context) {
+	r.reconcile(ctx, false)
+}
+
+func (r *Registry) reconcile(ctx context.Context, shutdown bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	r.reconcileMu.Lock()
-	defer r.reconcileMu.Unlock()
-
-	// Dispose leaves first (plugins that no other active plugin depends on) so
-	// dependent consumers always unload before their service providers.
-	for {
-		var toDispose []*pluginEntry
-		r.mu.RLock()
-		requiredBy := make(map[string][]*pluginEntry)
-		scheduled := make(map[string]bool)
-		var allDue []*pluginEntry
-		for id, e := range r.entries {
-			if e.scope == nil {
-				continue
-			}
-			if !e.def.Desired || !r.requirementsSatisfiedLocked(e.def.Manifest.Requires) {
-				allDue = append(allDue, e)
-				scheduled[id] = true
-			}
-			for _, req := range e.def.Manifest.Requires {
-				if req.Optional {
-					continue
-				}
-				if svc, ok := r.services[req.Service]; ok && svc.pluginID != id {
-					requiredBy[svc.pluginID] = append(requiredBy[svc.pluginID], e)
-				}
-			}
-		}
-		// A provider scheduled to close still publishes its service. Include
-		// its required consumers before selecting leaves, even when their
-		// requirements are currently satisfied.
-		for i := 0; i < len(allDue); i++ {
-			for _, consumer := range requiredBy[allDue[i].def.Manifest.ID] {
-				id := consumer.def.Manifest.ID
-				if !scheduled[id] {
-					scheduled[id] = true
-					allDue = append(allDue, consumer)
-				}
-			}
-		}
-		for _, e := range allDue {
-			if len(requiredBy[e.def.Manifest.ID]) == 0 {
-				toDispose = append(toDispose, e)
-			}
-		}
-		// Break cycles if every due plugin is mutually depended upon.
-		if len(toDispose) == 0 && len(allDue) > 0 {
-			toDispose = allDue
-		}
-		r.mu.RUnlock()
-		if len(toDispose) == 0 {
-			break
-		}
-		// Deterministic reverse-ID order within the same topological wave.
-		sort.Slice(toDispose, func(i, j int) bool {
-			return toDispose[i].def.Manifest.ID > toDispose[j].def.Manifest.ID
-		})
-		for _, e := range toDispose {
-			r.disposeEntry(e)
-		}
-	}
-
-	// Activate desired plugins whose pluginApi and required services are satisfied.
-	for {
-		var candidates []*pluginEntry
-		r.mu.RLock()
-		for _, e := range r.entries {
-			if !e.def.Desired || e.scope != nil || e.state == StateFailed {
-				continue
-			}
-			if e.def.NeedsApproval {
-				continue
-			}
-			if r.requirementsSatisfiedLocked(e.def.Manifest.Requires) {
-				candidates = append(candidates, e)
-			}
-		}
-		r.mu.RUnlock()
-		if len(candidates) == 0 {
-			break
-		}
-		// Builtins activate before external plugins; tie-break by ID.
-		sort.Slice(candidates, func(i, j int) bool {
-			bi := candidates[i].def.Source == SourceBuiltin
-			bj := candidates[j].def.Source == SourceBuiltin
-			if bi != bj {
-				return bi
-			}
-			return candidates[i].def.Manifest.ID < candidates[j].def.Manifest.ID
-		})
-		progressed := false
-		for _, e := range candidates {
-			if r.activateEntry(ctx, e) {
-				progressed = true
-			}
-		}
-		if !progressed {
-			break
-		}
-	}
-
-	// Mark desired plugins still waiting on unmet dependencies as pending.
 	r.mu.Lock()
-	for _, e := range r.entries {
-		if e.def.Desired && e.scope == nil && e.state != StateFailed {
-			if !e.def.NeedsApproval && !r.requirementsSatisfiedLocked(e.def.Manifest.Requires) {
-				e.state = StatePending
-			} else if !e.def.Desired {
-				e.state = StateOff
+	r.reconcileOwner = currentOwner()
+	// Bound definition churn from callbacks even without a context deadline.
+	const maxPasses = 32
+	for pass := 1; ; pass++ {
+		if shutdown {
+			r.disableAllLocked()
+		}
+		r.reconcileAgain, r.disposePending = false, false
+		r.mu.Unlock()
+		// Rebuild only at a fixed-point boundary. An unload callback can
+		// withdraw a service from outside the original dependency closure.
+		for r.disposeDue() {
+		}
+		if !shutdown && ctx.Err() == nil {
+			r.activateReady(ctx)
+		}
+		r.mu.Lock()
+		if !r.reconcileAgain && !r.disposePending {
+			r.mu.Unlock()
+			r.notifyChange()
+			r.mu.Lock()
+		}
+		// Pending teardown gets a disposal-only pass even after cancellation or exhaustion.
+		shutdown = shutdown || r.disposePending
+		if !r.disposePending && (!r.reconcileAgain || ctx.Err() != nil || pass >= maxPasses) {
+			break
+		}
+	}
+	stalled := r.reconcileAgain && ctx.Err() == nil
+	r.reconcileOwner = 0
+	r.mu.Unlock()
+	r.reconcileMu.Unlock()
+	if stalled {
+		r.logf("plugin", "reconciliation stopped after %d passes: definitions keep changing", maxPasses)
+	}
+}
+
+// A wave is ordered by immutable snapshot keys, never by reading a definition
+// concurrently with Register. Activation prefixes the ID with the source rank.
+type waveEntry struct {
+	key   string
+	entry *pluginEntry
+}
+
+func (r *Registry) disposeDue() bool {
+	r.mu.RLock()
+	graph := topology.New()
+	active := make(map[string]*pluginEntry)
+	var seeds []string
+	for id, e := range r.entries {
+		if e.scope == nil {
+			continue
+		}
+		active[id] = e
+		if !e.def.Desired || !r.requirementsSatisfiedLocked(e.def.Manifest.Requires) {
+			seeds = append(seeds, id)
+		}
+		for _, req := range e.def.Manifest.Requires {
+			if svc, ok := r.services[req.Service]; !req.Optional && ok && svc.pluginID != id {
+				graph.Require(id, svc.pluginID)
 			}
+		}
+	}
+	r.mu.RUnlock()
+	for _, id := range graph.DisposalOrder(seeds) {
+		r.disposeEntry(active[id])
+	}
+	return len(seeds) > 0
+}
+
+type activationNode struct {
+	item    waveEntry
+	missing int
+}
+
+// Index only unmet edges. Once a requirement matches, remove its entire
+// bucket. Replacing an already available service never walks its consumers.
+// A previously satisfied requirement can become invalid before activation,
+// so the authoritative check below re-indexes any newly unmet edges.
+type serviceWaiters map[string]*serviceWait
+type serviceWait struct {
+	versions map[string][]*activationNode
+	checked  map[string]bool
+}
+
+func (r *Registry) eligibleLocked(e *pluginEntry) bool {
+	return e.def.Desired && e.scope == nil && e.state != StateFailed && !e.def.NeedsApproval
+}
+
+func (r *Registry) readyLocked(node *activationNode, waiters serviceWaiters) bool {
+	e := node.item.entry
+	if !r.eligibleLocked(e) {
+		return false
+	}
+	for _, req := range e.def.Manifest.Requires {
+		if req.Optional || r.serviceMatchesLocked(req.Service, req.Version) {
+			continue
+		}
+		w := waiters[req.Service]
+		if w == nil {
+			w = &serviceWait{versions: make(map[string][]*activationNode), checked: make(map[string]bool)}
+			waiters[req.Service] = w
+		}
+		// A new range may match a previously rejected publication.
+		if w.versions[req.Version] == nil {
+			clear(w.checked)
+		}
+		w.versions[req.Version] = append(w.versions[req.Version], node)
+		node.missing++
+	}
+	return node.missing == 0
+}
+
+func (r *Registry) activateReady(ctx context.Context) {
+	waiters := make(serviceWaiters)
+	var wave []waveEntry
+	r.mu.Lock()
+	r.changedServices = make(map[string]struct{})
+	for id, e := range r.entries {
+		if !r.eligibleLocked(e) {
+			continue
+		}
+		rank := "1"
+		if e.def.Source == SourceBuiltin {
+			rank = "0"
+		}
+		node := &activationNode{item: waveEntry{rank + id, e}}
+		if r.readyLocked(node, waiters) {
+			wave = append(wave, node.item)
 		}
 	}
 	r.mu.Unlock()
 
-	r.notifyChange()
+	for len(wave) > 0 {
+		topology.Order(wave, func(item waveEntry) string { return item.key })
+		for _, item := range wave {
+			r.activateEntry(ctx, item, waiters)
+		}
+		wave = wave[:0]
+		// Observe final publications only, after overrides and rollback.
+		r.mu.Lock()
+		for name := range r.changedServices {
+			w, svc := waiters[name], r.services[name]
+			if w == nil || svc.pluginID == "" || w.checked[svc.version] {
+				continue
+			}
+			w.checked[svc.version] = true
+			for version, nodes := range w.versions {
+				if !r.serviceMatchesLocked(name, version) {
+					continue
+				}
+				delete(w.versions, version)
+				for _, node := range nodes {
+					node.missing--
+					if node.missing == 0 {
+						wave = append(wave, node.item)
+					}
+				}
+			}
+			if len(w.versions) == 0 {
+				delete(waiters, name)
+			}
+		}
+		if len(r.changedServices) > 0 {
+			r.changedServices = make(map[string]struct{})
+		}
+		r.mu.Unlock()
+	}
+
+	r.mu.Lock()
+	r.changedServices = nil
+	for _, e := range r.entries {
+		if r.eligibleLocked(e) && !r.requirementsSatisfiedLocked(e.def.Manifest.Requires) {
+			e.state = StatePending
+		}
+	}
+	r.mu.Unlock()
+}
+
+func (r *Registry) serviceMatchesLocked(name, version string) bool {
+	svc, ok := r.services[name]
+	return ok && (version == "" || r.matchVersion(svc.version, version))
 }
 
 func (r *Registry) requirementsSatisfiedLocked(reqs []ServiceRequirement) bool {
 	for _, req := range reqs {
-		if req.Optional {
-			continue
-		}
-		svc, ok := r.services[req.Service]
-		if !ok {
-			return false
-		}
-		if req.Version != "" && !MatchesRange(svc.version, req.Version) {
+		if !req.Optional && !r.serviceMatchesLocked(req.Service, req.Version) {
 			return false
 		}
 	}
@@ -168,23 +235,29 @@ func (r *Registry) disposeEntry(e *pluginEntry) {
 	}
 }
 
-func (r *Registry) activateEntry(ctx context.Context, e *pluginEntry) bool {
-	id := e.def.Manifest.ID
-	// Check pluginApi compatibility before activating (§4.1).
-	if reqAPI := strings.TrimSpace(e.def.Manifest.Engines.PluginAPI); reqAPI != "" {
-		if !MatchesRange(PluginAPIVersion, reqAPI) {
-			r.mu.Lock()
-			e.state = StateFailed
-			e.errMsg = fmt.Sprintf("incompatible pluginApi: requires %s, host provides %s", reqAPI, PluginAPIVersion)
-			e.updatedAt = time.Now()
-			r.mu.Unlock()
-			r.logf("plugin", "%s failed: %s", id, e.errMsg)
-			return false
-		}
+func (r *Registry) activateEntry(ctx context.Context, item waveEntry, waiters serviceWaiters) {
+	e := item.entry
+	r.mu.Lock()
+	if !r.readyLocked(&activationNode{item: item}, waiters) {
+		r.mu.Unlock()
+		return
 	}
+	manifest, activate := e.def.Manifest, e.def.Activate
+	id := manifest.ID
+	if reqAPI := strings.TrimSpace(manifest.Engines.PluginAPI); reqAPI != "" && !MatchesRange(PluginAPIVersion, reqAPI) {
+		e.state = StateFailed
+		reason := fmt.Sprintf("incompatible pluginApi: requires %s, host provides %s", reqAPI, PluginAPIVersion)
+		e.errMsg = reason
+		e.updatedAt = time.Now()
+		r.mu.Unlock()
+		r.logf("plugin", "%s failed: %s", id, reason)
+		return
+	}
+	e.activating = true
+	startGen := e.defGen
+	r.mu.Unlock()
 
 	sc := newScope(id, r)
-	r.setActivating(id, true)
 	var activateErr error
 	func() {
 		defer func() {
@@ -192,33 +265,34 @@ func (r *Registry) activateEntry(ctx context.Context, e *pluginEntry) bool {
 				activateErr = fmt.Errorf("panic during activation: %v", rec)
 			}
 		}()
-		r.registerManifestContributions(sc, e.def.Manifest)
-		if e.def.Activate != nil {
-			activateErr = e.def.Activate(ctx, sc)
+		r.registerManifestContributions(sc, manifest)
+		if activate != nil {
+			activateErr = activate(ctx, sc)
 		}
 	}()
 	if activateErr != nil {
 		sc.Dispose()
-		r.mu.Lock()
-		e.activating = false
-		e.state = StateFailed
-		e.errMsg = activateErr.Error()
-		e.scope = nil
-		e.updatedAt = time.Now()
-		r.mu.Unlock()
-		r.logf("plugin", "%s activation failed (rolled back): %v", id, activateErr)
-		return false
 	}
 	r.mu.Lock()
 	e.activating = false
+	if e.defGen != startGen || !r.eligibleLocked(e) {
+		r.mu.Unlock()
+		sc.Dispose()
+		return
+	}
+	e.updatedAt = time.Now()
+	if activateErr != nil {
+		e.state, e.errMsg = StateFailed, activateErr.Error()
+		r.mu.Unlock()
+		r.logf("plugin", "%s activation failed (rolled back): %v", id, activateErr)
+		return
+	}
 	e.scope = sc
 	e.state = StateActive
 	e.errMsg = ""
 	e.degradedReason = ""
 	e.consecutiveErrs = 0
-	e.updatedAt = time.Now()
 	r.mu.Unlock()
-	return true
 }
 
 func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
@@ -263,6 +337,11 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 	for _, ai := range m.Contributes.AutoInstallers {
 		ai.PluginID = pid
 		r.RegisterAutoInstaller(sc, ai)
+	}
+	if len(m.Contributes.PortForwards) > 0 {
+		r.hooks.Subscribe(sc, HookRegistration{Event: EventVMBeforeStart, Handler: func(context.Context, any) (any, error) {
+			return StartIntent{PortForwards: m.Contributes.PortForwards}, nil
+		}})
 	}
 	// Register L1 declarative rule hooks on the hook bus.
 	if len(m.Contributes.RuleHooks) > 0 {

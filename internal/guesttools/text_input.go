@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +15,7 @@ import (
 
 // SetHostTextHandler registers a callback invoked when a host-side window hook
 // (e.g. reims-vgpu-window WM_CHAR bridge) submits Unicode text to POST /v1/host-text.
-func (s *Server) SetHostTextHandler(fn func(vmKey, vmName, text string)) {
+func (s *Server) SetHostTextHandler(fn func(ctx context.Context, vmKey, vmName, text string)) {
 	s.mu.Lock()
 	s.onHostText = fn
 	s.mu.Unlock()
@@ -45,18 +46,33 @@ func (s *Server) InjectText(ctx context.Context, vmName, text string, pasteFn fu
 	vmName = normalizeVMRegistryKey(vmName)
 	s.mu.RLock()
 	vm := s.vms[vmName]
-	s.mu.RUnlock()
 	if vm == nil {
+		s.mu.RUnlock()
 		return "", ErrGuestToolsNotConnected
 	}
 
+	if ctx.Value(requestLife{}) != nil && !vm.matchesRequest(ctx) {
+		s.mu.RUnlock()
+		return "", ErrGuestToolsNotConnected
+	}
+	life := vm.life
+	s.mu.RUnlock()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(life, cancel)
+	defer stop()
 	// Serialize per-VM injections so staging one phrase cannot interrupt another paste.
 	vm.injectMu.Lock()
 	defer vm.injectMu.Unlock()
 
 	s.mu.Lock()
+	if life.Err() != nil || ctx.Err() != nil {
+		s.mu.Unlock()
+		return "", ErrGuestToolsNotConnected
+	}
 	v3Ready := vm.texts.ready()
-	connected := !vm.lastSeen.IsZero() && time.Since(vm.lastSeen) <= 15*time.Second
+	lastSeen := vm.lastSeen()
+	connected := !lastSeen.IsZero() && time.Since(lastSeen) <= 15*time.Second
 	if v3Ready {
 		vm.textSeq++
 		id := strconv.FormatUint(vm.textSeq, 10)
@@ -212,30 +228,75 @@ func (s *Server) handleTextInputAck(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+const (
+	maxWindowTextRequests = 32
+	windowTextBodyTimeout = 2 * time.Second
+)
+
 func (s *Server) handleHostText(w http.ResponseWriter, r *http.Request) {
-	vmSnap := s.authenticate(r)
-	if vmSnap == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, MaxTextInputBytes+1))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	// A window is not a guest heartbeat. Queue at admission, before body
+	// reads and VM lookup can reorder consecutive key events.
+	s.mu.Lock()
+	vm := s.byToken[requestToken(r)]
+	if vm == nil || !vm.matchesRequest(r.Context()) {
+		s.mu.Unlock()
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if vm.windowDepth >= maxWindowTextRequests {
+		s.mu.Unlock()
+		w.Header().Set("Connection", "close")
+		http.Error(w, "text queue full", http.StatusTooManyRequests)
+		return
+	}
+	vm.windowDepth++
+	prev, done := vm.windowTail, make(chan struct{})
+	vm.windowTail = done
+	life, snap, fn := vm.life, vm.vmSnapshot, s.onHostText
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		vm.windowDepth--
+		close(done)
+		s.mu.Unlock()
+	}()
+	if prev != nil {
+		// Even a cancelled waiter must not allow its successor to overtake
+		// the previous callback. Revocation wakes the entire queue.
+		select {
+		case <-prev:
+		case <-life.Done():
+			return
+		}
+	}
+	if r.Context().Err() != nil || life.Err() != nil {
+		return
+	}
+	// Start the body budget only at the head of the FIFO. Long polls on
+	// other routes and the guest paste acknowledgement have separate limits.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(windowTextBodyTimeout))
+	body, err := io.ReadAll(io.LimitReader(r.Body, MaxTextInputBytes+1))
+	if err != nil {
+		w.Header().Set("Connection", "close")
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			http.Error(w, "text body timed out", http.StatusRequestTimeout)
+		} else {
+			http.Error(w, "invalid text body", http.StatusBadRequest)
+		}
+		return
+	}
+	_ = rc.SetReadDeadline(time.Time{})
 	if len(body) == 0 || len(body) > MaxTextInputBytes || !utf8.Valid(body) {
 		http.Error(w, "invalid utf-8 text", http.StatusBadRequest)
 		return
 	}
-	s.mu.RLock()
-	fn := s.onHostText
-	s.mu.RUnlock()
-	if fn != nil {
-		fn(vmSnap.key, vmSnap.name, string(body))
+	if fn != nil && r.Context().Err() == nil && life.Err() == nil {
+		fn(r.Context(), snap.key, snap.name, string(body))
 	}
 	w.WriteHeader(http.StatusAccepted)
 }

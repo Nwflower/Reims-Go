@@ -8,7 +8,7 @@ const opened = { action: "opened", pull_request: { number: 42, base: { ref: "mai
 const options = { apiUrl: "https://api.example.invalid", repository: "owner/repo", token: "test" };
 
 test("requires visible model and coding tool declarations", () => {
-  for (const model of ["deepseek/deepseek-R1", "google/Gemini 4 Neon", "anthropic/Claude 4.5 Sonnet", "none", "None"]) {
+  for (const model of ["deepseek/deepseek-R1", "google/Gemini 4 Neon", "anthropic/Claude 4.5 Sonnet", "google/Gemini, openai/GPT", "none", "None"]) {
     for (const tool of ["tool: Cursor", "tool: Claude Code", "tool: T3 Code", "tool: VS Code", "tool: WorkBuddy", "tool: OpenAI Codex", "agent: WorkBuddy"]) {
       assert.deepEqual(missingDeclarations(`model: ${model}\r\n${tool}`), []);
     }
@@ -32,6 +32,8 @@ test("rejects template placeholders and unknown values", () => {
     "model: google/unknown",
     "model: unknown/GPT-5",
     "model: none/none",
+    "model: google/Gemini, unknown/GPT-5",
+    "model: google/Gemini, ",
   ]) {
     assert.deepEqual(missingDeclarations(`${invalidModel}\ntool: Cursor`), ["model"], invalidModel);
   }
@@ -47,7 +49,7 @@ test("rejects template placeholders and unknown values", () => {
   }
 });
 
-test("closes and comments on opened or reopened PRs when declarations are missing", async () => {
+test("warns with a guidance comment without closing PRs when declarations are missing", async () => {
   const cases = [
     ["", ["model", "tool"]],
     [declaration, ["tool"]],
@@ -65,26 +67,22 @@ test("closes and comments on opened or reopened PRs when declarations are missin
       };
       assert.deepEqual(
         await checkPRModel({ ...opened, action }, { ...options, request }),
-        missing.length ? { status: "closed", missing } : "accepted",
+        missing.length ? { status: "warned", missing } : "accepted",
       );
-      assert.equal(calls.length, missing.length ? 3 : 1);
+      assert.equal(calls.length, missing.length ? 2 : 1);
       if (missing.length) {
         assert.equal(calls[1][0], "https://api.example.invalid/repos/owner/repo/issues/42/comments");
         assert.equal(calls[1][1], "POST");
         const payload = JSON.parse(calls[1][2]);
         assert.match(payload.body, /\.github\/PULL_REQUEST_TEMPLATE\.md/);
         assert.match(payload.body, /coding harness/);
-        assert.deepEqual(calls[2], [
-          "https://api.example.invalid/repos/owner/repo/pulls/42",
-          "PATCH",
-          JSON.stringify({ state: "closed" }),
-        ]);
+        assert.match(payload.body, /不会自动关闭/);
       }
     }
   }
 });
 
-test("does not silently close PR if posting guidance comment fails", async () => {
+test("propagates comment API failures without attempting to close the PR", async () => {
   const calls = [];
   const request = async (url, init) => {
     calls.push([url, init.method]);

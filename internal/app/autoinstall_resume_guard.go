@@ -162,6 +162,7 @@ type phaseGrantKey struct {
 type protectedPhaseGrant struct {
 	token          uint64
 	controlGen     uint64
+	uiGen          uint64 // issuing UI for an approved grant
 	pluginID       string
 	vmKey          string
 	phase          string
@@ -192,6 +193,7 @@ func (g protectedPhaseGrant) isDeniedActive(now time.Time) bool {
 // host confirmation operation to the exact plugin manager, control generation,
 // data-root generation, control session, and VM identity active when admitted.
 type controlResumeGuard struct {
+	uiGen        uint64 // set when a desktop confirmation is required
 	mgr          *plugin.Manager
 	lifetime     context.Context
 	controlGen   uint64
@@ -246,6 +248,11 @@ func (a *App) verifyControlResumeGuardLocked(guard *controlResumeGuard) error {
 	}
 	if a.pluginMgr == nil || a.pluginMgr != guard.mgr || a.controlGen != guard.controlGen || a.shell.dataRootGen != guard.dataRootGen {
 		return control.ErrHostNotReady
+	}
+	if guard.uiGen != 0 {
+		if err := a.ui.Commit(guard.uiGen, nil); err != nil {
+			return err
+		}
 	}
 	if guard.sessionGenOK {
 		if guard.sessionGen != a.controlGen {
@@ -361,11 +368,20 @@ func (a *App) deleteEphemeralVMAccessTokenLocked(pluginID, vmKey string, token u
 // section so re-issuing phase authorization never leaves an active session
 // holding a stale token.
 func (a *App) grantProtectedPhaseGuarded(pinnedMgr *plugin.Manager, pluginID, vmKey, phase string, durationMinutes int, untilPhaseExit bool, guard *controlResumeGuard) (uint64, error) {
+	gen := a.ui.Current().Generation()
+	if guard != nil && guard.uiGen != 0 {
+		gen = guard.uiGen
+	}
+	return a.grantProtectedPhaseForUI(pinnedMgr, pluginID, vmKey, phase, durationMinutes, untilPhaseExit, guard, gen, 0)
+}
+
+func (a *App) grantProtectedPhaseForUI(pinnedMgr *plugin.Manager, pluginID, vmKey, phase string, durationMinutes int, untilPhaseExit bool, guard *controlResumeGuard, gen, tok uint64) (uint64, error) {
 	if phase == "" {
 		phase = driver.PhaseInstaller
 	}
 	now := time.Now()
 	grant := protectedPhaseGrant{
+		uiGen:          gen,
 		pluginID:       pluginID,
 		vmKey:          vmKey,
 		phase:          phase,
@@ -393,19 +409,30 @@ func (a *App) grantProtectedPhaseGuarded(pinnedMgr *plugin.Manager, pluginID, vm
 	} else if broker == nil && a.pluginMgr != nil {
 		broker = a.pluginMgr.Broker()
 	}
-	a.confirm.grantSeq++
-	grant.token = a.confirm.grantSeq
-	grant.controlGen = a.controlGen
-	if a.confirm.protectedPhaseGrants == nil {
-		a.confirm.protectedPhaseGrants = map[phaseGrantKey]protectedPhaseGrant{}
-	}
-	a.confirm.protectedPhaseGrants[key] = grant
-	if sess := a.sessions.active[vmKey]; sess != nil && sess.pluginID == pluginID {
-		sess.phaseToken = grant.token
-	}
+	err := a.ui.Commit(gen, func() {
+		if !a.confirm.acceptsReplyLocked(key, tok) {
+			return
+		}
+		a.confirm.grantSeq++
+		grant.token = a.confirm.grantSeq
+		grant.controlGen = a.controlGen
+		if a.confirm.protectedPhaseGrants == nil {
+			a.confirm.protectedPhaseGrants = map[phaseGrantKey]protectedPhaseGrant{}
+		}
+		a.confirm.protectedPhaseGrants[key] = grant
+		if sess := a.sessions.active[vmKey]; sess != nil && sess.pluginID == pluginID {
+			sess.phaseToken = grant.token
+		}
+	})
 	a.mu.Unlock()
 	a.confirm.mu.Unlock()
 	a.sessions.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	if grant.token == 0 {
+		return 0, context.Canceled
+	}
 	if broker != nil {
 		scope := fmt.Sprintf("%s:%dm", phase, durationMinutes)
 		if untilPhaseExit {
@@ -422,7 +449,7 @@ func (a *App) grantProtectedPhaseGuarded(pinnedMgr *plugin.Manager, pluginID, vm
 // ephemeral access token) inside a single sessions.mu -> confirm.mu -> App.mu
 // critical section so a stale denial can never terminate a new generation's
 // session after a reload.
-func (a *App) recordProtectedPhaseDenialGuarded(mgr *plugin.Manager, broker *plugin.Broker, pluginID, vmKey, vmName, phase string, guard *controlResumeGuard) bool {
+func (a *App) recordProtectedPhaseDenialGuarded(mgr *plugin.Manager, broker *plugin.Broker, pluginID, vmKey, vmName, phase string, guard *controlResumeGuard, tok uint64) bool {
 	now := time.Now()
 	normKey, driverID, normName, reason := normalizeDeniedVMTarget(vmKey, vmName, "confirmation_denied")
 	key := phaseGrantKey{pluginID: pluginID, vmKey: normKey}
@@ -435,7 +462,7 @@ func (a *App) recordProtectedPhaseDenialGuarded(mgr *plugin.Manager, broker *plu
 	a.sessions.mu.Lock()
 	a.confirm.mu.Lock()
 	a.mu.Lock()
-	if a.verifyControlResumeGuardLocked(guard) != nil {
+	if !a.confirm.acceptsReplyLocked(key, tok) || a.verifyControlResumeGuardLocked(guard) != nil {
 		a.mu.Unlock()
 		a.confirm.mu.Unlock()
 		a.sessions.mu.Unlock()

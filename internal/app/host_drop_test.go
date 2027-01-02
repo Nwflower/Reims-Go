@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -36,7 +38,13 @@ func TestValidateHostDropPath(t *testing.T) {
 }
 
 func TestHostDropUniqueDelivery(t *testing.T) {
-	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}}
+	srv := guesttools.NewTransportServer(nil)
+	if _, err := srv.Start(-1); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+	srv.RegisterVM(guesttools.VMConfig{VMName: "mac", Token: "guest"})
+	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}, guestTools: srv}
 	dir := a.vmSharedDir("mac")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -206,5 +214,105 @@ func TestHostDropText(t *testing.T) {
 	if err := json.Unmarshal(request("GET", "/v1/drop-events?wait=0", "", 200), &ev); err != nil ||
 		ev.DropID != res.DropID || ev.Kind != "text" || ev.Text != value {
 		t.Fatalf("event %+v: %v", ev, err)
+	}
+}
+
+func (a *App) handleHostDrop(key, name string, req guesttools.HostDropRequest) (guesttools.HostDropResult, error) {
+	reg := guestRegistration{captureGuestRoot(a), a.currentGuestToolsServer()}
+	a.bindGuestCallbacks(reg.srv, reg.guestRoot)
+	raw, _ := json.Marshal(req)
+	r, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d/v1/host-drop", reg.srv.Port()), bytes.NewReader(raw))
+	r.Header.Set("Authorization", "Bearer "+reg.srv.HostDropToken("", name))
+	resp, err := http.DefaultClient.Do(r)
+	var result guesttools.HostDropResult
+	if err != nil {
+		return result, err
+	}
+	defer resp.Body.Close()
+	err = json.NewDecoder(resp.Body).Decode(&result)
+	return result, err
+}
+
+func TestHostDropPublishCancelledOnRevocationOrRootSwitch(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		s := guesttools.NewTransportServer(nil)
+		if _, err := s.Start(-1); err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close(context.Background())
+		a := &App{cfg: &config.Config{DataRoot: t.TempDir()}, guestTools: s}
+		c := guesttools.VMConfig{VMName: "mac", Token: "guest"}
+		s.RegisterVM(c)
+		share := a.vmSharedDir(c.VMName)
+		path := filepath.Join(t.TempDir(), "drop.txt")
+		if err := os.WriteFile(path, []byte("hello"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Stall between close of the temporary file and the final link.
+		a.net.hostDropPublishMu.Lock()
+		done := make(chan error, 1)
+		go func() {
+			_, err := a.handleHostDrop(vmKey(c.VMName), c.VMName, guesttools.HostDropRequest{Paths: []string{path}})
+			done <- err
+		}()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			if files, _ := filepath.Glob(filepath.Join(share, ".reims-deliver-*")); len(files) > 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				a.net.hostDropPublishMu.Unlock()
+				t.Fatal("never reached staging")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if revoke {
+			s.Revoke(c.VMName, 1)
+		} else {
+			a.mu.Lock()
+			a.shell.dataRootGen += 2
+			a.mu.Unlock()
+		}
+		a.net.hostDropPublishMu.Unlock()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("stale callback succeeded")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("callback blocked")
+		}
+		for {
+			entries, _ := os.ReadDir(share)
+			if len(entries) == 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("temporary or published file survived", entries)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
+func TestHostDropWindowTextFallbackOnlyBeforeDelivery(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	offline := guesttools.ErrGuestToolsNotConnected
+	if !windowTextFallback(ctx, "", offline) {
+		t.Fatal("offline guest cannot use QMP")
+	}
+	for _, mode := range []string{"", "v2", "v3"} {
+		for _, err := range []error{nil, context.Canceled, context.DeadlineExceeded, offline} {
+			if mode == "" && err == offline {
+				continue
+			}
+			if windowTextFallback(ctx, mode, err) {
+				t.Fatalf("unsafe retry %s %v", mode, err)
+			}
+		}
+	}
+	cancel()
+	if windowTextFallback(ctx, "", offline) {
+		t.Fatal("cancelled request retried")
 	}
 }

@@ -176,17 +176,17 @@ type VMRestartParams struct {
 // VMView is what host/vm.list and host/vm.get report about one VM. Fields
 // that need the user's per-VM consent are present only when it was granted.
 type VMView struct {
-	VM          string   `json:"vm"`
-	Name        string   `json:"name"`
-	DriverID    string   `json:"driver_id"`
-	State       string   `json:"state"`
-	Authorized  bool     `json:"authorized"`
-	Phase       string   `json:"phase"`
-	Owned       bool     `json:"owned"`
-	CPUs        int      `json:"cpus,omitempty"`
-	Memory      string   `json:"memory,omitempty"`
-	DiskSummary string   `json:"disk_summary,omitempty"`
-	SSHPort     int      `json:"ssh_port,omitempty"`
+	VM           string       `json:"vm"`
+	Name         string       `json:"name"`
+	DriverID     string       `json:"driver_id"`
+	State        string       `json:"state"`
+	Authorized   bool         `json:"authorized"`
+	Phase        string       `json:"phase"`
+	Owned        bool         `json:"owned"`
+	CPUs         int          `json:"cpus,omitempty"`
+	Memory       string       `json:"memory,omitempty"`
+	DiskSummary  string       `json:"disk_summary,omitempty"`
+	SSHPort      int          `json:"ssh_port,omitempty"`
 	Capabilities []string     `json:"capabilities,omitempty"`
 	SSHUsername  string       `json:"ssh_username,omitempty"`
 	Endpoints    []VMEndpoint `json:"endpoints,omitempty"`
@@ -258,27 +258,41 @@ type Region struct {
 // Width and Height name the image the region was measured in, and without them
 // the region is in source pixels.
 type ScreenshotParams struct {
-	VM       string  `json:"vm"`
-	MaxWidth int     `json:"max_width,omitempty"`
-	MaxEdge  *int    `json:"max_edge,omitempty"`
-	Format   string  `json:"format,omitempty"`
-	Region   *Region `json:"region,omitempty"`
-	Width    int     `json:"width,omitempty"`
-	Height   int     `json:"height,omitempty"`
+	// "image" uses Width and Height, "source" uses native pixels, and
+	// "norm" uses integer millionths of the full display on each axis.
+	CoordSpace string `json:"coord_space,omitempty"`
+	// IfChangedSince takes the previous FrameID for the same display, crop, size and format.
+	IfChangedSince string  `json:"if_changed_since,omitempty"`
+	MetaOnly       bool    `json:"meta_only,omitempty"`
+	ReturnImage    *bool   `json:"return_image,omitempty"`
+	VM             string  `json:"vm"`
+	MaxWidth       int     `json:"max_width,omitempty"`
+	MaxEdge        *int    `json:"max_edge,omitempty"`
+	Format         string  `json:"format,omitempty"`
+	Region         *Region `json:"region,omitempty"`
+	Width          int     `json:"width,omitempty"`
+	Height         int     `json:"height,omitempty"`
 }
 
 // ScreenshotResult is the result of host/console.screenshot. Blank marks a
 // frame that is one flat color, which is a normal state during boot, login and
 // display switches rather than a failure.
 type ScreenshotResult struct {
-	MIMEType     string  `json:"mime_type"`
-	Width        int     `json:"width"`
-	Height       int     `json:"height"`
-	SourceWidth  int     `json:"source_width"`
-	SourceHeight int     `json:"source_height"`
-	Blank        bool    `json:"blank"`
-	Data         string  `json:"data"`
-	Region       *Region `json:"region,omitempty"`
+	CoordSpace    string  `json:"coord_space,omitempty"`
+	FrameID       string  `json:"frame_id,omitempty"`
+	DisplayGen    string  `json:"display_gen,omitempty"`
+	FrameHash     string  `json:"frame_hash,omitempty"`
+	GrayThumb     string  `json:"gray_thumb,omitempty"`
+	AppliedRegion *Region `json:"applied_region,omitempty"`
+	Unchanged     bool    `json:"unchanged,omitempty"`
+	MIMEType      string  `json:"mime_type"`
+	Width         int     `json:"width"`
+	Height        int     `json:"height"`
+	SourceWidth   int     `json:"source_width"`
+	SourceHeight  int     `json:"source_height"`
+	Blank         bool    `json:"blank"`
+	Data          string  `json:"data,omitempty"`
+	Region        *Region `json:"region,omitempty"`
 }
 
 // PointerParams is the payload of host/console.pointer. Action is one of
@@ -406,4 +420,43 @@ type VMTelemetryResult struct {
 	CPUPercent      float64              `json:"cpu_percent"`
 	ColdRebootCount int                  `json:"cold_reboot_count"`
 	UpdatedAt       string               `json:"updated_at,omitempty"`
+}
+
+// VMUseDiagnostics is a read-only host snapshot. Capabilities describe host
+// support only. Each operation still requires its own permissions and driver.
+// RecentSummary covers only this plugin’s requests in the current data root.
+type VMUseDiagnostics struct {
+	HostVersion            string       `json:"host_version"`
+	PluginAPIVersion       string       `json:"plugin_api_version"`
+	ProtocolVersion        int          `json:"protocol_version"`
+	Capabilities           []string     `json:"capabilities"`
+	ControlGen             uint64       `json:"control_gen"`
+	GuestToolsBridgeActive bool         `json:"guest_tools_bridge_active"`
+	TraceEnabled           bool         `json:"trace_enabled"`
+	RecentSummary          VMUseSummary `json:"recent_summary"`
+}
+
+// Timings are inclusive. Repeated stages are summed within each request
+// before computing nearest-rank percentiles. Calls counts all invocations,
+// Samples counts the requests in which the stage occurred.
+type VMUseTiming struct {
+	Samples int   `json:"samples"`
+	Calls   int   `json:"calls"`
+	P50US   int64 `json:"p50_us"`
+	P95US   int64 `json:"p95_us"`
+	P99US   int64 `json:"p99_us"`
+}
+
+// VMUseMethodSummary separates stage counts by method so a mixed workload
+// still exposes repeated metadata lookups within a single VM query.
+type VMUseMethodSummary struct {
+	VMUseTiming
+	Stages map[string]VMUseTiming `json:"stages,omitempty"`
+}
+
+type VMUseSummary struct {
+	Total    VMUseTiming                   `json:"total"`
+	Failures int                           `json:"failures"`
+	Stages   map[string]VMUseTiming        `json:"stages,omitempty"`
+	Methods  map[string]VMUseMethodSummary `json:"methods,omitempty"`
 }

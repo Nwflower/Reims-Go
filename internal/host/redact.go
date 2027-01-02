@@ -11,6 +11,7 @@ var (
 	reLogSerialKV = regexp.MustCompile(`(?i)\b((?:system)?serial(?:_?number)?\s*[:=]\s*|mlb\s*[:=]\s*|(?:sm|system[_-]?)?uuid\s*[:=]\s*|rom\s*[:=]\s*)["']?[A-Za-z0-9-]{8,}["']?`)
 	reLogSerialSp = regexp.MustCompile(`(?i)\b(serial\s+(?:is\s+)?)["']?(?-i:[A-Z0-9]{8,})["']?`)
 	reLogOSK      = regexp.MustCompile(`(?i)\b(osk\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,"']+)`)
+	reLogFyRunOSK = regexp.MustCompile(`(?i)(--applesmc-osk(?:\s+|=))(?:"[^"]*"|'[^']*'|[^\s,"']+)`)
 	reLogBearer   = regexp.MustCompile(`(?i)((?:Bearer|Basic|Authorization:\s*token)\s+)[A-Za-z0-9._~+/=-]{16,}`)
 	reLogTokenKV  = regexp.MustCompile(`(?i)((?:REIMS_TOKEN|GITHUB_TOKEN|access_token|auth_token|token|"token")\s*[:=]\s*["']?)[A-Za-z0-9._~+/-]{16,}(["']?)`)
 )
@@ -21,6 +22,7 @@ func RedactLine(line string) string {
 	line = reLogSerialKV.ReplaceAllString(line, "${1}[redacted]")
 	line = reLogSerialSp.ReplaceAllString(line, "${1}[redacted]")
 	line = reLogOSK.ReplaceAllString(line, "${1}[redacted]")
+	line = reLogFyRunOSK.ReplaceAllString(line, "${1}[redacted]")
 	line = reLogBearer.ReplaceAllString(line, "${1}[redacted]")
 	line = reLogTokenKV.ReplaceAllString(line, "${1}[redacted]${2}")
 	return line

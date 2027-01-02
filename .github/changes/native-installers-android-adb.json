@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 40,
+  "authors": ["Nwflower"],
+  "zh": "macOS 安装镜像可直接在应用内下载、校验和管理，沿用原有缓存。Android 虚拟机的本地 ADB 端口可直接打开终端，无需安装 Platform-Tools。要求设备授权的系统仍需使用已授权的 ADB 服务或工具。原生客体代理协议已预留，现有客体工具继续工作。真机兼容性待验证。",
+  "en": "Download, verify and manage macOS installer images using the existing cache. Open a shell on a local Android VM port without installing Platform-Tools. Guests requiring authentication still need an authorized ADB server or executable. The native guest agent protocol is available for integration while existing Guest Tools remain active. Hardware compatibility awaits verification."
+}

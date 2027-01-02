@@ -76,13 +76,8 @@ func mouseLowLevelProc(nCode int32, wParam uintptr, ms *msLLHookStruct) uintptr 
 				if target, ok := svc.matchTargetAtPoint(ms.pt); ok {
 					delta := int16(ms.mouseData >> 16)
 					horizontal := wParam == wmMouseHWheel
-					rulesPtr := svc.rules.Load()
-					if rulesPtr != nil {
-						if newDelta, transformed := EvalWheelFilter(*rulesPtr, target.VMName, horizontal, delta); transformed {
-							if injectWheelEvent(horizontal, newDelta) {
-								return 1
-							}
-						}
+					if d, ok := svc.rules.Load().eval(target.VMName, horizontal, delta); ok && injectWheelEvent(horizontal, d) {
+						return 1
 					}
 				}
 			}

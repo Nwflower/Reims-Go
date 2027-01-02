@@ -1,31 +1,23 @@
 package app
 
 import (
+	"cmp"
 	"context"
-	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
-// pollVMs refreshes the VM list every pollBusy while a VM is starting or
-// stopping and every pollSteady otherwise; each tick runs one `reims-ctl list`.
-// Start, stop and delete call wakePoll so their result shows up at once.
 const (
 	pollSessionDiscover = 500 * time.Millisecond
-	pollBusy            = 2 * time.Second
-	// Exits are caught at once by vmsvc.WatchExits and GUI actions call wakePoll, so
-	// the steady tick only has to notice VMs started or removed elsewhere (CLI).
-	pollSteady = 10 * time.Second
-	// polledMaxAge is how old lastVMs may be for polledVMs to reuse it. It sits
-	// above pollSteady so a poll that runs a little late still counts.
-	polledMaxAge = pollSteady + 3*time.Second
+	pollBusy            = vmsvc.PollBusy
+	pollSteady          = vmsvc.PollSteady
 )
 
 // vmPoller holds what the poll loop remembers between ticks. Only the loop
@@ -38,21 +30,26 @@ type vmPoller struct {
 	pinned      map[int]bool
 	exitWatched map[int]bool
 	guides      *guideTracker
+	idle        vmsvc.IdleProfiles
 }
 
 func (a *App) pollVMs(ctx context.Context) {
 	timer := time.NewTimer(pollBusy)
 	defer timer.Stop()
-	a.mu.Lock()
-	root := a.cfg.DataRoot
-	a.mu.Unlock()
+	defer a.vm.dirs.Close()
+	a.vm.dirs.Refresh(a.dataRootUsable, a.currentDataRoot)
 	p := &vmPoller{
 		a:           a,
-		host:        host.Inspect(root),
+		host:        host.Inspect(a.currentDataRoot()),
 		pinned:      make(map[int]bool),
 		exitWatched: make(map[int]bool),
 		guides:      a.newGuideTracker(),
 	}
+	p.run(ctx, timer)
+}
+
+func (p *vmPoller) run(ctx context.Context, timer *time.Timer) {
+	a := p.a
 	for {
 		select {
 		case <-ctx.Done():
@@ -60,54 +57,58 @@ func (a *App) pollVMs(ctx context.Context) {
 		case <-timer.C:
 		case <-a.pollWake:
 		}
-		a.mu.Lock()
-		next := pollSteady
-		if len(a.vm.transitions) > 0 {
-			next = pollBusy
-		}
-		a.mu.Unlock()
-		if a.hasUnboundAgentSession() {
-			next = pollSessionDiscover
-		} else if next > pollBusy && a.hasActiveAgentSessions() {
-			next = pollBusy
-		}
-		timer.Reset(next)
-		// reims-ctl keeps its state in the data folder; leave it alone until
-		// setup has chosen one, and while it is open read-only.
+		a.vm.dirs.Refresh(a.dataRootUsable, a.currentDataRoot)
 		if a.dataRootUsable() {
 			p.tick(ctx)
 		}
+		unbound, active := a.hasUnboundAgentSession(), a.hasActiveAgentSessions()
+		a.mu.Lock()
+		next := vmsvc.InventoryInterval(a.vm.lastVMs, a.vm.lastVMListErr, len(a.vm.transitions) > 0, a.vm.dirs.FullCoverage())
+		if unbound {
+			next = pollSessionDiscover
+		} else if active {
+			next = pollBusy
+		}
+		a.vm.pollInterval = next
+		a.mu.Unlock()
+		// Leave a full interval after slow listings. Explicit wakes still win.
+		timer.Reset(next)
 	}
 }
 
 // tick lists the VMs once and brings everything that follows them up to date.
 func (p *vmPoller) tick(ctx context.Context) {
 	a := p.a
-	sampledAt := time.Now()
-	vms, err := a.listVMsInternal(ctx)
-	if err != nil {
-		if a.recordVMListError(vms, err) {
-			a.emitStateChanged()
+	scan := scanInventory(a, ctx)
+	vms := scan.Rows
+	if scan.Err != nil {
+		if a.recordVMListError(scan) {
+			a.emitStateChangedScope("vm")
 		}
 		return
 	}
+	change := a.publishVMScan(scan)
+	if change.live == nil {
+		return
+	}
+	sampledAt := scan.Started
 	a.syncComputerUseOwnership(vms)
 	// Only VMs whose process the host neither spawned (the broker watches
 	// those through their job) nor leaves to the driver (hosted) need a
 	// per-PID exit watcher.
+	processes := a.vmProcesses()
 	procVMs := make([]driver.VMListItem, 0, len(vms))
 	for _, vm := range vms {
-		if !driver.IsHosted(vm.Capabilities) && !a.brokerRunsVM(vm.DriverID, vm.Name) {
+		if !driver.IsHosted(vm.Capabilities) && !processes.Managed(vm.DriverID, vm.Name) {
 			procVMs = append(procVMs, vm)
 		}
 	}
 	vmsvc.WatchExits(ctx, procVMs, p.exitWatched, a.wakePoll)
 
 	a.observeNativeAspectLocks(vms, sampledAt)
-	change := a.recordVMList(vms)
 	for _, vm := range vms {
 		if vm.RunningPID() > 0 {
-			a.ensureInstallSupervisor(driver.VMInfo{DriverID: vm.DriverID, Name: vm.Name, Directory: vm.Dir, State: vm.State, Headless: vm.Headless, PID: vm.PID})
+			superviseInstall(a, driver.VMInfo{DriverID: vm.DriverID, Name: vm.Name, Directory: vm.Dir, State: vm.State, Headless: vm.Headless, PID: vm.PID}, vm.Headless, &p.idle)
 		}
 	}
 	a.mu.Lock()
@@ -126,6 +127,7 @@ func (p *vmPoller) tick(ctx context.Context) {
 	}
 	prunePinnedPIDs(p.pinned, vms)
 	guidesChanged := p.guides.cancelStopped(vms)
+	maps.DeleteFunc(p.idle, func(key string, _ vmsvc.FileStamp) bool { return change.live[key].RunningPID() == 0 })
 	for key := range change.removed {
 		a.forgetVM(key)
 	}
@@ -147,10 +149,10 @@ func (p *vmPoller) tick(ctx context.Context) {
 	}
 	a.syncFullscreenHotkeyTargets()
 	a.syncAspectLockTargets()
-	a.trackVMPhaseTransitions(vms)
-	a.syncAgentSessionsOnPoll()
+	a.reconcilePhases(scan)
+	a.syncAgentSessionsOnPoll(change.live, sampledAt, scan.Observation)
 	if tm != nil {
-		tm.UpdateTooltip(trayTooltip(loc, vms))
+		tm.UpdateTooltip(vmsvc.TrayTooltip(loc, vms))
 	}
 	details := p.pinStarted(vms, loc, autoPin)
 	if p.guides.startMissing(ctx, vms, details, loc) {
@@ -158,15 +160,20 @@ func (p *vmPoller) tick(ctx context.Context) {
 	}
 	if change.signature != p.lastSig || guidesChanged || change.recovered {
 		p.lastSig = change.signature
-		a.emitStateChanged()
+		a.emitStateChangedScope("vm")
 	}
 }
 
 // recordVMListError remembers a failed listing and reports whether the error
 // is new.
-func (a *App) recordVMListError(vms []driver.VMListItem, err error) bool {
+func (a *App) recordVMListError(scan vmsvc.Scan) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if scan.Key != inventoryKeyLocked(a) || scan.Order < max(a.vm.observed.Order, a.vm.preview.Order) {
+		return false
+	}
+	a.vm.observed = scan.Observation
+	vms, err := scan.Rows, scan.Err
 	changed := a.vm.lastVMListErr == nil || a.vm.lastVMListErr.Error() != err.Error()
 	a.vm.lastVMListErr = err
 	if a.vm.lastVMsAt.IsZero() && a.vm.lastVMs == nil {
@@ -178,31 +185,43 @@ func (a *App) recordVMListError(vms []driver.VMListItem, err error) bool {
 
 // vmListChange is how a listing differs from the one before it.
 type vmListChange struct {
+	live           map[string]driver.VMListItem
 	signature      string              // everything the UI shows about the VMs
 	removed        map[string]struct{} // keys of VMs no longer listed
 	stoppedBridges []string            // macOS VMs that stopped by themselves
 	recovered      bool                // the previous listing failed
 }
 
-// recordVMList makes vms the current list and settles finished transitions.
-func (a *App) recordVMList(vms []driver.VMListItem) vmListChange {
+// Publish only if the library, lifecycle and mutation revision still match.
+func (a *App) publishVMScan(scan vmsvc.Scan) vmListChange {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	change := vmListChange{removed: make(map[string]struct{}), recovered: a.vm.lastVMListErr != nil}
+	if scan.Key != inventoryKeyLocked(a) || scan.Order < max(a.vm.observed.Order, a.vm.preview.Order) {
+		return vmListChange{}
+	}
+	vms := scan.Rows
+	a.vm.observed = scan.Observation
+	a.vm.preview = vmsvc.Scan{}
 	live := make(map[string]driver.VMListItem, len(vms))
+	change := vmListChange{live: live, removed: make(map[string]struct{}), recovered: a.vm.lastVMListErr != nil}
 	var sig strings.Builder
 	for _, vm := range vms {
 		key := vmKeyForDriver(vm.DriverID, vm.Name)
 		live[key] = vm
-		if transitionDone(a.vm.transitions[key], vm.State) {
+		if vmsvc.TransitionDone(a.vm.transitions[key], vm.State) {
 			delete(a.vm.transitions, key)
 			if vm.State == "stopped" {
 				delete(a.vm.pendingChanges, key)
 			}
 		}
-		fmt.Fprintf(&sig, "%s:%s:%t:%s:%s:%s:%s;", key, vm.State, vm.Headless, a.vm.transitions[key], vm.Phase, readyToken(vm.Ready), endpointSignature(vm.Endpoints))
+		vmsvc.AppendPollSignature(&sig, key, a.vm.transitions[key], vm)
 	}
 	change.signature = sig.String()
+	a.vm.live = live
+	a.vm.details.Reconcile(live)
+	if root := a.hostAPI.traceRoot; root != nil {
+		root.Metadata.Reconcile(live)
+	}
 
 	// gone reports whether key is no longer listed, and notes it as removed.
 	gone := func(key string) bool {
@@ -215,7 +234,7 @@ func (a *App) recordVMList(vms []driver.VMListItem) vmListChange {
 	for key := range a.vm.installSupervisors {
 		gone(key)
 	}
-	for key := range a.vm.installSupervisedElsewhere {
+	for key := range a.vm.installSupervisorNotBefore {
 		gone(key)
 	}
 	for key := range a.vm.rebootWatchers {
@@ -231,23 +250,10 @@ func (a *App) recordVMList(vms []driver.VMListItem) vmListChange {
 			change.stoppedBridges = append(change.stoppedBridges, prev.Name)
 		}
 	}
-	a.vm.lastVMs = append([]driver.VMListItem(nil), vms...)
+	a.vm.lastVMs = append([]driver.VMListItem{}, vms...)
 	a.vm.lastVMsAt = time.Now()
 	a.vm.lastVMListErr = nil
 	return change
-}
-
-// transitionDone reports whether a VM now in state has finished transition.
-func transitionDone(transition, state string) bool {
-	switch transition {
-	case "starting", "resuming":
-		return state == "running"
-	case "stopping":
-		return state == "stopped"
-	case "suspending":
-		return state == "suspended" || state == "stopped"
-	}
-	return false
 }
 
 // forgetVM releases everything held for a VM that is no longer listed.
@@ -305,19 +311,6 @@ func imeTargets(vms []driver.VMListItem) []host.IMETarget {
 	return targets
 }
 
-func trayTooltip(loc i18n.Locale, vms []driver.VMListItem) string {
-	running := 0
-	for _, vm := range vms {
-		if vm.State == "running" {
-			running++
-		}
-	}
-	if running == 0 {
-		return "Reims-Go"
-	}
-	return i18n.M(i18n.EffectiveLocale(loc), "tray.running", i18n.Vars{"count": running})
-}
-
 // pinStarted applies the CPU affinity of VMs that started since the last tick.
 // It returns the details it looked up, by VM key.
 func (p *vmPoller) pinStarted(vms []driver.VMListItem, loc i18n.Locale, autoPin bool) map[string]driver.VMInfo {
@@ -342,31 +335,75 @@ func (p *vmPoller) pinStarted(vms []driver.VMListItem, loc i18n.Locale, autoPin 
 		}
 		details[vmKeyForDriver(vm.DriverID, vm.Name)] = det
 		ref := driver.NewVMRef(vm.DriverID, vm.Name)
-		if line, _ := p.a.applyVMAffinity(loc, p.host, ref, vmDir, autoPin, pid, det.CPUs, false); line != "" {
+		if line, _ := p.a.vmProcesses().ApplyAffinity(loc, p.host, ref, vmDir, autoPin, pid, det.CPUs, false); line != "" {
 			p.a.emitVMLogForDriver(vm.DriverID, vm.Name, line)
 		}
 	}
 	return details
 }
 
-func (a *App) listVMsInternal(ctx context.Context) ([]driver.VMListItem, error) {
-	svc, err := a.requireLifecycleService()
+func inventoryKeyLocked(a *App) vmsvc.InventoryKey {
+	k := vmsvc.InventoryKey{Generation: a.shell.dataRootGen, Revision: a.vm.revision, Service: a.lifecycleSvc}
+	if a.cfg != nil {
+		k.Root = a.cfg.DataRoot
+	}
+	return k
+}
+
+func observeInventory(a *App) (vmsvc.Observation, error) {
+	a.confirm.mu.Lock()
+	defer a.confirm.mu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, err := lifecycleLocked(a)
+	return vmsvc.Observation{Key: inventoryKeyLocked(a), Order: a.vm.scanner.Next(), Grants: a.confirm.grantSeq, Prompts: a.confirm.inFlightSeq}, err
+}
+
+func scanInventory(a *App, ctx context.Context) vmsvc.Scan {
+	sample, err := observeInventory(a)
+	if err != nil {
+		return vmsvc.Scan{Observation: sample, Err: err}
+	}
+	return a.vm.scanner.List(ctx, sample)
+}
+
+func recheckVMs(a *App, ctx context.Context) ([]driver.VMListItem, error) {
+	sample, err := observeInventory(a)
 	if err != nil {
 		return nil, err
 	}
-	return listVMsWithService(ctx, svc)
+	rows, err := vmsvc.Recheck(ctx, sample.Key)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if sample.Key != inventoryKeyLocked(a) {
+		return nil, context.Canceled
+	}
+	if _, unavailable := lifecycleLocked(a); unavailable != nil {
+		return nil, unavailable
+	}
+	return rows, err
 }
 
-func listVMsWithService(ctx context.Context, svc *vmlifecycle.Service) ([]driver.VMListItem, error) {
-	vms, err := svc.List(ctx)
-	out := make([]driver.VMListItem, 0, len(vms))
-	for _, vm := range vms {
-		out = append(out, driver.VMListItem{
-			Name: vm.Name, DriverID: vm.DriverID, Dir: vm.Directory, PID: vm.PID, State: vm.State, Headless: vm.Headless,
-			Capabilities: vm.Capabilities, GuestOS: vm.GuestOS, Phase: vm.Phase, Ready: vm.Ready, Endpoints: vm.Endpoints,
-		})
+func (a *App) listVMsInternal(ctx context.Context) ([]driver.VMListItem, error) {
+	scan := scanInventory(a, ctx)
+	return slices.Clone(scan.Rows), scan.Err
+}
+
+// stateTable returns the table of driver-reported VM states (nil-safe to use).
+func (a *App) stateTable() *driver.StateTable {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.vmStateTable
+}
+
+func (a *App) vmProcesses() vmsvc.Processes {
+	a.mu.Lock()
+	mgr := a.pluginMgr
+	a.mu.Unlock()
+	if mgr == nil {
+		return vmsvc.Processes{}
 	}
-	return out, err
+	return vmsvc.Processes{Broker: mgr.Broker()}
 }
 
 // runningPIDs is the set of process IDs of the running VMs.
@@ -384,8 +421,11 @@ func runningPIDs(vms []driver.VMListItem) map[int]bool {
 func runningPIDByName(vms []driver.VMListItem, name string) int {
 	ref := driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, name)
 	for _, vm := range vms {
-		if pid := vm.RunningPID(); pid > 0 && driver.NewVMRef(vm.DriverID, vm.Name) == ref {
-			return pid
+		if driver.NewVMRef(vm.DriverID, vm.Name) == ref {
+			if pid := liveFyRunPID(vm.Dir); pid > 0 {
+				return pid
+			}
+			return vm.RunningPID()
 		}
 	}
 	return 0
@@ -396,44 +436,78 @@ func prunePinnedPIDs(pinned map[int]bool, vms []driver.VMListItem) {
 	maps.DeleteFunc(pinned, func(pid int, _ bool) bool { return !running[pid] })
 }
 
-// polledVMs returns the list pollVMs saw last if it is at most polledMaxAge
-// old, so per-VM samplers (stats, thumbnails, heartbeats) don't each spawn
-// their own `reims-ctl list`. A stale or missing poll falls back to one.
+// Allow the next poll three seconds of slack. wakePoll invalidates immediately.
+func (v *vmInventoryController) pollFresh() bool {
+	return !v.lastVMsAt.IsZero() && time.Since(v.lastVMsAt) <= cmp.Or(v.pollInterval, pollSteady)+3*time.Second
+}
+
+// Keep on-demand scans separate so the next poll can still reconcile removals.
 func (a *App) polledVMs(ctx context.Context) ([]driver.VMListItem, error) {
+	rows, err := readInventory(a, ctx)
+	return slices.Clone(rows), err
+}
+
+func readInventory(a *App, ctx context.Context) ([]driver.VMListItem, error) {
+	scan := readSnapshot(a, ctx)
+	return scan.Rows, scan.Err
+}
+
+func readSnapshot(a *App, ctx context.Context) vmsvc.Scan {
 	a.mu.Lock()
-	if !a.vm.lastVMsAt.IsZero() && time.Since(a.vm.lastVMsAt) <= polledMaxAge {
-		vms := append([]driver.VMListItem(nil), a.vm.lastVMs...)
-		err := a.vm.lastVMListErr
+	cached := func() vmsvc.Scan {
+		return vmsvc.Scan{Observation: a.vm.observed, Rows: a.vm.lastVMs, Live: a.vm.live, Err: a.vm.lastVMListErr}
+	}
+	if a.vm.pollFresh() {
+		defer a.mu.Unlock()
+		return cached()
+	}
+	if p := a.vm.preview; p.Key == inventoryKeyLocked(a) && p.Order != 0 && time.Since(p.Started) < pollBusy {
 		a.mu.Unlock()
-		return vms, err
+		return p
 	}
 	a.mu.Unlock()
-	return a.listVMsInternal(ctx)
+	scan := scanInventory(a, ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if scan.Key != inventoryKeyLocked(a) {
+		return vmsvc.Scan{Err: context.Canceled}
+	}
+	if a.vm.pollFresh() {
+		return cached()
+	}
+	if scan.Err == nil {
+		if a.vm.preview.Key == scan.Key && a.vm.preview.Order > scan.Order {
+			return a.vm.preview
+		}
+		a.vm.preview = scan
+	}
+	return scan
 }
 
 func (a *App) polledVMForDriver(driverID, name string) (driver.VMListItem, bool) {
-	vms, err := a.polledVMs(context.Background())
-	if err != nil {
-		return driver.VMListItem{}, false
-	}
-	driverID = driver.CanonicalDriverID(driverID)
-	if driverID == "" {
-		driverID = driver.BuiltinReimsMacOSDriverID
-	}
-	for _, vm := range vms {
-		if vm.Name == name && driver.CanonicalDriverID(vm.DriverID) == driverID {
-			return vm, true
-		}
-	}
-	return driver.VMListItem{}, false
+	return readSnapshot(a, context.Background()).Lookup(driverID, name)
 }
 
 // wakePoll marks the polled list stale and runs pollVMs now. Call it after
 // anything that changes which VMs exist or run.
 func (a *App) wakePoll() {
 	a.mu.Lock()
+	var root string
+	if a.cfg != nil {
+		root = a.cfg.DataRoot
+	}
 	a.vm.lastVMsAt = time.Time{}
+	a.vm.revision++
+	a.vm.details = nil
+	a.vm.preview = vmsvc.Scan{}
 	a.mu.Unlock()
+	if root != "" {
+		host.InvalidateVMDiskChains(root)
+	}
+	signalPoll(a)
+}
+
+func signalPoll(a *App) {
 	select {
 	case a.pollWake <- struct{}{}:
 	default:

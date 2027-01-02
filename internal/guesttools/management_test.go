@@ -5,17 +5,75 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
 )
+
+func TestManagementRuntimeIdentity(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+		t.Skip("requires local peer credentials")
+	}
+	dir := socketdir.New(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, ok := host.ProcessCreateTime(uint32(os.Getpid()))
+	if !ok {
+		t.Fatal("no creation time for current process")
+	}
+	path := filepath.Join(dir, "mgmt.sock")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	client, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	server, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	check := func(want bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		err := managementVerifier(exe)(ctx, server, dir, exe)
+		if (err == nil) != want {
+			t.Fatalf("want authorized=%t, got %v", want, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "qemu.pid"), []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REIMS_FYRUN_EXE", exe)
+	for _, stamp := range []int64{created, created + 1, 0} {
+		data := fmt.Sprintf("{\"pid\":%d,\"created_at\":%d}", os.Getpid(), stamp)
+		if err := os.WriteFile(filepath.Join(dir, "fyrun.state.json"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		check(stamp == created)
+	}
+	if runtime.GOOS == "windows" {
+		t.Setenv("REIMS_FYRUN_EXE", "")
+		check(true) // Legacy QEMU still uses qemu.pid, ignoring stale FyRun state.
+	}
+}
 
 func TestManagementRejectsLegacyBeforeOpeningOrReplacingEndpoints(t *testing.T) {
 	dir := socketdir.New(t)

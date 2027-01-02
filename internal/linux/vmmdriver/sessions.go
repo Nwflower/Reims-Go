@@ -11,15 +11,18 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/linux/driverutil"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
 // Session tracks one supervised VMM and the guest port used by its endpoint.
 type Session struct {
-	client    *ControlClient
-	GuestPort int
-	closeLog  func()
+	client            *ControlClient
+	GuestPort         int
+	SessionGen        uint64
+	ProcessCreateTime int64
+	closeLog          func()
 }
 
 func (s *Session) Client() *ControlClient {
@@ -33,6 +36,7 @@ func (s *Session) Running() bool { return s.Client() != nil && !s.client.isDone(
 // Sessions owns the live processes and the corresponding last-exit records.
 type Sessions struct {
 	mu       sync.Mutex
+	gen      SessionGenCounter
 	active   map[string]*Session
 	lastExit map[string]ExitStatus
 }
@@ -107,6 +111,11 @@ func (s *Sessions) supervise(ctx context.Context, name string, port int, proc Pr
 		closeLog()
 		return err
 	}
+	// Populate engine capabilities via bounded hello handshake before publishing.
+	helloCtx, cancelHello := context.WithTimeout(ctx, time.Second)
+	_, _ = client.Hello(helloCtx)
+	cancelHello()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !client.isDone() {
@@ -114,6 +123,12 @@ func (s *Sessions) supervise(ctx context.Context, name string, port int, proc Pr
 			s.active = make(map[string]*Session)
 		}
 		sess.client = client
+		sess.SessionGen = s.gen.Next()
+		if pid := client.PID(); pid > 0 {
+			if ct, ok := host.ProcessCreateTime(uint32(pid)); ok {
+				sess.ProcessCreateTime = ct
+			}
+		}
 		s.active[key] = sess
 		delete(s.lastExit, key)
 	}
@@ -137,7 +152,7 @@ func ResolveExecutable(path string, resolve func() (string, error), dataRoot fun
 	}
 	root := dataRoot()
 	if root != "" {
-		inst, err := rt.ResolveForKind(&config.Config{DataRoot: root}, rt.ReimsVMMKind)
+		inst, err := rt.ResolveForKind(&config.Config{DataRoot: root}, rt.FyRunKind)
 		if err == nil && inst != nil {
 			if path := strings.TrimSpace(inst.ControlPath()); path != "" {
 				return path, nil
@@ -145,9 +160,9 @@ func ResolveExecutable(path string, resolve func() (string, error), dataRoot fun
 		}
 	}
 	if launcher != nil {
-		return "reims-vmm.exe", nil
+		return "fyrun.exe", nil
 	}
-	return "", fmt.Errorf("reims-vmm runtime is not installed (expected runtime kind %q)", rt.ReimsVMMKind)
+	return "", fmt.Errorf("fyrun runtime is not installed (expected runtime kind %q)", rt.FyRunKind)
 }
 
 // StartVM serializes lookup and launch with stop, delete and snapshot operations.
@@ -167,7 +182,7 @@ func (s *Sessions) Launch(ctx context.Context, launcher Launcher, exe, dir strin
 	}
 	proc, err := launcher.Launch(ctx, exe, BuildBootArgs(cfg, filepath.Join(dir, serialLogFilename)))
 	if err != nil {
-		return fmt.Errorf("launch reims-vmm for %s: %w", cfg.Name, err)
+		return fmt.Errorf("launch fyrun for %s: %w", cfg.Name, err)
 	}
 	sink, log := driverutil.OpenLog(filepath.Join(dir, vmmLogFilename), stderr)
 	if timeout <= 0 {

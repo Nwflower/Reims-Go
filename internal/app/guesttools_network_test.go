@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
+	"github.com/Nwflower/reims-go/internal/service/guestlink"
 )
 
 func installDummyRuntime(t *testing.T, root string) {
@@ -37,7 +39,7 @@ func TestGuestToolsManagementPreservesSharedConfig(t *testing.T) {
 	srv := guesttools.NewTransportServer(nil)
 	t.Cleanup(func() { _ = srv.Close(context.Background()) })
 	a := &App{cfg: &config.Config{DataRoot: root, ActiveRuntime: "test-rt"}}
-	cfg, err := guesttools.LoadOrCreateVMConfig(vm.Directory, vm.Name, a.vmSharedDir(vm.Name), 19847)
+	cfg, err := guestlink.Enable(srv, vm.Directory, vm.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,5 +146,105 @@ func TestBridgeResumeMACLocalOnly(t *testing.T) {
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != config || !reims.HasSuspendState(dir) {
 		t.Fatalf("failed bridge resume changed configuration or snapshot: %v", err)
+	}
+}
+
+func TestSavedConfigFailurePreservesLiveManagementRelay(t *testing.T) {
+	root := t.TempDir()
+	installDummyRuntime(t, root)
+	vm := folderTestVM(t, root)
+	srv := guesttools.NewTransportServer(nil)
+	defer srv.Close(context.Background())
+	a := &App{cfg: &config.Config{DataRoot: root, ActiveRuntime: "test-rt"}, guestTools: srv}
+	if _, err := guestlink.Enable(srv, vm.Directory, vm.Name); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := a.loadAndRegisterGuestTools(srv, 19847, vm.Directory, vm.Name, 0, "bridge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := srv.RegistrationGen(vm.Name)
+	// Force a real atomic save failure after ReadVMConfigStrict has succeeded.
+	a.shell.core.AcquireVMMutation = func(string, string) (func(), error) {
+		path := filepath.Join(vm.Directory, guesttools.ConfigFileName)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return func() {}, nil
+	}
+	a.registerSavedGuestToolsConfig(captureGuestRoot(a), srv, 19848, vm.Name, vm.Directory, 0, "bridge")
+	if !strings.Contains(strings.Join(a.obs.recentLogs, " "), "could not save Guest Tools config") || gen == 0 || srv.RegistrationGen(vm.Name) != gen {
+		t.Fatalf("expected failed save with registration intact: %v", a.obs.recentLogs)
+	}
+	for _, sock := range []string{cfg.ManagementOutSock, cfg.ManagementInSock} {
+		c, err := net.DialTimeout("unix", sock, time.Second)
+		if err != nil {
+			t.Fatalf("existing management relay lost: %v", err)
+		}
+		c.Close()
+	}
+}
+
+func TestGuestToolsFreshStartAndMixedManagement(t *testing.T) {
+	root := t.TempDir()
+	installDummyRuntime(t, root)
+	a := &App{cfg: &config.Config{DataRoot: root, ActiveRuntime: "test-rt"}}
+	s, port, err := a.ensureGuestToolsBridge()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.stopGuestTools()
+	first := folderTestVM(t, folderTestDir(t, root, "one"))
+	second := folderTestVM(t, folderTestDir(t, root, "two"))
+	second.Name = "other"
+	if _, err := guestlink.Enable(s, first.Directory, first.Name); err != nil {
+		t.Fatal(err)
+	}
+	enabled, err := a.loadAndRegisterGuestTools(s, port, first.Directory, first.Name, 0, "bridge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := a.loadAndRegisterGuestTools(s, port, second.Directory, second.Name, 0, "bridge")
+	if err != guesttools.ErrIntegrationDisabled || disabled.IntegrationEnabled == nil || *disabled.IntegrationEnabled ||
+		disabled.Token != "" || disabled.ManagementInSock != "" || disabled.ManagementOutSock != "" || s.HasVM(second.Name) ||
+		s.SetWindowReporting(second.Name, true) || s.HostDropToken("", second.Name) != "" || !s.Effective(enabled) {
+		t.Fatalf("mixed bridge state: %v", err)
+	}
+	if _, err := os.Stat(a.vmSharedDir(second.Name)); !os.IsNotExist(err) {
+		t.Fatal("disabled VM created a share")
+	}
+	s.Revoke(first.Name, enabled.PolicyGen+1)
+	for _, sock := range []string{enabled.ManagementInSock, enabled.ManagementOutSock} {
+		if conn, err := net.DialTimeout("unix", sock, time.Second); err == nil {
+			conn.Close()
+			t.Fatal("management socket survived revocation")
+		}
+	}
+	if s.Port() != 0 {
+		t.Fatal("primary listener survived revocation")
+	}
+}
+
+func TestGuestToolsResumeDoesNotExportTokensToOccupiedPort(t *testing.T) {
+	blocker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close()
+	root := t.TempDir()
+	vm := folderTestVM(t, root)
+	a := &App{cfg: &config.Config{DataRoot: root}}
+	a.vm.transitions = map[string]string{vmKey(vm.Name): "resuming"}
+	defer a.stopGuestTools()
+	if _, err := guesttools.LoadOrCreateVMConfig(vm.Directory, vm.Name, "", blocker.Addr().(*net.TCPAddr).Port); err != nil {
+		t.Fatal(err)
+	}
+	env, _, _ := a.registerResumeGuestTools(driver.VMInfo{Name: vm.Name, Directory: vm.Directory}, 0, true, true)
+	cfg, ok := guesttools.ReadVMConfig(vm.Directory)
+	if !ok || !cfg.NeedsReinstall || cfg.Token != "" || a.guestTools.Port() != 0 || len(env) != 0 {
+		t.Fatal("resume must revoke credentials instead of moving an installed agent to a different port")
 	}
 }

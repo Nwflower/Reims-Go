@@ -53,10 +53,11 @@ func pickCachedRecoveryInstaller(ic *installer.Client) (string, error) {
 
 // EnterRecovery routes the macOS recovery action through the lifecycle service.
 func (a *App) EnterRecovery(name string) error {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
 	raw, err := svc.InvokeAction(context.Background(), driver.NewVMRef("", name), "enter_recovery", nil)
 	if err != nil {
 		return err
@@ -75,24 +76,29 @@ func (a *App) EnterRecovery(name string) error {
 		a.emitVMLog(name, "Recovery mode enabled for "+name+" (pick Recovery in OpenCore boot menu)")
 	}
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }
 
+func (a *App) installVMRunning(ctx context.Context, d reims.VMDetail) bool {
+	if a.usesFyRunMacOS() {
+		return d.State == "running" || liveFyRunPID(d.Directory) > 0
+	}
+	c, err := a.client()
+	return d.State == "running" || err == nil && c.IsRunning(ctx, d)
+}
+
 // AttachInstaller attaches an installer/recovery image to the VM for its next
-// start (`reims-ctl insert NAME PATH`). When installerPath is empty, the newest
+// start. When installerPath is empty, the newest
 // complete cached installer in the installers directory is used. Returns the
 // attached file's base name.
 func (a *App) AttachInstaller(name, installerPath string) (string, error) {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return "", err
 	}
-	c, err := a.client()
-	if err != nil {
-		return "", err
-	}
-	d, err := c.Show(a.baseCtx(), name)
+	defer release()
+	d, err := a.nativeMacOSDetail(a.baseCtx(), name)
 	if err != nil {
 		return "", err
 	}
@@ -121,7 +127,7 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if c.IsRunning(ctx, d) {
+	if a.installVMRunning(ctx, d) {
 		a.mu.Lock()
 		a.vm.appendPendingChanges(vmKey(name), PendingChange{
 			Field: "installer",
@@ -130,13 +136,11 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 		})
 		a.mu.Unlock()
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return base, nil
 }
 
-// DownloadAndAttachOnlineRecovery downloads Apple's ~1 GB online recovery image
-// (`reims-util online-installer`) in a background task and attaches it to the
-// VM via `reims-ctl insert` as soon as it finishes.
+// DownloadAndAttachOnlineRecovery attaches verified media after the background transfer.
 func (a *App) DownloadAndAttachOnlineRecovery(name, version string) (string, error) {
 	ic, err := a.installerClient()
 	if err != nil {
@@ -155,10 +159,7 @@ func (a *App) DownloadAndAttachOnlineRecovery(name, version string) (string, err
 		v = "latest"
 	}
 	a.ensureTaskEmitter()
-	base := a.ctx
-	if base == nil {
-		base = context.Background()
-	}
+	base := a.baseCtx()
 	ctx, cancel := context.WithCancel(base)
 	id := a.tasks.mgr.start("recovery-download", name, name, cancel)
 	a.emitVMLog(name, "Downloading Apple online recovery image (~1 GB) for "+name+"...")
@@ -236,10 +237,11 @@ func (a *App) applyFinishInstallResult(driverID, name string, result map[string]
 // FinishInstall exits recovery through the owning driver and mirrors deferred
 // changes into the existing App pending-change model.
 func (a *App) FinishInstall(name string) error {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
+	defer release()
 	vm, err := a.resolveVMInfo("", name)
 	if err != nil {
 		return err
@@ -256,22 +258,19 @@ func (a *App) FinishInstall(name string) error {
 	result, _ := raw.(map[string]any)
 	a.applyFinishInstallResult(vm.DriverID, name, result)
 	a.wakePoll()
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }
 
 // UpgradeDiskToNVMe switches an existing installed VM from legacy SATA/AHCI to
-// NVMe via `reims-ctl set --disk-controller nvme` (applies at next start if running).
+// NVMe (applies at next start if running).
 func (a *App) UpgradeDiskToNVMe(name string) error {
-	svc, err := a.requireLifecycleService()
+	svc, release, err := a.beginVMMutation()
 	if err != nil {
 		return err
 	}
-	c, err := a.client()
-	if err != nil {
-		return err
-	}
-	d, err := c.Show(a.baseCtx(), name)
+	defer release()
+	d, err := a.nativeMacOSDetail(a.baseCtx(), name)
 	if err != nil {
 		return err
 	}
@@ -286,7 +285,7 @@ func (a *App) UpgradeDiskToNVMe(name string) error {
 	if _, err = svc.InvokeAction(ctx, driver.NewVMRef("", name), "upgrade_nvme", nil); err != nil {
 		return err
 	}
-	if c.IsRunning(ctx, d) {
+	if a.installVMRunning(ctx, d) {
 		a.mu.Lock()
 		a.vm.appendPendingChanges(vmKey(name), PendingChange{
 			Field: "disk_controller",
@@ -295,6 +294,6 @@ func (a *App) UpgradeDiskToNVMe(name string) error {
 		})
 		a.mu.Unlock()
 	}
-	a.emitStateChanged()
+	a.emitStateChangedScope("vm")
 	return nil
 }

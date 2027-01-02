@@ -98,14 +98,9 @@ func (j *VMJob) Assign(pid int) error {
 	return windows.AssignProcessToJobObject(j.job, proc)
 }
 
-// PIDs lists the processes currently in the job.
-func (j *VMJob) PIDs() []uint32 {
-	if j == nil {
-		return nil
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.job == 0 {
+// queryJobPIDs lists all process IDs currently assigned to a Windows Job handle.
+func queryJobPIDs(job windows.Handle) []uint32 {
+	if job == 0 {
 		return nil
 	}
 	const header = 8 // NumberOfAssignedProcesses + NumberOfProcessIdsInList
@@ -113,7 +108,7 @@ func (j *VMJob) PIDs() []uint32 {
 	for attempt := 0; attempt < 6; attempt++ {
 		buf := make([]byte, size)
 		var ret uint32
-		err := windows.QueryInformationJobObject(j.job, windows.JobObjectBasicProcessIdList,
+		err := windows.QueryInformationJobObject(job, windows.JobObjectBasicProcessIdList,
 			uintptr(unsafe.Pointer(&buf[0])), uint32(len(buf)), &ret)
 		if err == windows.ERROR_MORE_DATA {
 			assigned := int(*(*uint32)(unsafe.Pointer(&buf[0])))
@@ -132,6 +127,16 @@ func (j *VMJob) PIDs() []uint32 {
 		return out
 	}
 	return nil
+}
+
+// PIDs lists the processes currently in the job.
+func (j *VMJob) PIDs() []uint32 {
+	if j == nil {
+		return nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return queryJobPIDs(j.job)
 }
 
 // SetAffinity limits every process of the job, present and future, to mask.

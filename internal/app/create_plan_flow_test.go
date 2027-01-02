@@ -27,7 +27,7 @@ func TestAppGetCreatePlanRejectsUnsupportedDriver(t *testing.T) {
 }
 
 func lookupPlanDriver(id string) (driver.Driver, bool) {
-	d := macosdriver.NewReimsMacOSDriver(nil)
+	d := macosdriver.NewReimsMacOSDriver(nil, macosdriver.Options{LegacyRuntime: true})
 	return d, id == d.ID()
 }
 
@@ -71,7 +71,7 @@ func TestAppGetCreatePlanReadOnlyAndDeterministic(t *testing.T) {
 	if plan.RecommendedName != "macos-tahoe-2" {
 		t.Fatalf("recommended_name = %q, want macos-tahoe-2", plan.RecommendedName)
 	}
-	if plan.CPUs != 8 || plan.Memory != "16G" || plan.Graphics != "reims-vgpu" || !plan.AutoResolution {
+	if plan.CPUs != 8 || plan.Memory != "12G" || plan.Graphics != "reims-vgpu" || !plan.AutoResolution {
 		t.Fatalf("unexpected plan: %+v", plan)
 	}
 	if plan.NetworkMode != "off" || plan.Network {

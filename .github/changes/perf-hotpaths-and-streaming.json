@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 38,
+  "authors": ["Nwflower"],
+  "zh": "优化桌面状态刷新、Agent 会话轮询、客户机独立应用窗口解码、Guest Tools 认证与文件同步、插件生命周期回收及大日志读取，显著降低内存分配与磁盘和驱动开销。",
+  "en": "Optimize desktop state refreshes, agent session polling, guest application window decoding, Guest Tools authentication and folder sync, plugin lifecycle cleanup, and bounded VM log reading to reduce memory allocations and disk or driver overhead."
+}

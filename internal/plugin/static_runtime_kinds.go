@@ -80,7 +80,7 @@ func scanApprovedStaticPlugins(dataRoot string, accept func(Manifest) bool) []ap
 		if err != nil {
 			continue
 		}
-		if computeNeedsApproval(man, trust, c.rec.ApprovedPermissions, c.rec.ApprovedEntryHash, entryHash) {
+		if c.rec.needsApproval(man, trust, entryHash) {
 			continue
 		}
 		approved = append(approved, approvedStaticPlugin{

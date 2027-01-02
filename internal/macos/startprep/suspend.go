@@ -46,15 +46,20 @@ func LockVM(ctx context.Context, c *reims.Client, name string) (reims.VMDetail, 
 }
 
 // LockMutableVM protects configuration and media updates and rejects updates
-// while a published suspend state depends on the current configuration.
+// while a FyRun VM is live or any legacy suspend state (Go or ctl format)
+// depends on the current configuration.
 func LockMutableVM(ctx context.Context, c *reims.Client, name string) (reims.VMDetail, func(), error) {
 	d, release, err := LockVM(ctx, c, name)
 	if err != nil {
 		return d, nil, err
 	}
-	if reims.HasSuspendState(d.Directory) {
+	guard := MutationGuard{Locale: c.Locale}
+	if err := guard.CheckWithOptions(d.Directory, name, "modifying VM configuration", MutationCheckOptions{
+		SuspendCode:            "E_VM_SUSPENDED",
+		AllowLegacyQEMURunning: true,
+	}); err != nil {
 		release()
-		return d, nil, i18n.NewCodedError(c.Locale, "E_VM_SUSPENDED", "err.suspend.action_blocked", i18n.Vars{"name": name}, nil)
+		return d, nil, err
 	}
 	return d, release, nil
 }

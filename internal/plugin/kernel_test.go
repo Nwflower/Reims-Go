@@ -461,11 +461,11 @@ func TestArgLedgerReconcilePreserveUserArgsAndStripOnDisable(t *testing.T) {
 
 func TestL1RuleHooks(t *testing.T) {
 	reg := NewRegistry(nil)
-	_ = reg.Register(PluginDef{
+	def := PluginDef{
 		Manifest: Manifest{
 			ID:          "l1.rule.sample",
 			Version:     "1.0.0",
-			Permissions: []string{"vm:intent"},
+			Permissions: []string{"vm:intent", PermRawLaunchArgs},
 			Contributes: Contributes{
 				RuleHooks: []RuleHook{{
 					ID:    "rtc-rule",
@@ -483,7 +483,12 @@ func TestL1RuleHooks(t *testing.T) {
 		},
 		Source:  SourceLocal,
 		Desired: true,
-	})
+	}
+	def.ApprovedPermissions = def.Manifest.Permissions
+	def.ApprovedRawArgsHash = def.Manifest.rawHash()
+	if err := reg.Register(def); err != nil {
+		t.Fatal(err)
+	}
 	reg.Reconcile(context.Background())
 
 	intents, err := reg.Hooks().DispatchBeforeStart(context.Background(), BeforeStartPayload{
@@ -508,6 +513,7 @@ func TestL1RuleHooks(t *testing.T) {
 
 func TestLogLineBatchDelivery(t *testing.T) {
 	reg := NewRegistry(nil)
+	t.Cleanup(reg.Hooks().Close)
 	received := make(chan []LogLineEvent, 1)
 	_ = reg.Register(PluginDef{
 		Manifest: Manifest{ID: "log.sub", Version: "1.0.0"},

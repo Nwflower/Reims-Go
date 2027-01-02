@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -16,7 +17,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Handing work to the desktop window speaks Wails v2's own single-instance
+// Focusing a legacy desktop speaks Wails v2's own single-instance
 // protocol (internal/frontend/desktop/windows/single_instance.go, v2.17.1):
 // the first instance owns a message-only window named
 // "wails-app-<id>-sic" / "wails-app-<id>-siw" and reads a JSON
@@ -34,7 +35,6 @@ const (
 var (
 	user32                  = syscall.NewLazyDLL("user32.dll")
 	procFindWindowExW       = user32.NewProc("FindWindowExW")
-	procSendMessageW        = user32.NewProc("SendMessageW")
 	procSendMessageTimeoutW = user32.NewProc("SendMessageTimeoutW")
 	procGetWindowPID        = user32.NewProc("GetWindowThreadProcessId")
 	procAllowSetForeground  = user32.NewProc("AllowSetForegroundWindow")
@@ -47,7 +47,10 @@ type copyDataStruct struct {
 }
 
 // findWindow returns the running Reims-Go window's message window, or 0.
-func findWindow() uintptr {
+var findWindow = func() uintptr {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return 0
+	}
 	id := "wails-app-" + InstanceID
 	class, err := syscall.UTF16PtrFromString(id + "-sic")
 	if err != nil {
@@ -64,6 +67,9 @@ func findWindow() uintptr {
 // WindowForUpdate identifies the client with Wails' single-instance window.
 // A missing window may mean the older client has just acquired its lock.
 func WindowForUpdate() uint32 {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return 0
+	}
 	hwnd := findWindow()
 	if hwnd == 0 {
 		lockName := "wails-app-" + InstanceID + "sim"
@@ -79,9 +85,6 @@ func WindowForUpdate() uint32 {
 	return windowPID(hwnd)
 }
 
-// DesktopWindowPID returns the current Wails single-instance owner, if any.
-func DesktopWindowPID() uint32 { return windowPID(findWindow()) }
-
 func windowPID(hwnd uintptr) uint32 {
 	var pid uint32
 	if hwnd != 0 {
@@ -90,24 +93,41 @@ func windowPID(hwnd uintptr) uint32 {
 	return pid
 }
 
-// ForwardVMClose delegates both the request and the foreground permission
-// inherited from the VM window that launched this helper.
-func ForwardVMClose(name string) bool {
-	hwnd := findWindow()
-	if hwnd == 0 {
-		return false
-	}
-	if pid := windowPID(hwnd); pid != 0 {
+func allowForeground(pid uint32) {
+	if pid != 0 {
 		procAllowSetForeground.Call(uintptr(pid))
 	}
-	return sendToWindow(hwnd, WindowArgs{CloseVM: name}.Args(), 500) == nil
 }
 
-// sendToWindow delivers args to the running window as if a second
-// `reims-go.exe <args>` had been launched.
-func sendToWindow(hwnd uintptr, args []string, timeoutMS uint32) error {
+// Legacy messages cannot authenticate VM operations. Even the low-level
+// sender has no parameter for forwarding arguments.
+func legacyHandoff(args []string) (bool, error) {
+	hwnd := findWindow()
+	if hwnd == 0 && len(args) != 0 && os.Getenv("REIMS_GO_FIRST_RUN") != "1" {
+		// A legacy owner can hold the mutex before publishing its window.
+		// Do not spawn a rejected secondary and leave the CLI waiting for it.
+		h, err := windows.OpenMutex(windows.SYNCHRONIZE, false, windows.StringToUTF16Ptr("wails-app-"+InstanceID+"sim"))
+		if err == nil {
+			windows.CloseHandle(h)
+			return false, errors.New("desktop is starting without an authenticated Core endpoint")
+		}
+		if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+			return false, err
+		}
+	}
+	if hwnd == 0 {
+		return false, nil
+	}
+	if len(args) != 0 {
+		return false, errors.New("legacy desktop only supports focus; close it before starting the new desktop")
+	}
+	allowForeground(windowPID(hwnd))
+	return true, sendLegacyFocus(hwnd)
+}
+
+func sendLegacyFocus(hwnd uintptr) error {
 	wd, _ := os.Getwd()
-	payload, err := json.Marshal(options.SecondInstanceData{Args: args, WorkingDirectory: wd})
+	payload, err := json.Marshal(options.SecondInstanceData{Args: []string{}, WorkingDirectory: wd})
 	if err != nil {
 		return err
 	}
@@ -120,18 +140,13 @@ func sendToWindow(hwnd uintptr, args []string, timeoutMS uint32) error {
 		cbData: uint32(len(buf) * 2),
 		lpData: uintptr(unsafe.Pointer(&buf[0])),
 	}
-	if timeoutMS != 0 {
-		var result uintptr
-		sent, _, _ := procSendMessageTimeoutW.Call(hwnd, wmCopyData, 0,
-			uintptr(unsafe.Pointer(&cds)), smtoAbortIfHung, uintptr(timeoutMS), uintptr(unsafe.Pointer(&result)))
-		runtime.KeepAlive(buf)
-		if sent == 0 {
-			return errors.New("desktop window did not respond")
-		}
-		return nil
-	}
-	procSendMessageW.Call(hwnd, wmCopyData, 0, uintptr(unsafe.Pointer(&cds)))
+	var result uintptr
+	sent, _, _ := procSendMessageTimeoutW.Call(hwnd, wmCopyData, 0,
+		uintptr(unsafe.Pointer(&cds)), smtoAbortIfHung, 2000, uintptr(unsafe.Pointer(&result)))
 	runtime.KeepAlive(buf)
+	if sent == 0 {
+		return errors.New("desktop window did not respond")
+	}
 	return nil
 }
 
@@ -139,6 +154,13 @@ func sendToWindow(hwnd uintptr, args []string, timeoutMS uint32) error {
 // the caller's console and Ctrl+C, with no handles of the caller's: a pipe an
 // agent reads from must close when this command exits, not when Reims-Go does.
 func spawnWindow(args []string) error {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return errors.New("isolated CLI cannot spawn the desktop")
+	}
+	// A windowless Core is invisible to the legacy findWindow probe.
+	if sent, err := ForwardSecondInstance(context.Background(), args); err != nil || sent {
+		return err
+	}
 	return spawnWindowWithDataRoot(args, "")
 }
 

@@ -40,7 +40,7 @@ type guestClipboardOffer struct {
 
 // clipboardWindowVMLocked resolves an authenticated view of the active app
 // window. The caller holds s.mu for reading or writing.
-func (s *Server) clipboardWindowVMLocked(vm *registeredVM) *registeredVM {
+func (s *Server) clipboardWindowVMLocked(vm *vmSnapshot) *registeredVM {
 	cur := s.vms[vm.key]
 	if cur == nil || cur.token != vm.token || cur.windowReportGen == 0 {
 		return nil
@@ -48,7 +48,7 @@ func (s *Server) clipboardWindowVMLocked(vm *registeredVM) *registeredVM {
 	return cur
 }
 
-func (s *Server) windowClipboardActive(vm *registeredVM) bool {
+func (s *Server) windowClipboardActive(vm *vmSnapshot) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.clipboardWindowVMLocked(vm) != nil
@@ -57,7 +57,7 @@ func (s *Server) windowClipboardActive(vm *registeredVM) bool {
 // offerGuestClipboard marks only snapshots currently requested by a paste.
 // For unchanged content, the caller asks the agent to recheck its own
 // pasteboard without overwriting a newer local selection.
-func (s *Server) offerGuestClipboard(vm *registeredVM, seq uint32, hash string, recheck, expired bool) guestClipboardOffer {
+func (s *Server) offerGuestClipboard(vm *vmSnapshot, seq uint32, hash string, recheck, expired bool) guestClipboardOffer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.clipboardWindowVMLocked(vm)

@@ -89,7 +89,7 @@ type icuNode struct {
 // the sorted, deduplicated list of referenced variable names.
 //
 // Supported forms:
-//   - Plain text with ICU DOUBLE_OPTIONAL apostrophe quoting ('' -> ', '{' -> literal {)
+//   - Plain text with ICU DOUBLE_OPTIONAL apostrophe quoting (” -> ', '{' -> literal {)
 //   - {name}
 //   - {name, number} and {name, number, .0|.1|.2}
 //   - {name, plural, =0 {...} =1 {...} zero {...} one {...} two {...} few {...} many {...} other {...}}

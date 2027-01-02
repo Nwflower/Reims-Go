@@ -1,10 +1,12 @@
 package guesttools
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -60,7 +62,7 @@ func TestHostDropEndpoint(t *testing.T) {
 	request("POST", path, host, strings.Repeat(" ", MaxHostDropBodyBytes+1), 413)
 	request("POST", path, host, valid, 503)
 	want := HostDropResult{DropID: "id", Mode: "l1_share", Delivered: []string{"demo"}}
-	s.SetHostDropHandler(func(key, name string, req HostDropRequest) (HostDropResult, error) {
+	s.SetHostDropHandler(func(_ context.Context, key, name string, req HostDropRequest) (HostDropResult, error) {
 		if key != vmRegistryKey(cfg.DriverID, cfg.VMName) || name != cfg.VMName ||
 			req.NormX != 0 || req.NormY != 1 || req.DisplayIndex != 2 || !req.InImage || !reflect.DeepEqual(req.Paths, []string{"demo"}) {
 			t.Error("unexpected drop callback arguments")
@@ -72,7 +74,7 @@ func TestHostDropEndpoint(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil || !reflect.DeepEqual(result, want) {
 		t.Fatalf("result = %+v, err = %v", result, err)
 	}
-	s.SetHostDropHandler(func(_, _ string, req HostDropRequest) (HostDropResult, error) {
+	s.SetHostDropHandler(func(_ context.Context, _, _ string, req HostDropRequest) (HostDropResult, error) {
 		if req.Text != "你好" || len(req.Paths) != 0 {
 			t.Errorf("unexpected text drop %+v", req)
 		}
@@ -274,5 +276,218 @@ func TestEnqueueDropEventOverflowNotifiesEvicted(t *testing.T) {
 	}
 	if len(acks) != 1 || acks[0].DropID != "d0" || acks[0].Status != "failed" {
 		t.Fatalf("acks %+v, want one failed ack for d0", acks)
+	}
+}
+
+func TestHostCallbacksCancelledWithRegistration(t *testing.T) {
+	for _, text := range []bool{false, true} {
+		s := NewTransportServer(nil)
+		defer s.Close(context.Background())
+		c := VMConfig{VMName: "mac", Token: "session"}
+		port, err := s.Start(-1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.RegisterVM(c)
+		entered, done := make(chan struct{}), make(chan error, 1)
+		hold := func(ctx context.Context, key string) {
+			close(entered)
+			<-ctx.Done()
+			done <- s.PublishRequest(ctx, key, func() error { return nil })
+		}
+		s.SetHostTextHandler(func(ctx context.Context, key, _, _ string) { hold(ctx, key) })
+		s.SetHostDropHandler(func(ctx context.Context, key, _ string, _ HostDropRequest) (HostDropResult, error) {
+			hold(ctx, key)
+			return HostDropResult{}, ctx.Err()
+		})
+		path, body, token := "host-drop", `{"text":"hello"}`, s.HostDropToken("", c.VMName)
+		if text {
+			path, body, token = "host-text", "hello", c.Token
+		}
+		req, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d/v1/%s", port, path), strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		go func() {
+			if r, e := http.DefaultClient.Do(req); e == nil {
+				r.Body.Close()
+			}
+		}()
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("callback not admitted")
+		}
+		s.Revoke(c.VMName, 1)
+		select {
+		case err := <-done:
+			if err != context.Canceled {
+				t.Fatal("published after revoke", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("callback did not exit")
+		}
+	}
+}
+
+func TestWindowTextFIFOAndGuestHeartbeat(t *testing.T) {
+	s := NewTransportServer(nil)
+	defer s.Close(context.Background())
+	cfg := VMConfig{VMName: "mac", Token: "window"}
+	s.RegisterVM(cfg)
+	received := make(chan string, 3)
+	release := make(chan struct{})
+	s.SetHostTextHandler(func(ctx context.Context, key, name, text string) {
+		if mode, err := s.InjectText(ctx, key, text, nil); mode != "" || err != ErrGuestToolsNotConnected {
+			t.Errorf("window impersonated a guest: %q, %v", mode, err)
+		}
+		received <- text
+		if text == "first" {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	})
+	h := s.withVMLifetime(http.HandlerFunc(s.handleHostText))
+	submit := func(text string) {
+		r := httptest.NewRequest(http.MethodPost, "/v1/host-text", strings.NewReader(text))
+		r.Header.Set("Authorization", "Bearer "+cfg.Token)
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	tail := func() chan struct{} {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return s.byToken[cfg.Token].windowTail
+	}
+	go submit("first")
+	select {
+	case <-received:
+	case <-time.After(time.Second):
+		t.Fatal("first callback missing")
+	}
+	for _, text := range []string{"second", "third"} {
+		before := tail()
+		go submit(text)
+		deadline := time.Now().Add(time.Second)
+		for tail() == before {
+			if time.Now().After(deadline) {
+				t.Fatal("request did not enter queue")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if len(received) != 0 || s.IsConnected("mac", time.Minute) {
+		t.Fatal("overlap or false heartbeat")
+	}
+	close(release)
+	for _, want := range []string{"second", "third"} {
+		select {
+		case got := <-received:
+			if got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("queue blocked")
+		}
+	}
+	<-tail()
+}
+
+func TestWindowTextBodyDeadlineReleasesQueue(t *testing.T) {
+	s := NewTransportServer(nil)
+	defer s.Close(context.Background())
+	c := VMConfig{VMName: "mac", Token: "window"}
+	port, err := s.ActivateVM(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(chan string, 1)
+	s.SetHostTextHandler(func(_ context.Context, _, _, text string) { seen <- text })
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	conn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(windowTextBodyTimeout + 3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// 100 Continue proves the FIFO head has actually started reading.
+	_, err = fmt.Fprintf(conn, "POST /v1/host-text HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer window\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	res, err := http.ReadResponse(reader, nil)
+	if err != nil || res.StatusCode != http.StatusContinue {
+		t.Fatalf("body not admitted: %v %v", res, err)
+	}
+	res.Body.Close()
+	req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/v1/host-text", strings.NewReader("next"))
+	req.Header.Set("Authorization", "Bearer window")
+	next, err := (&http.Client{Timeout: windowTextBodyTimeout + 3*time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Body.Close()
+	if next.StatusCode != http.StatusAccepted {
+		t.Fatal(next.Status)
+	}
+	select {
+	case got := <-seen:
+		if got != "next" {
+			t.Fatal(got)
+		}
+	default:
+		t.Fatal("successor not dispatched")
+	}
+	res, err = http.ReadResponse(reader, nil)
+	if err != nil || res.StatusCode != http.StatusRequestTimeout {
+		t.Fatalf("head: %v %v", res, err)
+	}
+	res.Body.Close()
+}
+
+func TestWindowTextQueueBoundAndRevocation(t *testing.T) {
+	s := NewTransportServer(nil)
+	defer s.Close(context.Background())
+	c := VMConfig{VMName: "mac", Token: "window"}
+	s.RegisterVM(c)
+	entered := make(chan struct{}, maxWindowTextRequests)
+	s.SetHostTextHandler(func(ctx context.Context, _, _, _ string) { entered <- struct{}{}; <-ctx.Done() })
+	handler := s.withVMLifetime(http.HandlerFunc(s.handleHostText))
+	submit := func() int {
+		r := httptest.NewRequest("POST", "/v1/host-text", strings.NewReader("x"))
+		r.Header.Set("Authorization", "Bearer window")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	done := make(chan int, maxWindowTextRequests+1)
+	for range maxWindowTextRequests + 1 {
+		go func() { done <- submit() }()
+	}
+	select {
+	case code := <-done:
+		if code != http.StatusTooManyRequests {
+			t.Fatal(code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing queue bound")
+	}
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("head blocked")
+	}
+	s.UnregisterVM("mac")
+	for range maxWindowTextRequests {
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("revoked waiter hung")
+		}
+	}
+	if len(entered) != 0 {
+		t.Fatal("queued input escaped revocation")
 	}
 }

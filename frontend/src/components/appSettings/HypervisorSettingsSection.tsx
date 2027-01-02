@@ -3,6 +3,7 @@ import React, { useState } from 'react'
 import '../../i18n/domains/settings.gen'
 import { I18nKey, t } from '../../i18n'
 import { buildHypervisorSettingsView, hasHypervisorBlockingWork } from '../../lib/hypervisor'
+import { resolveFyRunStatus } from '../../lib/runtimeStatus'
 import type { AppState, HostReport, Locale, Task } from '../../types'
 import { Button, Tip } from '../../ui/controls'
 import { Modal } from '../../ui/dialog'
@@ -99,6 +100,7 @@ export const HypervisorSettingsSection: React.FC<SectionProps> = ({
 
   const blockingWork = hasHypervisorBlockingWork(state.vms, state.transitions, tasks)
   const hvView = buildHypervisorSettingsView(locale, host, config, blockingWork)
+  const showFyRunNote = hvView.supported && resolveFyRunStatus(state.runtimes, state.fyrun, host).reported
 
   const toggleGate = async (checked: boolean) => {
     try {
@@ -153,6 +155,7 @@ export const HypervisorSettingsSection: React.FC<SectionProps> = ({
             <div className="row-sub">
               {hvView.supported ? tr('hypervisorSwitchGateSub') : tr('whpxUnsupported')}
             </div>
+            {showFyRunNote && <div className="row-sub">{tr('hypervisorFyRunNote')}</div>}
           </div>
           <div className="row-right">
             <Switch

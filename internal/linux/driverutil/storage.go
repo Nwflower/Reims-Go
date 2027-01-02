@@ -1,6 +1,7 @@
 package driverutil
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,8 +13,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 func DriverID(id string, resolve func() string, fallback string) string {
@@ -205,11 +208,83 @@ func ReadLogs[T any](ctx context.Context, name, file string, find func(string) (
 	if err != nil {
 		return "", err
 	}
-	data, err := os.ReadFile(filepath.Join(dir, file))
+	f, err := os.Open(filepath.Join(dir, file))
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
-	return string(data), err
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() {
+		return "", errors.New("invalid VM log")
+	}
+	return readLogTail(f, st.Size())
+}
+
+const (
+	maxLogBytes = 4 << 20
+	// Leave room for the result object, JSON-RPC envelope and request ID.
+	maxEncodedLogBytes = pluginproto.MaxRPCFrameBytes - (64 << 10)
+	logTruncated       = "[log truncated: showing tail]\n"
+)
+
+func readLogTail(f io.ReaderAt, size int64) (string, error) {
+	data := make([]byte, min(size, maxLogBytes))
+	offset := size - int64(len(data))
+	n, err := f.ReadAt(data, offset)
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	data = data[:n]
+	start := logJSONStart(data)
+	if start == 0 && offset == 0 {
+		return string(data), nil
+	}
+
+	// Keep the notice inside the byte limit. Skip a partial first line,
+	// but retain the suffix of a single oversized line, even without LF.
+	start = max(start, len(data)+len(logTruncated)-maxLogBytes)
+	for start < len(data) && !utf8.RuneStart(data[start]) {
+		start++
+	}
+	if start == 0 || data[start-1] != '\n' {
+		if i := bytes.IndexByte(data[start:], '\n'); i >= 0 && start+i+1 < len(data) {
+			start += i + 1
+		}
+	}
+	return logTruncated + string(data[start:]), nil
+}
+
+// JSON may expand a control byte or malformed UTF-8 byte to six bytes.
+// Budget the escaped suffix without allocating another multi-MiB buffer.
+func logJSONStart(data []byte) int {
+	// Two quotes and one extra byte for the notice's escaped newline.
+	budget := maxEncodedLogBytes - len(logTruncated) - 3
+	for end := len(data); end*6 > budget; {
+		r, n := utf8.DecodeLastRune(data[:end])
+		switch r {
+		case '\n', '\r', '\t', '\b', '\f', '"', '\\':
+			budget -= 2
+		case '<', '>', '&', '\u2028', '\u2029':
+			budget -= 6
+		default:
+			if r < 0x20 || (r == utf8.RuneError && n == 1) {
+				budget -= 6
+			} else {
+				budget -= n
+			}
+		}
+		if budget < 0 {
+			return end
+		}
+		end -= n
+	}
+	return 0
 }
 
 func OpenLog(path string, stderr io.Writer) (io.Writer, io.Closer) {

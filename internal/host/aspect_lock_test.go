@@ -4,7 +4,7 @@ import "testing"
 
 func TestComputeAspectSnappedRect(t *testing.T) {
 	rect := func(x, y, w, h int32) WindowRect {
-		return WindowRect{x, y, x + w, y + h}
+		return WindowRect{Left: x, Top: y, Right: x + w, Bottom: y + h}
 	}
 	client := rect(0, 0, 640, 400)
 	window := rect(100, 100, 656, 439)

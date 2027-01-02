@@ -38,7 +38,7 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 		issues = append(issues, driver.ValidationIssue{
 			Field:   "kernel",
 			Code:    "required",
-			Message: "either kernel or firmware_code path is required for reims-vmm boot",
+			Message: "either kernel or firmware_code path is required for fyrun boot",
 		})
 	} else {
 		if kernel != "" && !isRegularFile(kernel) {
@@ -105,7 +105,7 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.W
 		return err
 	}
 	if _, _, err := d.findOwnedVM(name); err == nil {
-		return fmt.Errorf("reims-vmm VM %q already exists", name)
+		return fmt.Errorf("fyrun VM %q already exists", name)
 	}
 
 	vmDir, err := CreateVMDirectory(d.dataRoot(), VMRoot, name, req.Dir)
@@ -152,7 +152,10 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 	}
 
 	var disks []DiskConfig
-	diskPath := firstNonEmpty(driverutil.StringOpt(opts, "disk"), driverutil.StringOpt(opts, "disk_path"))
+	diskPath := driverutil.StringOpt(opts, "disk")
+	if diskPath == "" {
+		diskPath = driverutil.StringOpt(opts, "disk_path")
+	}
 	if diskPath != "" {
 		readonly := false
 		if v, ok, err := driverutil.BoolOpt(opts, "disk_readonly"); err == nil && ok {
@@ -302,7 +305,7 @@ func (d *Driver) ValidateSet(_ context.Context, req driver.SetRequest) []driver.
 			issues = append(issues, driver.ValidationIssue{
 				Field:   k,
 				Code:    "unknown_field",
-				Message: fmt.Sprintf("unsupported reims-vmm setting %q", k),
+				Message: fmt.Sprintf("unsupported fyrun setting %q", k),
 			})
 		}
 	}

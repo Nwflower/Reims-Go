@@ -233,7 +233,7 @@ func (s *Server) clipboardForGuest(vmKey string, payload ClipPayload, seq uint32
 	return ClipPayload{}, ""
 }
 
-func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vm *registeredVM) {
+func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vm *vmSnapshot) {
 	vmKey := vm.key
 	waitSec, err := strconv.Atoi(r.URL.Query().Get("wait"))
 	if err != nil {

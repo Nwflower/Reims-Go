@@ -34,23 +34,23 @@ type CreatePlanInput struct {
 // CreatePlan is the unified recommended configuration returned to the GUI
 // wizard and CLI `--defaults=recommended`.
 type CreatePlan struct {
-	SourceMode      string `json:"source_mode"`
-	MacOSVersion    string `json:"macos_version"`
-	RecommendedName string `json:"recommended_name"`
-	CPUs            int    `json:"cpus"`
-	Memory          string `json:"memory"`
-	DiskSize        string `json:"disk_size"`
-	DiskController  string `json:"disk_controller"`
-	Graphics        string `json:"graphics"`
-	GPU             string `json:"gpu"`
-	Resolution      string `json:"resolution"`
-	AutoResolution  bool   `json:"auto_resolution"`
-	NetworkMode     string `json:"network_mode"`
-	Network         bool   `json:"network"`
-	GuestLang       string `json:"guest_lang"`
-	Displays        int    `json:"displays"`
-	Borderless      bool   `json:"borderless"`
-	Audio           bool   `json:"audio"`
+	SourceMode           string         `json:"source_mode"`
+	MacOSVersion         string         `json:"macos_version"`
+	RecommendedName      string         `json:"recommended_name"`
+	CPUs                 int            `json:"cpus"`
+	Memory               string         `json:"memory"`
+	DiskSize             string         `json:"disk_size"`
+	DiskController       string         `json:"disk_controller"`
+	Graphics             string         `json:"graphics"`
+	GPU                  string         `json:"gpu"`
+	Resolution           string         `json:"resolution"`
+	AutoResolution       bool           `json:"auto_resolution"`
+	NetworkMode          string         `json:"network_mode"`
+	Network              bool           `json:"network"`
+	GuestLang            string         `json:"guest_lang"`
+	Displays             int            `json:"displays"`
+	Borderless           bool           `json:"borderless"`
+	Audio                bool           `json:"audio"`
 	Logs                 bool           `json:"logs"`
 	SSHPort              int            `json:"ssh_port"`
 	Capture              *bool          `json:"capture,omitempty"`

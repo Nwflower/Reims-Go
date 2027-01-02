@@ -32,18 +32,7 @@ func configuredDriveRoots(cfg VMConfig) map[string]string {
 	return roots
 }
 
-func cloneStringMap(src map[string]string) map[string]string {
-	if src == nil {
-		return nil
-	}
-	dst := make(map[string]string, len(src))
-	for k, v := range src {
-		dst[k] = v
-	}
-	return dst
-}
-
-func enabledDriveLetters(vm *registeredVM) []string {
+func enabledDriveLetters(vm *vmSnapshot) []string {
 	out := []string{}
 	if vm == nil || !vm.driveSharingEnabled {
 		return out

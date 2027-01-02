@@ -16,7 +16,9 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/service/guestlink"
 )
 
 func folderTestDir(t *testing.T, parts ...string) string {
@@ -47,8 +49,14 @@ func TestSharedFolderChangesAndVolumeDrift(t *testing.T) {
 	guid := "original"
 	canonical := work
 	srv := guesttools.NewTransportServer(nil)
+	if _, err := srv.Start(-1); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { srv.Close(context.Background()) })
 	a := &App{cfg: &config.Config{DataRoot: root}, guestTools: srv}
+	if _, err := guesttools.LoadOrCreateVMConfig(vm.Directory, vm.Name, a.vmSharedDir(vm.Name), srv.Port()); err != nil {
+		t.Fatal(err)
+	}
 	a.net.resolveFolderVolume = func(path string) (host.DirectoryVolume, error) {
 		if path == work {
 			return host.DirectoryVolume{CanonicalPath: canonical, VolumeGUID: guid, FixedInternal: true}, nil
@@ -115,7 +123,7 @@ func TestSharedFolderChangesAndVolumeDrift(t *testing.T) {
 
 	guid = "replacement"
 	// Refresh the real registration path used by GetVMDetail.
-	a.populateGuestToolsDetail(&vm, a.vmDeleteEpoch(vm.Name))
+	a.populateGuestToolsDetail(captureGuestRoot(a), &vm, a.vmDeleteEpoch(vm.Name))
 	cfg, _ := guesttools.ReadVMConfig(vm.Directory)
 	settings, _ = a.resolveSharedFolders(cfg, a.folderPolicy())
 	if got := settings.Folders[0]; got.Issue != "volume_mismatch" || got.Available || !got.Enabled ||
@@ -124,7 +132,7 @@ func TestSharedFolderChangesAndVolumeDrift(t *testing.T) {
 	}
 	guid = "original"
 	canonical = second
-	a.populateGuestToolsDetail(&vm, a.vmDeleteEpoch(vm.Name))
+	a.populateGuestToolsDetail(captureGuestRoot(a), &vm, a.vmDeleteEpoch(vm.Name))
 	cfg, _ = guesttools.ReadVMConfig(vm.Directory)
 	settings, _ = a.resolveSharedFolders(cfg, a.folderPolicy())
 	if got := settings.Folders[0]; got.Issue != "path_changed" || got.Available || !got.Enabled ||
@@ -132,7 +140,7 @@ func TestSharedFolderChangesAndVolumeDrift(t *testing.T) {
 		t.Fatalf("same-volume path drift: %+v", got)
 	}
 	canonical = filepath.Join(filepath.Dir(work), "work")
-	a.populateGuestToolsDetail(&vm, a.vmDeleteEpoch(vm.Name))
+	a.populateGuestToolsDetail(captureGuestRoot(a), &vm, a.vmDeleteEpoch(vm.Name))
 	settings, _ = a.resolveSharedFolders(cfg, a.folderPolicy())
 	if got := settings.Folders[0]; got.Issue != "path_changed" || got.Available || strings.Contains(list(), info.ID+"|") {
 		t.Fatalf("case-only path drift: %+v", got)
@@ -180,13 +188,13 @@ func TestSharedFolderPathPolicy(t *testing.T) {
 		filepath.Join(win, "System32"), filepath.Join(programs, "child"),
 		appData, filepath.Dir(appData), filepath.Join(localAppData, "child"), filepath.Join(profile, ".ssh", "keys"),
 		profile, filepath.Dir(profile), filepath.VolumeName(base) + string(os.PathSeparator)} {
-		if !policy.blocked(path) {
+		if !policy.Blocked(path) {
 			t.Errorf("allowed blocked path %q", path)
 		}
 	}
 	for _, path := range []string{filepath.Join(profile, "Documents"), filepath.Join(base, "Windows Projects"),
 		filepath.Join(filepath.Dir(root), "data-sibling")} {
-		if policy.blocked(path) {
+		if policy.Blocked(path) {
 			t.Errorf("blocked valid path %q", path)
 		}
 	}
@@ -196,12 +204,12 @@ func TestSharedFolderPathPolicy(t *testing.T) {
 		}
 	}
 	volume := host.DirectoryVolume{CanonicalPath: filepath.Join(profile, "Documents"), VolumeGUID: "id"}
-	if issue := folderVolumeIssue(policy, volume, nil); issue != "blocked" {
+	if issue := guestlink.FolderVolumeIssue(policy, volume, nil); issue != "blocked" {
 		t.Fatalf("external volume: %s", issue)
 	}
 	volume.FixedInternal = true
 	volume.IsVolumeRoot = true
-	if issue := folderVolumeIssue(policy, volume, nil); issue != "blocked" {
+	if issue := guestlink.FolderVolumeIssue(policy, volume, nil); issue != "blocked" {
 		t.Fatalf("allowed a volume mounted at a directory: %q", issue)
 	}
 	shared := folderTestDir(t, base, "shared")
@@ -213,7 +221,7 @@ func TestSharedFolderPathPolicy(t *testing.T) {
 			SharedDir: shared, SharedFolders: []guesttools.SharedFolderConfig{
 				{ID: "test", Name: "Test", HostPath: path, VolumeGUID: "id", Enabled: true},
 			},
-		}, folderPathPolicy{})
+		}, guestlink.FolderPathPolicy{})
 		if settings.Folders[0].Issue != "overlap" || len(resolved) != 0 {
 			t.Fatalf("allowed overlap with default folder: %+v", settings)
 		}
@@ -226,8 +234,14 @@ func TestSharedFolderConcurrentSaveAndRefresh(t *testing.T) {
 	root := folderTestDir(t, tmp, "data")
 	vm := folderTestVM(t, root)
 	srv := guesttools.NewTransportServer(nil)
+	if _, err := srv.Start(-1); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { srv.Close(context.Background()) })
-	a := &App{cfg: &config.Config{DataRoot: root}, guestTools: srv}
+	a := &App{lifecycleSvc: &lifecycle.Service{}, cfg: &config.Config{DataRoot: root}, guestTools: srv}
+	if _, err := guesttools.LoadOrCreateVMConfig(vm.Directory, vm.Name, a.vmSharedDir(vm.Name), srv.Port()); err != nil {
+		t.Fatal(err)
+	}
 	a.net.resolveFolderVolume = func(path string) (host.DirectoryVolume, error) {
 		return host.DirectoryVolume{CanonicalPath: path, VolumeGUID: "id", FixedInternal: true}, nil
 	}
@@ -250,8 +264,8 @@ func TestSharedFolderConcurrentSaveAndRefresh(t *testing.T) {
 			<-start
 			detail := vm
 			epoch := a.vmDeleteEpoch(vm.Name)
-			a.populateGuestToolsDetail(&detail, epoch)
-			a.registerSavedGuestToolsConfig(srv, port, vm.Name, vm.Directory, epoch)
+			a.populateGuestToolsDetail(captureGuestRoot(a), &detail, epoch)
+			a.registerSavedGuestToolsConfig(captureGuestRoot(a), srv, port, vm.Name, vm.Directory, epoch)
 		})
 	}
 	close(start)
@@ -331,6 +345,9 @@ func TestDeletedVMConfigCannotBeSavedOrRegistered(t *testing.T) {
 			}
 			t.Cleanup(func() { srv.Close(context.Background()) })
 			epoch := a.vmDeleteEpoch("MAC")
+			if _, err := guestlink.Enable(srv, vm.Directory, vm.Name); err != nil {
+				t.Fatal(err)
+			}
 			cfg, err := a.loadAndRegisterGuestTools(srv, port, vm.Directory, vm.Name, epoch)
 			if err != nil {
 				t.Fatal(err)
@@ -351,6 +368,7 @@ func TestDeletedVMConfigCannotBeSavedOrRegistered(t *testing.T) {
 					t.Fatalf("VM config endpoint returned %s, want %d", res.Status, want)
 				}
 			}
+			port = cfg.Port
 			assertStatus(http.StatusOK)
 			configPath := filepath.Join(vm.Directory, guesttools.ConfigFileName)
 			before, err := os.ReadFile(configPath)
@@ -365,9 +383,9 @@ func TestDeletedVMConfigCannotBeSavedOrRegistered(t *testing.T) {
 			var wg sync.WaitGroup
 			removed, err := a.deleteVMWithGuestTools(vm.Name, func() error {
 				wg.Go(func() {
-					a.registerSavedGuestToolsConfig(srv, port+1, vm.Name, vm.Directory, epoch)
+					a.registerSavedGuestToolsConfig(captureGuestRoot(a), srv, port+1, vm.Name, vm.Directory, epoch)
 					detail := vm
-					a.populateGuestToolsDetail(&detail, epoch)
+					a.populateGuestToolsDetail(captureGuestRoot(a), &detail, epoch)
 					if keepFiles && detail.GuestToolsConfigured {
 						t.Error("stale detail loaded kept Guest Tools config")
 					}
@@ -404,7 +422,9 @@ func TestDeletedVMConfigCannotBeSavedOrRegistered(t *testing.T) {
 					t.Fatalf("deleted VM directory reappeared: %v", err)
 				}
 			}
-			assertStatus(http.StatusUnauthorized)
+			if srv.Port() != 0 || srv.HasVM("mac") || srv.HasVM("broken") {
+				t.Fatal("bridge survived final VM deletion")
+			}
 		})
 	}
 }
@@ -428,7 +448,10 @@ func TestDeleteBrokenVMUnregistersGuestTools(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { srv.Close(context.Background()) })
-			srv.RegisterVM(guesttools.VMConfig{VMName: name, Token: token})
+			port, err = srv.ActivateVM(guesttools.VMConfig{VMName: name, Token: token})
+			if err != nil {
+				t.Fatal(err)
+			}
 			assertStatus := func(want int) {
 				t.Helper()
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/v1/config", port), nil)
@@ -470,7 +493,9 @@ func TestDeleteBrokenVMUnregistersGuestTools(t *testing.T) {
 			if !removed || !called || !errors.Is(err, wantErr) || a.vmDeleteEpoch("BROKEN") != 1 {
 				t.Fatalf("broken VM deletion removed=%v called=%v, error=%v, epoch=%d", removed, called, err, a.vmDeleteEpoch(name))
 			}
-			assertStatus(http.StatusUnauthorized)
+			if srv.Port() != 0 || srv.HasVM("mac") || srv.HasVM("broken") {
+				t.Fatal("bridge survived final VM deletion")
+			}
 		})
 	}
 }

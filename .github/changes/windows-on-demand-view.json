@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 30,
+  "authors": ["Nwflower"],
+  "zh": "Windows 后台启动时不再加载 WebView2。关闭到托盘会释放窗口及其浏览器进程，虚拟机和后台任务继续运行。从托盘或再次启动应用可重新打开窗口。",
+  "en": "On Windows, background startup skips WebView2. Closing to the tray releases the window and its browser processes while VMs and background tasks keep running. Reopen the window from the tray or by launching the app again."
+}

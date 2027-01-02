@@ -243,7 +243,7 @@ export const events = {
   onHostDrop: (cb: (payload: { vm: string; drop_id: string; delivered: string[]; skipped?: string[]; mode: string }) => void) => eventsOn('reims:host-drop', cb),
   onHostDropAck: (cb: (payload: { vm: string; drop_id: string; status: string; target_kind?: string; target_label?: string; placed_names?: string[]; error?: string }) => void) => eventsOn('reims:host-drop-ack', cb),
   onTask: (cb: (task: Task) => void) => eventsOn('reims:task', cb),
-  onStateChanged: (cb: () => void) => eventsOn('reims:state-changed', cb),
+  onStateChanged: (cb: (payload: true | { scope?: string } | null | undefined) => void) => eventsOn('reims:state-changed', cb),
   onApplicationMenuCommand: (cb: (token: number) => void) => eventsOn('reims:application-menu-command', cb),
   onLog: (cb: (entry: LogEntry) => void) => eventsOn('reims:log', cb),
   onVMActivity: (cb: (payload: { vm_key: string }) => void) => eventsOn('reims:vm-activity', cb),

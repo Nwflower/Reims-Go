@@ -48,6 +48,24 @@ func TestManifestWithoutCapabilitiesKeepsLegacyCapabilities(t *testing.T) {
 			body: `{"commit":"c","patches":[{"name":"reims-vgpu-win32-unicode-input.patch"}]}`,
 		},
 		{
+			name: "wrong-case-does-not-opt-out",
+			body: `{"commit":"c","Capabilities":[],"patches":[{"name":"qemu-whpx-nested-virt-nonfatal.patch"}]}`,
+			want: []string{"nested-virt-nonfatal"},
+		},
+		{
+			name: "exact-key-with-later-v1-value",
+			body: `{"commit":"c","capabilities":[],"CAPABILITIES":["display-fixed-mode"]}`,
+			want: []string{"display-fixed-mode"},
+		},
+		{
+			name: "escaped-lowercase-key",
+			body: `{"commit":"c","capabilit\u0069es":[],"patches":[{"name":"qemu-whpx-nested-virt-nonfatal.patch"}]}`,
+		},
+		{
+			name: "declared-null-wins",
+			body: `{"commit":"c","capabilities":null,"patches":[{"name":"qemu-whpx-nested-virt-nonfatal.patch"}]}`,
+		},
+		{
 			name: "declared-empty-wins",
 			body: `{"commit":"c","capabilities":[],"patches":[{"name":"qemu-whpx-nested-virt-nonfatal.patch"}]}`,
 		},

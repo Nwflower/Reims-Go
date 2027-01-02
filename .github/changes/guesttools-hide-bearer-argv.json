@@ -2,6 +2,6 @@
   "authors": ["hinatamaxxx"],
   "group": "fixes",
   "order": 50,
-  "zh": "将 Guest Tools Shell 脚本中的 `curl` 鉴权头改为通过标准输入配置（`-K -`）传递，避免每虚拟机 Bearer 令牌暴露在客户机进程命令行参数中。",
-  "en": "Pass Guest Tools `curl` Bearer authorization headers via stdin config (`-K -`) instead of command-line arguments across all guest shell scripts so per-VM tokens are no longer visible in guest process listings."
+  "zh": "将 Guest Tools Shell 脚本中的 `curl` 鉴权头改为通过标准输入配置（`-K -`）传递，避免每虚拟机 Bearer 令牌暴露在客户机进程命令行参数中。已有虚拟机需更新客体工具后生效。",
+  "en": "Pass Guest Tools `curl` Bearer authorization headers via stdin config (`-K -`) instead of command-line arguments across all guest shell scripts so per-VM tokens are no longer visible in guest process listings. Update Guest Tools in existing VMs to apply this fix."
 }

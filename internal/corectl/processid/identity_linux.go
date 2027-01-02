@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const linuxFormat = "linux-proc-ticks-v1"
@@ -47,7 +48,7 @@ func alive(id Identity) (bool, error) {
 
 func creationTime(pid uint32) (int64, error) {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return 0, nil
 	}
 	if err != nil {

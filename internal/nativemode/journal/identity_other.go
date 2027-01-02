@@ -61,20 +61,30 @@ func ProcessAliveCheck(pid uint32, expectedCreateTime100ns int64) (bool, error) 
 	if pid == 0 || expectedCreateTime100ns <= 0 {
 		return false, fmt.Errorf("invalid process identity pid=%d create_time=%d", pid, expectedCreateTime100ns)
 	}
-	if err := syscall.Kill(int(pid), 0); err != nil {
-		if errors.Is(err, syscall.ESRCH) {
+	var startErr error
+	// A process may exit between the two queries. Linux then reports ESRCH and
+	// Darwin briefly reports EIO while the process leaves its tables, so query
+	// again before treating the identity as indeterminate.
+	for attempt := 0; attempt < 5; attempt++ {
+		if attempt > 0 {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := syscall.Kill(int(pid), 0); err != nil {
+			if errors.Is(err, syscall.ESRCH) {
+				return false, nil
+			}
+			return false, fmt.Errorf("kill(0, %d): %w", pid, err)
+		}
+		ct, err := processStart(pid)
+		if err == nil {
+			return ct == expectedCreateTime100ns, nil
+		}
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 			return false, nil
 		}
-		return false, fmt.Errorf("kill(0, %d): %w", pid, err)
+		startErr = err
 	}
-	ct, err := processStart(pid)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("cannot read start time for live pid %d: %w", pid, err)
-	}
-	return ct == expectedCreateTime100ns, nil
+	return false, fmt.Errorf("cannot read start time for live pid %d: %w", pid, startErr)
 }
 
 // FindProcessesSince scans processes matching targetImagePath and userSID

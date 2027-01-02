@@ -22,11 +22,12 @@ import (
 )
 
 type memClipboard struct {
-	mu    sync.Mutex
-	kind  ClipKind
-	data  []byte
-	files []string
-	seq   uint32
+	mu       sync.Mutex
+	kind     ClipKind
+	data     []byte
+	files    []string
+	seq      uint32
+	readDone chan struct{}
 }
 
 func (m *memClipboard) SequenceNumber() uint32 {
@@ -57,6 +58,10 @@ func (m *memClipboard) WriteText(s string) error {
 func (m *memClipboard) Read() (ClipPayload, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.readDone != nil {
+		close(m.readDone)
+		m.readDone = nil
+	}
 	cp := make([]byte, len(m.data))
 	copy(cp, m.data)
 	k := m.kind
@@ -262,6 +267,10 @@ func TestServerAuthClipboardAndSharedFiles(t *testing.T) {
 	}
 
 	// Long-poll wakes up immediately when host clipboard changes.
+	readDone := make(chan struct{})
+	clip.mu.Lock()
+	clip.readDone = readDone
+	clip.mu.Unlock()
 	doneCh := make(chan string, 1)
 	go func() {
 		lr := doReq("GET", "/v1/clipboard?since="+pngHash+"&wait=5&accept=image", "", nil)
@@ -269,7 +278,11 @@ func TestServerAuthClipboardAndSharedFiles(t *testing.T) {
 		lr.Body.Close()
 		doneCh <- fmt.Sprintf("%d:%s", lr.StatusCode, string(body))
 	}()
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-readDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("long-poll did not read the initial clipboard")
+	}
 	_ = clip.WriteText("woken immediately")
 	srv.NotifyClipboardChanged()
 	select {
@@ -444,6 +457,19 @@ func TestBuildToolsDiskImageAndScriptSyntax(t *testing.T) {
 			t.Fatalf("sh -n %s failed: %v\n%s", name, err, out)
 		}
 	}
+	// Send the cases through stdin. The Windows sh launcher can split a
+	// newline inside an argument, turning one invalid zone into two valid ones.
+	var validation strings.Builder
+	validation.WriteString(guestTimezoneValidation)
+	validation.WriteString(`
+check_timezone() {
+    if valid_timezone "$1"; then got=true; else got=false; fi
+    if [ "$got" != "$2" ]; then
+        printf 'timezone <%s>: got %s, want %s\n' "$1" "$got" "$2" >&2
+        exit 1
+    fi
+}
+`)
 	for _, tc := range []struct {
 		tz    string
 		valid bool
@@ -452,12 +478,12 @@ func TestBuildToolsDiskImageAndScriptSyntax(t *testing.T) {
 		{"", false}, {"../UTC", false}, {"-UTC", false}, {"/UTC", false}, {"UTC/", false}, {"a/b/c/d", false},
 		{"America/New York", false}, {"UTC\nUTC", false}, {"UTC;date", false}, {strings.Repeat("A", 65), false},
 	} {
-		cmd := exec.Command(shBin, "-s")
-		cmd.Stdin = strings.NewReader(guestTimezoneValidation + "valid_timezone \"$REIMS_TEST_TIMEZONE\"\n")
-		cmd.Env = append(os.Environ(), "REIMS_TEST_TIMEZONE="+tc.tz)
-		if out, err := cmd.CombinedOutput(); (err == nil) != tc.valid {
-			t.Errorf("shell validation for %q = %v, want %v: %s", tc.tz, err == nil, tc.valid, out)
-		}
+		fmt.Fprintf(&validation, "check_timezone %s %t\n", shellSingleQuote(tc.tz), tc.valid)
+	}
+	validate := exec.Command(shBin, "-s")
+	validate.Stdin = strings.NewReader(validation.String())
+	if out, err := validate.CombinedOutput(); err != nil {
+		t.Errorf("shell timezone validation: %v: %s", err, out)
 	}
 	for _, tc := range []struct {
 		config, want string
@@ -475,6 +501,17 @@ func TestBuildToolsDiskImageAndScriptSyntax(t *testing.T) {
 		}
 	}
 	testTimezoneScripts(t, shBin, rootScript)
+}
+
+func waitForGuestCondition(t *testing.T, description string, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !ready() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", description)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func TestTextInputV3HandshakeAndV2Fallback(t *testing.T) {
@@ -515,11 +552,9 @@ func TestTextInputV3HandshakeAndV2Fallback(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		v2Done <- string(b)
 	}()
-	// Wait briefly until v2 long-poll authenticates and marks lastSeen.
-	deadline := time.Now().Add(2 * time.Second)
-	for !srv.IsConnected("mac", 5*time.Second) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForGuestCondition(t, "v2 long-poll authentication", func() bool {
+		return srv.IsConnected("mac", 5*time.Second)
+	})
 	pastedV2 := false
 	mode, err := srv.InjectText(context.Background(), "mac", "远程中文v2", func(context.Context) error {
 		pastedV2 = true
@@ -568,7 +603,11 @@ func TestTextInputV3HandshakeAndV2Fallback(t *testing.T) {
 		record("guest-restore")
 		v3Err <- nil
 	}()
-	time.Sleep(40 * time.Millisecond)
+	waitForGuestCondition(t, "v3 text-input poll", func() bool {
+		srv.mu.RLock()
+		defer srv.mu.RUnlock()
+		return srv.vms[normalizeVMRegistryKey("mac")].texts.waiters > 0
+	})
 	mode, err = srv.InjectText(context.Background(), "mac", "你好世界🎉", func(context.Context) error {
 		record("host-cmd-v")
 		return nil

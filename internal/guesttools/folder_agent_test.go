@@ -21,10 +21,10 @@ func TestGuestAgentFolderMounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	lockShellFixture(t)
 	run := func(t *testing.T, script string, args ...string) {
 		t.Helper()
-		t.Parallel()
-		lockShellFixture(t)
+		parallelShellFixture(t)
 		cmd := exec.Command(sh, args...)
 		cmd.Dir = t.TempDir()
 		if err := os.WriteFile(filepath.Join(cmd.Dir, "mount_webdav"), []byte(folderMountWebDAV), 0o755); err != nil {
@@ -168,7 +168,7 @@ curl() {
             ;;
     esac
 }
-mount() { cat mounts; }
+mount() { while IFS= read -r entry; do printf '%s\n' "$entry"; done < mounts; }
 umount() {
     printf 'umount %s\n' "${1##*/}" >> calls
     [ "$busy" = 0 ] || return 1

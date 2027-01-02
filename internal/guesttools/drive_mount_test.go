@@ -64,7 +64,7 @@ REIMS_TOKEN="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 mkdir -p "$DRIVE_MOUNT_ROOT" "$HOME/Desktop" "$TMP_DIR"
 : >"$MOUNT_STATE"
 : >"$FAIL_O"
-mount() { cat "$MOUNT_STATE"; }
+mount() { while IFS= read -r entry; do printf '%s\n' "$entry"; done < "$MOUNT_STATE"; }
 umount() {
     [ ! -f "$PWD/busy-${1##*/}" ] || return 1
     awk -v point="$1" 'index($0, " on " point " (webdav") == 0' "$MOUNT_STATE" >"$MOUNT_STATE.next"

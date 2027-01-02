@@ -14,6 +14,12 @@ import (
 func runShareShell(t *testing.T, script string, helpers map[string]string) string {
 	t.Helper()
 	lockShellFixture(t)
+	return runShareShellLocked(t, script, helpers)
+}
+
+// The caller or its serial parent holds the cross-process shell lock.
+func runShareShellLocked(t *testing.T, script string, helpers map[string]string) string {
+	t.Helper()
 	sh, err := exec.LookPath("sh")
 	if runtime.GOOS == "windows" {
 		gitSh := filepath.Join(os.Getenv("ProgramFiles"), "Git", "bin", "sh.exe")
@@ -44,6 +50,7 @@ func runShareShell(t *testing.T, script string, helpers map[string]string) strin
 }
 
 func TestGuestAgentDefaultWebDAVMount(t *testing.T) {
+	lockShellFixture(t)
 	agent := string(GuestAgentScript())
 	mounts := scriptSection(t, agent, "urlencode() {", "\nhash_file() {") +
 		scriptSection(t, agent, "update_desktop_link() {", "\nsleep_active=") +
@@ -212,7 +219,8 @@ expect "$(cat calls)" ""
 `, ""},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			out := runShareShell(t, folderShellFixture+defaultShareMountFixture+mounts+scenario.check,
+			parallelShellFixture(t)
+			out := runShareShellLocked(t, folderShellFixture+defaultShareMountFixture+mounts+scenario.check,
 				map[string]string{"mount_webdav": defaultShareMountWebDAV})
 			if out != scenario.output {
 				t.Fatalf("mount log = %q, want %q", out, scenario.output)

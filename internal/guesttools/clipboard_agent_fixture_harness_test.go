@@ -38,11 +38,14 @@ ack_hash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 ack_nonce=ABCDEFGHIJKLMNOPQRSTUVWXYZ
 
 # MSYS cannot apply RLIMIT_FSIZE. The fixture still verifies the archive and HTTP flow.
-case "$(uname -s)" in
-    MINGW*|MSYS*) ulimit() { [ "$1" = -f ] && [ "$2" -gt 0 ]; } ;;
+case "${OSTYPE:-}" in
+    msys*) ulimit() { [ "$1" = -f ] && [ "$2" -gt 0 ]; } ;;
 esac
 
 date() { [ "$1" = +%s ] && printf '%s\n' "$now"; }
+# Retry backoffs need no wall time. Keep the real delay for cross-process
+# synchronization below and let scenarios assert their own backoff policy.
+sleep() { case "$1" in 1|2|3|5) : ;; *) command sleep "$1" ;; esac; }
 read_file() {
     line=
     while IFS= read -r line; do
@@ -254,7 +257,8 @@ curl() {
         case "$1" in
             -K)
                 [ "$2" = - ] || exit 1
-                auth=$(cat)
+                IFS= read -r auth || exit 1
+                if IFS= read -r extra || [ -n "$extra" ]; then exit 1; fi
                 shift
                 ;;
             -X) method="$2"; shift ;;
@@ -457,7 +461,7 @@ expect_downloaded_file() {
 wait_for_file() {
     waits=0
     while [ ! -f "$1" ] && [ "$waits" -lt 250 ]; do
-        sleep 0.02
+        command sleep 0.02
         waits=$((waits + 1))
     done
 }

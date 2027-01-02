@@ -3,10 +3,20 @@ package guesttools
 import "testing"
 
 func TestGuestAgentFallbackSync(t *testing.T) {
+	lockShellFixture(t)
+	t.Run("reconcile", testFallbackSyncReconcile)
+	t.Run("finishes_changed_upload", testFallbackSyncFinishesChangedUpload)
+	t.Run("conditional_listing", testFallbackSyncConditionalListing)
+	t.Run("timezone", testFallbackSyncTimezone)
+	t.Run("batch", testFallbackSyncBatch)
+}
+
+func testFallbackSyncReconcile(t *testing.T) {
+	parallelShellFixture(t)
 	if CurrentAgentVersion <= 23 {
 		t.Fatal("v23 guests need an upgrade prompt for conditional file sync")
 	}
-	out := runShareShell(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+`
+	out := runShareShellLocked(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+`
 printf old >"$SHARE_SYNC/older"
 printf old >"$SHARE_SYNC/same-second"
 printf new >"$SHARE_SYNC/guest-change"
@@ -58,8 +68,9 @@ expect "$(awk -F '\t' '$4 == "unreadable" { print $1, $2, $3 }' "$APP_DIR/file-s
 
 // A file still being written when its upload starts leaves a truncated host copy
 // with the same timestamp. The next round must upload the finished file.
-func TestGuestAgentFallbackSyncFinishesChangedUpload(t *testing.T) {
-	out := runShareShell(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+`
+func testFallbackSyncFinishesChangedUpload(t *testing.T) {
+	parallelShellFixture(t)
+	out := runShareShellLocked(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+`
 printf part >"$SHARE_SYNC/growing"
 printf 'old\t"old"\tdigest\tgrowing\n' >"$APP_DIR/file-sync-abcd-root.tsv"
 printf '100\t3\t"old"\tgrowing\n' >listing
@@ -76,8 +87,9 @@ expect "$(cat calls)" "$(printf 'PUT growing\nPUT growing')"
 	}
 }
 
-func TestGuestAgentFallbackSyncConditionalListing(t *testing.T) {
-	runShareShell(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+`
+func testFallbackSyncConditionalListing(t *testing.T) {
+	parallelShellFixture(t)
+	runShareShellLocked(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+`
 printf old >"$SHARE_SYNC/guest-change"
 printf 'old\t"old"\tdigest\tguest-change\n' >"$APP_DIR/file-sync-abcd-root.tsv"
 printf '100\t3\t"old"\tguest-change\n' >listing
@@ -92,8 +104,9 @@ expect "$(cat calls)" "PUT guest-change"
 
 // Use the platform's real stat and touch. A host update with an older mtime
 // must still win when the only local change is the timezone.
-func TestGuestAgentFallbackSyncTimezone(t *testing.T) {
-	runShareShell(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+syncTimezoneExercise, nil)
+func testFallbackSyncTimezone(t *testing.T) {
+	parallelShellFixture(t)
+	runShareShellLocked(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+syncTimezoneExercise, nil)
 }
 
 const syncTimezoneExercise = `
@@ -124,8 +137,9 @@ sync_files
 expect "$(cat calls)" "$(printf 'GET zone\nGET zone\nHEAD zone')"
 `
 
-func TestGuestAgentFallbackSyncBatch(t *testing.T) {
-	runShareShell(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+`
+func testFallbackSyncBatch(t *testing.T) {
+	parallelShellFixture(t)
+	runShareShellLocked(t, folderShellFixture+normalizeLF(rawGuestCurlHelpers)+fileSyncFixture+guestFileSync+`
 : > listing
 mkdir "$SHARE_SYNC/with spaces"
 i=0

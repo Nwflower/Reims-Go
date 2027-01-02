@@ -140,14 +140,16 @@ func (m *Manager) ActiveThemePayload() ActiveThemePayload {
 	if th == nil || th.ID == "builtin.theme.default" {
 		return ActiveThemePayload{ThemeID: "builtin.theme.default", CustomSchemes: customSchemes}
 	}
+	localized := m.LocaleOverrides().LocalizeThemes([]ThemeContribution{*th})
+	thCopy := localized[0]
 
 	payload := ActiveThemePayload{
-		ThemeID:       th.ID,
-		PluginID:      th.PluginID,
+		ThemeID:       thCopy.ID,
+		PluginID:      thCopy.PluginID,
 		ActiveScheme:  activeScheme,
-		Theme:         th,
+		Theme:         &thCopy,
 		CustomSchemes: customSchemes,
-		AssetBaseURL:  "/plugin-assets/" + m.assets.Token() + "/" + th.PluginID + "/",
+		AssetBaseURL:  "/plugin-assets/" + m.assets.Token() + "/" + thCopy.PluginID + "/",
 	}
 
 	m.mu.RLock()

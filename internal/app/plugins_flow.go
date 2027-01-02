@@ -645,27 +645,26 @@ func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 
 func (a *App) ListDrivers() []driver.DriverSummary {
 	a.mu.Lock()
-	dr := a.driverRouter
+	dr, mgr := a.driverRouter, a.pluginMgr
 	a.mu.Unlock()
-	return a.desktopDriverSummaries(dr)
+	return a.desktopDriverSummaries(dr, mgr.LocaleOverrides())
 }
 
-func (a *App) desktopDriverSummaries(router *driver.Router) []driver.DriverSummary {
+func (a *App) desktopDriverSummaries(router *driver.Router, overrides plugin.LocaleOverrides) []driver.DriverSummary {
 	list := router.Summaries()
-	if !guest.UsesAppleVirtualization() {
-		return list
-	}
-	for i := range list {
-		if list[i].ID == guest.AppleDriverID() {
-			list[i].Builtin = true
-			if st := a.nativeVirtualizationStatus(a.baseCtx()); st != nil && st.Ready {
-				list[i].CreateSchema = applevz.RecommendedSchema(st.RecommendedCPUs, st.RecommendedMemoryMiB)
+	if guest.UsesAppleVirtualization() {
+		for i := range list {
+			if list[i].ID == guest.AppleDriverID() {
+				list[i].Builtin = true
+				if st := a.nativeVirtualizationStatus(a.baseCtx()); st != nil && st.Ready {
+					list[i].CreateSchema = applevz.RecommendedSchema(st.RecommendedCPUs, st.RecommendedMemoryMiB)
+				}
+				list[0], list[i] = list[i], list[0]
+				break
 			}
-			list[0], list[i] = list[i], list[0]
-			break
 		}
 	}
-	return list
+	return driver.LocalizeSummaries(list, overrides)
 }
 
 func (a *App) nativeVirtualizationStatus(ctx context.Context) *host.AppleVirtualizationStatus {

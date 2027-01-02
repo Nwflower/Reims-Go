@@ -1,0 +1,9 @@
+{
+  "group": "improvements",
+  "order": 41,
+  "authors": [
+    "hinatamaxxx"
+  ],
+  "zh": "语言包的插件覆盖现已支持主题及配色方案名称、设置枚举选项标签、客体驱动摘要与表单架构以及运行时类型名称，同时在未提供基础描述时保持跨语言回退干净。",
+  "en": "Language pack plugin overrides now cover theme and scheme names, settings enum labels, guest driver summaries and schemas, and runtime kind names while keeping empty descriptions from leaking across locales."
+}

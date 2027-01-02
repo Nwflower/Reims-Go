@@ -16,6 +16,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
+	rtsvc "github.com/Nwflower/reims-go/internal/service/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
@@ -261,21 +262,22 @@ func (a *App) GetPluginUIContributions() PluginUIContributions {
 	}
 	reg := mgr.Registry()
 	uiLocales, _ := mgr.ResolvedLocalePacks()
+	overrides := mgr.LocaleOverrides()
 	out := PluginUIContributions{
 		SafeMode:      mgr.SafeMode(),
 		CrashDetected: mgr.CrashDetected(),
-		Menus:         mgr.LocalizeMenus(reg.Menus("")),
-		Panels:        mgr.LocalizePanels(reg.Panels("")),
-		Views:         mgr.LocalizeViews(reg.Views("")),
-		ImageSources:  mgr.LocalizeImageSources(reg.ImageSources()),
-		Themes:        reg.Themes(),
+		Menus:         overrides.LocalizeMenus(reg.Menus("")),
+		Panels:        overrides.LocalizePanels(reg.Panels("")),
+		Views:         overrides.LocalizeViews(reg.Views("")),
+		ImageSources:  overrides.LocalizeImageSources(reg.ImageSources()),
+		Themes:        overrides.LocalizeThemes(reg.Themes()),
 		Locales:       uiLocales,
 		AssetToken:    mgr.Assets().Token(),
 	}
 	if kr != nil {
-		out.RuntimeKinds = kr.List()
+		out.RuntimeKinds = rtsvc.LocalizeKindSpecs(overrides, kr.List())
 	}
-	out.Drivers = a.desktopDriverSummaries(dr)
+	out.Drivers = a.desktopDriverSummaries(dr, overrides)
 	return out
 }
 

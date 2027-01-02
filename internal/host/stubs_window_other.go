@@ -15,9 +15,10 @@ const (
 	VMCloseCancel VMCloseChoice = iota
 	VMCloseShutdown
 	VMCloseSuspend
+	VMCloseForce
 )
 
-func ConfirmVMClose(context.Context, uintptr, string, i18n.Locale, string, bool) (VMCloseChoice, error) {
+func ConfirmVMClose(context.Context, uintptr, string, i18n.Locale, string, bool, bool) (VMCloseChoice, error) {
 	return VMCloseCancel, errors.ErrUnsupported
 }
 

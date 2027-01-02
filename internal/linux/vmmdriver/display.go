@@ -39,11 +39,11 @@ func verifyOwnedDisplayProcess(pid uint32, expectedCreateTime int64) error {
 		return host.ErrDisplayWindowNotFound
 	}
 	if expectedCreateTime == 0 {
-		return fmt.Errorf("reims-vmm display PID %d lacks verified process creation time", pid)
+		return fmt.Errorf("fyrun display PID %d lacks verified process creation time", pid)
 	}
 	curCT, ok := host.ProcessCreateTime(pid)
 	if !ok || curCT != expectedCreateTime {
-		return fmt.Errorf("reims-vmm display PID %d ownership verification failed", pid)
+		return fmt.Errorf("fyrun display PID %d ownership verification failed", pid)
 	}
 	return nil
 }
@@ -103,11 +103,11 @@ func (d *Driver) DisplayState(ctx context.Context, name string) (driver.NativeDi
 		return driver.NativeDisplayState{}, err
 	}
 	if cfg.Display == nil || !cfg.Display.Enabled || !cfg.Display.Window {
-		return driver.NativeDisplayState{}, fmt.Errorf("reims-vmm VM %q does not have a native display window enabled", cfg.Name)
+		return driver.NativeDisplayState{}, fmt.Errorf("fyrun VM %q does not have a native display window enabled", cfg.Name)
 	}
 	sess := d.getSession(cfg.Name)
 	if sess == nil || !sess.Running() {
-		return driver.NativeDisplayState{}, fmt.Errorf("reims-vmm VM %q is not running", cfg.Name)
+		return driver.NativeDisplayState{}, fmt.Errorf("fyrun VM %q is not running", cfg.Name)
 	}
 	state, _, _, _ := displayStateForSession(ctx, sess)
 	return state, nil
@@ -197,7 +197,7 @@ func (d *Driver) WaitFirstFrame(ctx context.Context, name string, requireFullscr
 	}
 	sess := d.getSession(cfg.Name)
 	if sess == nil || !sess.Running() {
-		return firstframe.Result{}, fmt.Errorf("reims-vmm VM %q is not running", cfg.Name)
+		return firstframe.Result{}, fmt.Errorf("fyrun VM %q is not running", cfg.Name)
 	}
 	return WaitClientFirstFrame(
 		ctx,

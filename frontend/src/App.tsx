@@ -20,10 +20,11 @@ import { buildFallbackChain, I18nKey, localeDir, parseAppError, resolveActiveLoc
 import { AppContext } from './lib/appContext'
 import { hasVisibleDialog } from './lib/dialogState'
 import { editableDriverSettings } from './lib/driverSettings'
-import { guestFamilyOf, hasStambhaRuntime, isMacOSDriver, liveVMInfo, vmFeatures } from './lib/endpoints'
+import { canSuspendOrResume, guestFamilyOf, hasStambhaRuntime, isMacOSDriver, liveVMInfo, resolveVMLogMode, vmFeatures } from './lib/endpoints'
 import { resolveFullscreenHotkey } from './lib/fullscreenHotkey'
 import { needsRuntimeSetup } from './lib/guestDrivers'
 import { hostCapabilities, hostIsReady, needsPortableRuntime } from './lib/hostCapabilities'
+import { hasFyRunMacOSRuntime, hasRuntimeCapability, isFyRunMacOSActive } from './lib/runtimeStatus'
 import { isShortcut } from './lib/shortcuts'
 import { countHostAdvice } from './lib/hostAdvice'
 import { pluginViewKey, type PluginViewRoute } from './lib/pluginViewRouter'
@@ -148,7 +149,9 @@ export const App: React.FC = () => {
         if (s.needs_setup) setupDismissedRef.current = false
         if (advanceSetup && pendingSetupAdvanceRef.current) {
           pendingSetupAdvanceRef.current = false
-          if (!setupDismissedRef.current) setSetupStage(needsRuntimeSetup(s.host, !!s.active_runtime || hasStambhaRuntime(s.runtimes)) ? 'runtime' : null)
+          if (!setupDismissedRef.current) {
+        setSetupStage(needsRuntimeSetup(s.host, !!s.active_runtime || hasFyRunMacOSRuntime(s.runtimes, s.fyrun) || hasStambhaRuntime(s.runtimes)) ? 'runtime' : null)
+      }
         }
       })
       if (pendingDetailReloadRef.current) { pendingDetailReloadRef.current = false; setDetailRevision((r) => r + 1) }
@@ -186,7 +189,9 @@ export const App: React.FC = () => {
   const selectedTransition = state?.transitions[selectedVM ? vmRefKey(selectedVM) : '']
   const effectiveState = selectedVM ? (state?.transitions[vmRefKey(selectedVM)] ?? selectedVM.state) : ''
   const { vmInfo, driverSettings: editable, activeSettings, setEditing, logMode } = useDriverDetails(!driverAvailable || selectedIsMacOS ? undefined : selectedVM, effectiveState, detailRevision)
-  const vmLogMode = selectedIsMacOS ? 'serial' : logMode
+  const fyrunMacOSReady = hasFyRunMacOSRuntime(state?.runtimes, state?.fyrun)
+  const fyrunMacOSActive = isFyRunMacOSActive(state?.runtimes, state?.active_runtime, state?.fyrun)
+  const vmLogMode = resolveVMLogMode({ selectedVM, selectedIsMacOS, driverLogMode: logMode, fyrunMacOSActive })
   const pending = selectedVM ? (state?.pending_changes[vmRefKey(selectedVM)] ?? []) : []
 
   // Plugin views consume the locale and theme they help resolve. Publish their
@@ -252,25 +257,21 @@ export const App: React.FC = () => {
   const selectedFeatures = vmFeatures(vmInfo ?? selectedVM, state?.host)
   const driverSettings = editable
   const settingsReady = !!freshDetail || !!driverSettings
-  const fixedModeSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'display-fixed-mode') ?? false
-  const diskCacheSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'win32-native-aio') ?? false
-  const aspectLockSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'window-aspect-lock') ?? false
+  const fixedModeSupported = hasRuntimeCapability(state?.active_runtime, 'display-fixed-mode')
+  const diskCacheSupported = hasRuntimeCapability(state?.active_runtime, 'win32-native-aio')
+  const aspectLockSupported = hasRuntimeCapability(state?.active_runtime, 'window-aspect-lock')
   const stambhaAvailable = hasStambhaRuntime(state?.runtimes)
   const caps = hostCapabilities(state?.host)
   const nativeTitlebar = caps.native_title_bar
   const nativeMenu = caps.native_menu
-  const hostReady = hostIsReady(caps, !!state?.active_runtime || stambhaAvailable)
-  const canSuspend = state?.can_suspend ?? false
-  const canSuspendVM = (vm: VMListItem | undefined) => {
-    const f = vmFeatures(vm)
-    return f.macos ? canSuspend : f.suspend
-  }
+  const hostReady = hostIsReady(caps, !!state?.active_runtime || fyrunMacOSReady || stambhaAvailable)
+  const canSuspendVM = canSuspendOrResume
   const fullscreenHotkey = caps.fullscreen_hotkey && state?.config.fullscreen_hotkey_enabled ? resolveFullscreenHotkey(state.config.fullscreen_hotkey) : undefined
   const showSetup = !!state && (state.needs_setup || (needsPortableRuntime(caps) && setupStage === 'runtime'))
   const showReadOnly = !!state && !showSetup && !!state.data_root_status?.read_only
 
   const actions = useVMActions({
-    state, vms, selected, selectedVM, selectedFeatures, locale, showReadOnly, vmBusy,
+    state, vms, selected, selectedVM, selectedFeatures, locale, hostPageID: HOST_ID, showReadOnly, vmBusy,
     canSuspendVM, findVM, setSelected, setDetail: setFreshDetail,
     openDriverSettings: (vm) => {
       const id = vm.driver_id ?? ''
@@ -510,14 +511,14 @@ export const App: React.FC = () => {
     const custom = vmIcons[key]
     if (custom) return <CustomVMIconsBadge choice={custom} size={size} />
     const family = guestFamilyOf(vm)
-    if (hasGuestArt(family)) return <GuestArt family={family} shape="tile" />
+    if (hasGuestArt(family, vm.driver_id)) return <GuestArt family={family} shape="tile" />
     return <VersionArt shape="tile" major={macosMajors[key] ?? null} name={displayNames[key] || vm.name} />
   }, [vmIcons, macosMajors, displayNames])
 
   const renderVMScreenNode = useCallback((vm: VMListItem) => {
     const key = vmRefKey(vm)
     const family = guestFamilyOf(vm)
-    if (hasGuestArt(family)) return <GuestArt family={family} shape="screen" className="vm-screen-art" />
+    if (hasGuestArt(family, vm.driver_id)) return <GuestArt family={family} shape="screen" className="vm-screen-art" />
     return <VersionArt shape="screen" className="vm-screen-art" major={macosMajors[key] ?? null} name={displayNames[key] || vm.name} />
   }, [macosMajors, displayNames])
 
@@ -574,7 +575,7 @@ export const App: React.FC = () => {
             {sidebarOpen && <div className="sidebar-backdrop" aria-hidden="true" onClick={toggleSidebar} />}
             <Sidebar
               locale={locale} vms={vms} transitions={state?.transitions ?? {}} busyActions={vmBusy.busy}
-              host={state?.host} selectedFeatures={selectedFeatures} selected={sidebarSelected} hostReady={hostReady} hostAdviceCount={hostAdviceCount} canSuspend={canSuspend}
+              host={state?.host} selectedFeatures={selectedFeatures} selected={sidebarSelected} hostReady={hostReady} hostAdviceCount={hostAdviceCount}
               onSelect={(id) => {
                 if (id.startsWith('__plugin_view__:')) {
                   const item = pv.sidebarPluginViews.find((entry) => entry.id === id)

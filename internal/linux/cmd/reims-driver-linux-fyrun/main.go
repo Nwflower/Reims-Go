@@ -15,14 +15,14 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "linux-vmm sidecar exited with error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "linux-fyrun sidecar exited with error: %v\n", err)
 		os.Exit(1)
 	}
 }
 
 func run() error {
-	vmmExe := flag.String("vmm-exe", "", "explicit path to reims-vmm.exe")
+	fyrunExe := flag.String("fyrun-exe", "", "explicit path to fyrun.exe")
 	return sidecarbridge.Run(func(id string, pluginID, dataRoot func() string) sidecarbridge.ManagedDriver {
-		return vmmdriver.Options{DriverID: id, DriverIDFunc: pluginID, DataRoot: dataRoot, VMMPath: strings.TrimSpace(*vmmExe)}.NewDriver()
+		return vmmdriver.Options{DriverID: id, DriverIDFunc: pluginID, DataRoot: dataRoot, VMMPath: strings.TrimSpace(*fyrunExe)}.NewDriver()
 	})
 }

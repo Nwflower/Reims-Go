@@ -33,6 +33,34 @@ func InventoryInterval(vms []driver.VMListItem, listErr error, transitioning, fu
 	return 30 * time.Second
 }
 
+// CanSuspendMacOS is a summary for older clients. Per-VM actions must
+// consult the selected VM's own capabilities.
+func CanSuspendMacOS(vms []driver.VMListItem) bool {
+	for _, vm := range vms {
+		if vm.DriverID == driver.BuiltinReimsMacOSDriverID && driver.HasCapability(vm.Capabilities, driver.CapSuspend) {
+			return true
+		}
+	}
+	return false
+}
+
+// CloseTarget requires the exact driver as well as the VM name. Older
+// callbacks carried bare names and were only issued by the x86 driver.
+func CloseTarget(rows []driver.VMListItem, name string) (driver.VMRef, int) {
+	ref, ok := driver.ParseVMRef(name)
+	if !ok {
+		ref = driver.NewVMRef("", name)
+	}
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID || ref.DriverID == driver.BuiltinFyRunArm64DriverID {
+		for _, row := range rows {
+			if driver.NewVMRef(row.DriverID, row.Name) == ref && !row.Headless {
+				return ref, row.RunningPID()
+			}
+		}
+	}
+	return ref, 0
+}
+
 // ListItems keeps partial inventory and its enumeration error together.
 func ListItems(ctx context.Context, svc *lifecycle.Service) ([]driver.VMListItem, error) {
 	vms, err := svc.List(ctx)
@@ -48,7 +76,8 @@ func ListItems(ctx context.Context, svc *lifecycle.Service) ([]driver.VMListItem
 
 // AppendPollSignature tracks visible state changes even when power is unchanged.
 func AppendPollSignature(sig *strings.Builder, key, transition string, vm driver.VMListItem) {
-	fmt.Fprintf(sig, "%s:%s:%t:%s:%s:%s:%s;", key, vm.State, vm.Headless, transition, vm.Phase, readyToken(vm.Ready), endpointSignature(vm.Endpoints))
+	fmt.Fprintf(sig, "%s:%s:%t:%s:%s:%s:%s:%t:%t;", key, vm.State, vm.Headless, transition, vm.Phase, readyToken(vm.Ready), endpointSignature(vm.Endpoints),
+		driver.HasCapability(vm.Capabilities, driver.CapSuspend), driver.HasCapability(vm.Capabilities, driver.CapResume))
 }
 
 // readyToken and endpointSignature fold a VM's readiness and endpoints into

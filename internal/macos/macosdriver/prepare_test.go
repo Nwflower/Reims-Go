@@ -885,3 +885,25 @@ func checkLegacySealedImage(t *testing.T, label string) {
 		t.Fatal("changed fingerprint accepted")
 	}
 }
+
+func TestAppendFyRunWindowEnv(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := vmstart.SaveVMLockAspectRatio(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	displays := []host.DisplayInfo{{Primary: true, Width: 2560, Height: 1440, ScalePct: 100}}
+	got := appendFyRunWindowEnv([]string{"REIMS_VGPU_WINDOW_BORDERLESS=0"}, dir, displays, true, "5120x2880", false)
+	if !slices.Contains(got, "REIMS_VGPU_WINDOW_BORDERLESS=0") || slices.Contains(got, "REIMS_VGPU_WINDOW_BORDERLESS=1") {
+		t.Fatalf("explicit borderless override not preserved: %v", got)
+	}
+	if !slices.Contains(got, "REIMS_VGPU_WINDOW_FIXED_MODE=1") {
+		t.Fatalf("expected fixed mode env for 5K on 2560x1440 display: %v", got)
+	}
+	if !slices.Contains(got, vmstart.WindowAspectLockEnv+"=1") {
+		t.Fatalf("expected aspect lock env: %v", got)
+	}
+	headless := appendFyRunWindowEnv(nil, dir, displays, true, "5120x2880", true)
+	if len(headless) != 0 {
+		t.Fatalf("expected no window env in headless mode, got %v", headless)
+	}
+}

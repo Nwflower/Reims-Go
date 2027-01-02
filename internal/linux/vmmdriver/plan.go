@@ -11,7 +11,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
-// CreatePlan returns deterministic, read-only creation defaults for reims-vmm,
+// CreatePlan returns deterministic, read-only creation defaults for FyRun,
 // consuming the host WHPX facility state (D6) without mutating disk or spawning
 // any subprocesses.
 func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (driver.CreatePlanSpec, error) {
@@ -22,7 +22,7 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 	switch sourceMode {
 	case "linux-direct", "cloud-image":
 	default:
-		return driver.CreatePlanSpec{}, fmt.Errorf("unsupported reims-vmm source mode %q (expected linux-direct or cloud-image)", in.SourceMode)
+		return driver.CreatePlanSpec{}, fmt.Errorf("unsupported fyrun source mode %q (expected linux-direct or cloud-image)", in.SourceMode)
 	}
 
 	hostReady, reason := driverutil.WHPXReadiness(in.Host, d.opts.Launcher != nil)
@@ -74,7 +74,7 @@ func (d *Driver) CreateSchema() *plugin.SettingsSchema {
 	minPort := 1.0
 	maxPort := 65535.0
 	return &plugin.SettingsSchema{
-		Title: plugin.LocalizedText{ZhCN: "创建 Linux 虚拟机 (reims-vmm)", EnUS: "Create Linux VM (reims-vmm)"},
+		Title: plugin.LocalizedText{ZhCN: "创建 Linux 虚拟机 (FyRun)", EnUS: "Create Linux VM (FyRun)"},
 		Scope: "vm",
 		Order: []string{
 			"kernel", "initrd", "cmdline", "disk", "cpus", "memory_mib",

@@ -108,7 +108,7 @@ func (rt *Router) Summaries() []DriverSummary {
 	drvs := rt.Drivers()
 	out := make([]DriverSummary, 0, len(drvs))
 	for _, d := range drvs {
-		builtin := d.ID() == BuiltinReimsMacOSDriverID || d.ID() == BuiltinStambhaDriverID
+		builtin := d.ID() == BuiltinReimsMacOSDriverID || d.ID() == BuiltinStambhaDriverID || d.ID() == BuiltinFyRunArm64DriverID
 		filePickerAllowed := builtin
 		if !filePickerAllowed && rt != nil && rt.reg != nil {
 			if trust, ok := rt.reg.GuestDriverTrust(d.ID()); ok {

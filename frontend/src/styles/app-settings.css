@@ -299,7 +299,8 @@
 .bridge-adapter > span { display: grid; gap: var(--sp-1); min-width: 0; overflow-wrap: anywhere; }
 .bridge-adapter input { flex: 0 0 auto; margin-block-start: var(--sp-1); accent-color: var(--accent); }
 .bridge-adapter:has(input:disabled) { opacity: .55; cursor: default; }
-.network-error-details { margin-block-start: 8px; }
+.network-error-notice { flex-direction: column; align-items: stretch; gap: 6px; }
+.network-error-details { margin-block-start: 4px; }
 .network-error-details pre { margin-block: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 
 /* Narrow settings panes */

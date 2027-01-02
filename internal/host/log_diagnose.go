@@ -44,9 +44,20 @@ func gpuLogFindings(logs []string) (lost, floor string) {
 	return lost, floor
 }
 
+// GuestGraphicsDisabled follows the last status in the current boot. FyRun
+// appends the next process to the same log when macOS restarts.
+func GuestGraphicsDisabled(log string) bool {
+	failed := max(strings.LastIndex(log, "reims-vgpu: guest drivers left:"), strings.LastIndex(log, "reims-vgpu: guest bundle not used:"))
+	recovered := max(strings.LastIndex(log, "reims-vgpu: guest bundle used:"), strings.LastIndex(log, "[Reims-Go] FyRun reboot"))
+	return failed > recovered
+}
+
 // AnalyzeDiagnostics reports known failures and resource thresholds in a fixed order.
 func AnalyzeDiagnostics(rep Report, qemuLog, serialLog string, appLogs []string) []DiagnosticFinding {
 	findings := []DiagnosticFinding{}
+	if GuestGraphicsDisabled(qemuLog) {
+		findings = append(findings, DiagnosticFinding{Code: "guest_graphics_disabled", Severity: "warn", Detail: "Graphics acceleration is not enabled. Shut down the VM, update FyRun and start again. If Metal is still unavailable, restart macOS once. 图形加速未启用。请关机，更新 FyRun 后再启动。若仍无 Metal 支持，请再重启一次 macOS。"})
+	}
 	lost, floor := gpuLogFindings(append([]string{qemuLog, serialLog}, appLogs...))
 	if lost != "" {
 		findings = append(findings, DiagnosticFinding{Code: "gpu_device_lost", Severity: "error", Detail: RedactText(lost)})

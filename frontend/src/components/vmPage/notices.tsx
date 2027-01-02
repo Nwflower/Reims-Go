@@ -56,6 +56,23 @@ export const VMNotices: React.FC<Props> = ({ locale, state, canSuspend, resumeHi
 
   return (
     <>
+      {dd?.guest_graphics_disabled === true && (
+        <div className="notice notice-error" role="alert">
+          <span className="notice-main">
+            <AlertTriangle size={15} className="notice-icon" aria-hidden="true" />
+            <span className="notice-text">
+              <span className="notice-title">{tr('guestGraphicsDisabled')}</span>
+              <span>{tr('guestGraphicsRemedy')}</span>
+            </span>
+          </span>
+          {onViewLogs && <Button onClick={onViewLogs}>{tr('viewLogs')}</Button>}
+        </div>
+      )}
+      {running && !canSuspend && dd?.fyrun_q35 === true && (
+        <div className="notice" role="note">
+          <span className="notice-main"><Info size={15} className="notice-icon" aria-hidden="true" />{tr('suspendGPUUnavailable')}</span>
+        </div>
+      )}
       {installErrorText !== '' && (
         <div className="notice notice-error" role="alert">
           <span className="notice-main">

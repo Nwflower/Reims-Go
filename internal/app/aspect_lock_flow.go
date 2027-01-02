@@ -109,6 +109,9 @@ func (a *App) nativeAspectLockedLocked(key, dir, state string, pid int, sampledA
 		return false
 	}
 	if pid == 0 {
+		pid = liveFyRunPID(dir)
+	}
+	if pid == 0 {
 		filePID, pidErr := vmstart.ReadQEMUPID(dir)
 		switch {
 		case pidErr == nil:

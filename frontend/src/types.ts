@@ -45,7 +45,7 @@ export type HostReport = Omit<Model<host.Report>, 'gpus' | 'recommended_gpu' | '
 }
 
 export type DiagnosticFinding = Model<host.DiagnosticFinding> & {
-  code: 'gpu_device_lost' | 'gpu_vulkan_floor' | 'whpx_unavailable' | 'kvm_unavailable' | 'nivfold_unavailable' | 'low_memory' | 'low_disk'
+  code: 'guest_graphics_disabled' | 'gpu_device_lost' | 'gpu_vulkan_floor' | 'whpx_unavailable' | 'kvm_unavailable' | 'nivfold_unavailable' | 'low_memory' | 'low_disk'
   severity: 'error' | 'warn'
 }
 
@@ -55,8 +55,35 @@ export type DiagnosticsExportResult = Omit<Model<app.DiagnosticsExportResult>, '
 
 export type InstalledRuntime = Model<runtime.Installed>
 
+/** Matches internal/service/host.FyRunStatus JSON tags in DoctorSnapshot.FyRun. */
+export interface FyRunStatus {
+  runtime?: InstalledRuntime
+  state: 'ready' | 'not_ready' | 'failed' | (string & {})
+  'x86-macos-q35': boolean
+}
+
+/** Matches internal/macos/macosdriver.MigrationBlockerCode JSON tags. */
+export type MigrationBlockerCode =
+  | 'fyrun_running'
+  | 'active_qemu_pid'
+  | 'legacy_suspend'
+  | 'mid_install_sata'
+  | 'disk_incompatible'
+  | 'custom_efi'
+  | 'invalid_opencore'
+  | 'unsupported_vm'
+
+/** Matches internal/macos/macosdriver.MigrationBlocker JSON tags. */
+export interface MigrationBlocker {
+  code: MigrationBlockerCode
+  message: string
+  acknowledgeable?: boolean
+  choices?: string[]
+}
+
 export type RemoteRuntime = Model<runtime.Remote> & {
   channel: 'stable' | 'alpha'
+  kind?: string
 }
 
 type VMState = 'running' | 'stopped' | 'suspended' | 'broken' | 'driver_unavailable'
@@ -162,6 +189,7 @@ export type AppState = Omit<Model<app.AppState>, 'config' | 'host' | 'optimizati
   optimizations?: Optimization[]
   runtimes: InstalledRuntime[] | null
   active_runtime?: InstalledRuntime
+  fyrun?: FyRunStatus
   vms: VMListItem[] | null
   vm_list_error?: string
   agent_sessions?: AgentSessionView[]
@@ -169,7 +197,10 @@ export type AppState = Omit<Model<app.AppState>, 'config' | 'host' | 'optimizati
 }
 
 export type AppUpdateInfo = version.UpdateInfo
-export type VMDetail = reims.VMDetail
+export type VMDetail = reims.VMDetail & {
+  trackpad?: boolean
+  wireless?: boolean
+}
 export type SMBIOSIdentity = opencore.SMBIOSIdentity
 export type VMStats = app.VMStats
 export type VMNetworkSettings = Model<app.VMNetworkSettings>
@@ -196,7 +227,10 @@ export type DiskCompactResult = driver.DiskCompactResult
 export type DiskSnapshot = driver.DiskSnapshot
 export type StorageBreakdown = Model<app.StorageBreakdown>
 export type DiskCache = 'default' | 'writeback' | 'none' | 'unsafe'
-export type SetOpts = reims.SetOpts
+export type SetOpts = reims.SetOpts & {
+  trackpad?: boolean
+  wireless?: boolean
+}
 
 export type CreateOpts = Model<reims.CreateOpts> & {
 	 network_mode?: 'off' | 'nat' | 'bridge'

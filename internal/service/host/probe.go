@@ -8,7 +8,31 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/host"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
+
+// FyRunStatus describes the selected package, independently of the default
+// runner and the host's virtualization readiness. No binary is run by doctor.
+type FyRunStatus struct {
+	Runtime  *rt.Installed `json:"runtime,omitempty"`
+	State    string        `json:"state"`
+	MacOSQ35 bool          `json:"x86-macos-q35"`
+}
+
+func probeFyRun(inst *rt.Installed, scanFailed bool) FyRunStatus {
+	status := FyRunStatus{Runtime: inst, State: host.NotReady}
+	switch {
+	case scanFailed:
+		status.State = host.Failed
+	case inst == nil:
+	case inst.CheckFyRun() != nil:
+		status.State = host.Failed
+	default:
+		status.State = host.Ready
+		status.MacOSQ35 = inst.CheckFyRunMacOS() == nil
+	}
+	return status
+}
 
 type flight struct {
 	done    chan struct{}

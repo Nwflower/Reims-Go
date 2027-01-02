@@ -19,6 +19,7 @@ import (
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/uihost"
 	"github.com/Nwflower/reims-go/internal/version"
 )
@@ -38,12 +39,6 @@ func (a *App) GetDefenderExclusionCommand() string {
 	return host.DefenderExclusionCommand(dataRoot)
 }
 
-type PendingChange struct {
-	Field string `json:"field"`
-	From  string `json:"from"`
-	To    string `json:"to"`
-}
-
 // VMListItem augments the driver inventory for the window only. These fields
 // are read-only host metadata and never participate in driver polling.
 type VMListItem struct {
@@ -59,6 +54,7 @@ type AppState struct {
 	Optimizations     []host.Optimization        `json:"optimizations"`
 	Runtimes          []rt.Installed             `json:"runtimes"`
 	ActiveRuntime     *rt.Installed              `json:"active_runtime,omitempty"`
+	FyRun             hostsvc.FyRunStatus        `json:"fyrun"`
 	CanSuspend        bool                       `json:"can_suspend"`
 	VMs               []VMListItem               `json:"vms"`
 	VMListError       string                     `json:"vm_list_error,omitempty"`
@@ -491,6 +487,13 @@ func (a *App) stateWith(inspect hostInspector) AppState {
 	}
 	runtimes := snapshot.Runtimes
 	active := snapshot.ActiveRuntime
+	if fyRunMacOSHost() && snapshot.FyRun.Runtime != nil {
+		active = snapshot.FyRun.Runtime
+		rep.Capabilities.Runner = snapshot.FyRun.State
+		if !snapshot.FyRun.MacOSQ35 && rep.Capabilities.Runner == host.Ready {
+			rep.Capabilities.Runner = host.NotReady
+		}
+	}
 	// Reuse the poller's list instead of running another `reims-ctl list` per refresh.
 	var listError string
 	listable := !needsSetup && !rootStatus.ReadOnly && !migrating
@@ -530,7 +533,8 @@ func (a *App) stateWith(inspect hostInspector) AppState {
 		Optimizations:       opts,
 		Runtimes:            runtimes,
 		ActiveRuntime:       active,
-		CanSuspend:          rep.Capabilities.WindowsRuntime && active != nil && active.Manifest.HasCapability("vm-suspend"),
+		FyRun:               snapshot.FyRun,
+		CanSuspend:          rep.Capabilities.WindowsRuntime && vmsvc.CanSuspendMacOS(vms),
 		VMs:                 stateVMs(vms, migrating),
 		VMListError:         listError,
 		VMsLoading:          vmsLoading,

@@ -21,7 +21,7 @@ func (c *ControlClient) DisplayInfo(ctx context.Context) (DisplayInfo, error) {
 	return res, err
 }
 
-// DisplayScreenshot asks reims-vmm to write the current virtio-gpu PNG framebuffer to path.
+// DisplayScreenshot asks fyrun to write the current virtio-gpu PNG framebuffer to path.
 func (c *ControlClient) DisplayScreenshot(ctx context.Context, path string) (int, error) {
 	var res struct {
 		OK    bool   `json:"ok"`

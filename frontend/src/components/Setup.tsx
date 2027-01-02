@@ -10,7 +10,7 @@ import { gpuCompatHint, recommendedMemoryGB, shortGPUName } from '../lib/format'
 import { describeHostVirtualization, hostProviderLabel } from '../lib/hypervisor'
 import { hostCapabilities, needsPortableRuntime } from '../lib/hostCapabilities'
 import { hasStambhaRuntime } from '../lib/endpoints'
-import { isDefaultRuntime, runtimePackages } from '../lib/runtimeStatus'
+import { hasFyRunMacOSRuntime, hasInstalledStambhaRuntime, isDefaultRuntime, isFyRunPrimaryRuntime, runtimePackages } from '../lib/runtimeStatus'
 import {
   canSubmitDataRoot,
   DATA_ROOT_CHECK_DEBOUNCE_MS,
@@ -259,7 +259,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
 }
 
 const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onChannel, onInstallRuntime, onCancelTask, onImportRuntime, onFolderDone, onFinish, onError }) => {
-  const ready = !!state.active_runtime || hasStambhaRuntime(state.runtimes)
+  const ready = !!state.active_runtime || hasFyRunMacOSRuntime(state.runtimes, state.fyrun) || hasStambhaRuntime(state.runtimes)
   const { host } = state
   const [enabling, setEnabling] = useState(false)
   const [activating, setActivating] = useState('')
@@ -286,6 +286,8 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
     }
   }
   const caps = hostCapabilities(host)
+  const fyrunPrimary = isFyRunPrimaryRuntime(state.runtimes, state.active_runtime, state.fyrun, host)
+  const showArmRuntime = caps.windows_runtime && (!fyrunPrimary || hasInstalledStambhaRuntime(state.runtimes))
   const virt = describeHostVirtualization(locale, host, caps, caps.virtualization === 'ready')
   const virtOK = virt.tone === 'ok'
   const gpu = host.recommended_gpu ?? (host.gpus ?? []).find((g) => g.kind !== 'virtual')
@@ -362,13 +364,16 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
           locale={locale}
           channel={state.config.runtime_channel === 'alpha' ? 'alpha' : 'stable'}
           installed={state.runtimes ?? []}
+          host={host}
+          fyrun={state.fyrun}
+          fyrunPrimary={fyrunPrimary}
           task={runtimeTask}
           onChannel={onChannel}
           onInstall={onInstallRuntime}
           onActivate={activate}
           onCancel={onCancelTask}
         />
-        {runtimePackages((state.runtimes ?? []).filter(isDefaultRuntime)).filter(({ runtime, legacy }) => !runtime.active && !legacy?.active).map(({ runtime: rt, legacy }) => (
+        {!fyrunPrimary && runtimePackages((state.runtimes ?? []).filter(isDefaultRuntime)).filter(({ runtime, legacy }) => !runtime.active && !legacy?.active).map(({ runtime: rt, legacy }) => (
           <div className="row" key={rt.commit}>
             <div className="row-main">
               <div className="row-title mono">{rt.commit}</div>
@@ -382,7 +387,7 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
           </div>
         ))}
       </section>
-      {caps.windows_runtime && <ArmRuntime locale={locale} installed={state.runtimes ?? []} onImport={onImportRuntime} onError={onError} />}
+      {showArmRuntime && <ArmRuntime locale={locale} installed={state.runtimes ?? []} onImport={onImportRuntime} onError={onError} />}
       <div className="setup-foot v2-setup-foot">
         <Button variant="ghost" onClick={onImportRuntime}>{tr('setupImport')}</Button>
         <Button variant={ready ? 'primary' : 'secondary'} disabled={runtimeTask?.status === 'running'} onClick={onFinish}>

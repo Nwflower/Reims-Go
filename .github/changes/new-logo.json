@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 60,
+  "authors": ["Nwflower"],
+  "zh": "更换应用图标与字标。新图标是中间带窗口的字母 R，任务栏和托盘等小尺寸下更清晰。运行时页面同时显示 FyRun 引擎的标志。",
+  "en": "New app icon and wordmark. The icon is now a letter R with a window in it, and is clearer at small sizes such as the taskbar and tray. The runtime page now shows the FyRun engine's mark."
+}

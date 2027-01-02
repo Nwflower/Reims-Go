@@ -1,14 +1,113 @@
 package vm
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
+
+// Only the lifecycle owner may replace or remove a state file. In particular,
+// a stale read must never delete a newer launch's atomic replacement.
+type fyRunState struct {
+	PID       int   `json:"pid"`
+	CreatedAt int64 `json:"created_at"`
+	Headless  bool  `json:"headless"`
+}
+
+func readProcessRecord(dir, name string) []byte {
+	const limit = 64 << 10
+	f, err := os.OpenInRoot(dir, name)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(data) > limit {
+		return nil
+	}
+	return data
+}
+
+func matchesImage(pid int, image string) bool {
+	if pid <= 0 || uint64(pid) > math.MaxUint32 {
+		return false
+	}
+	path, err := journal.NormalizedImagePath(uint32(pid))
+	if runtime.GOOS == "linux" {
+		image = strings.TrimSuffix(image, ".exe")
+	}
+	return err == nil && strings.EqualFold(filepath.Base(path), image)
+}
+
+// resolveProcess supplements driver observations for managed x86 macOS VMs.
+// Other drivers own their PID lifecycle, including the broker's job trees.
+func resolveProcess(vm driver.VMListItem) (driver.VMListItem, string) {
+	return resolveProcessWith(vm, journal.ProcessAliveCheck, matchesImage)
+}
+
+func resolveProcessWith(
+	vm driver.VMListItem,
+	checkAlive func(uint32, int64) (bool, error),
+	checkImage func(int, string) bool,
+) (driver.VMListItem, string) {
+	pid := vm.RunningPID()
+	if driver.NewVMRef(vm.DriverID, vm.Name).DriverID != driver.BuiltinReimsMacOSDriverID {
+		if checkImage(pid, FyRunImage) {
+			return vm, FyRunImage
+		}
+		return vm, QEMUImage
+	}
+	if vm.Dir == "" || driver.IsHosted(vm.Capabilities) || (vm.State != "running" && vm.State != "stopped") {
+		return vm, QEMUImage
+	}
+	var st fyRunState
+	if raw := readProcessRecord(vm.Dir, "fyrun.state.json"); len(raw) != 0 {
+		indeterminate := false
+		if json.Unmarshal(raw, &st) == nil && st.CreatedAt > 0 && (pid == 0 || pid == st.PID) && checkImage(st.PID, FyRunImage) {
+			alive, err := checkAlive(uint32(st.PID), st.CreatedAt)
+			if err == nil && alive {
+				vm.State, vm.PID, vm.Headless = "running", &st.PID, st.Headless
+				return vm, FyRunImage
+			}
+			if err != nil {
+				indeterminate = true
+			}
+		}
+		if indeterminate {
+			if pid > 0 && (st.PID == pid || checkImage(pid, FyRunImage)) {
+				return vm, FyRunImage
+			}
+			return vm, QEMUImage
+		}
+		if pid > 0 && (st.PID == pid || checkImage(pid, FyRunImage)) && !checkImage(pid, QEMUImage) {
+			vm.State, vm.PID, vm.Headless = "stopped", nil, false
+			pid = 0
+		}
+	}
+	if pid == 0 {
+		raw := readProcessRecord(vm.Dir, "qemu.pid")
+		if qpid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && checkImage(qpid, QEMUImage) {
+			vm.State, vm.PID = "running", &qpid
+		}
+	}
+	return vm, QEMUImage
+}
 
 // Processes groups VM process operations against one broker snapshot.
 // A nil broker falls back to the driver-reported root PID.

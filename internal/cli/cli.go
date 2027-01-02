@@ -181,6 +181,7 @@ func printUsage(loc i18n.Locale) {
 		"cli.usage.cmd_vm_resize",
 		"cli.usage.cmd_vm_compact",
 		"cli.usage.cmd_vm_start",
+		"cli.usage.cmd_vm_fyrun_probe",
 		"cli.usage.cmd_vm_stop",
 		"cli.usage.cmd_vm_suspend",
 		"cli.usage.cmd_vm_resume",
@@ -194,6 +195,13 @@ func printUsage(loc i18n.Locale) {
 		"cli.usage.cmd_version",
 	} {
 		fmt.Println(i18n.T(loc, k))
+		if k == "cli.usage.cmd_vm_fyrun_probe" {
+			if loc == i18n.ZhCN {
+				fmt.Println("  vm migrate [选项] <名称>      检查、迁移或回滚 x86 macOS 虚拟机到 FyRun")
+			} else {
+				fmt.Println("  vm migrate [options] <name> Check, migrate, or roll back an x86 macOS VM for FyRun")
+			}
+		}
 	}
 }
 

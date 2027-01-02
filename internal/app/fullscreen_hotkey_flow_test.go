@@ -72,8 +72,9 @@ func TestFullscreenHotkeySyncWithInputPluginDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pid := 1234
-	svgaPID := 1235
+	// Far above real process IDs, so no live process supplies a creation time.
+	pid := 0x7ffffff0
+	svgaPID := pid + 4
 	const driverID = driver.BuiltinReimsMacOSDriverID
 	d := &fullscreenHotkeyTestDriver{appSecondDriver: appSecondDriver{id: driverID, vms: []driver.VMInfo{
 		{Name: "mac", DriverID: driverID, Directory: dir, State: "running", PID: &pid},
@@ -117,7 +118,7 @@ func TestFullscreenHotkeySyncWithInputPluginDisabled(t *testing.T) {
 	if d.shows != 0 {
 		t.Fatalf("steady poll resolved %d VM details", d.shows)
 	}
-	newPID := pid + 2
+	newPID := pid + 8
 	a.vm.lastVMs[0].PID = &newPID
 	a.syncFullscreenHotkeyTargets()
 	if d.shows != 1 {
@@ -203,7 +204,7 @@ func (d *hostedNativeDisplayDriver) FocusDisplay(context.Context, string) error 
 }
 
 func TestHostedNativeDisplayFullscreenAndHotkeyTargets(t *testing.T) {
-	const drvID = "reims.driver.linux-vmm"
+	const drvID = "reims.driver.linux-fyrun"
 	dir := t.TempDir()
 	pid := uint32(os.Getpid())
 	ct, _ := host.ProcessCreateTime(pid)

@@ -61,14 +61,14 @@ func TestCardModelKeyboardNavigationAndPreFrameEscapeGate(t *testing.T) {
 		t.Fatalf("Enter on Park = %q, want park", act)
 	}
 
-	// 2. ExitPrompt with disabled suspend skips disabled button on Tab!
+	// 2. Unsupported actions do not appear on the exit card.
 	noSuspend := NewExitPromptCard("macos-dev", SuspendOption{})
-	if noSuspend.Buttons[1].Enabled {
-		t.Fatal("suspend button must be disabled when neither persistent nor park supported")
+	if len(noSuspend.Buttons) != 2 || noSuspend.Buttons[1].Action != ActionCancel {
+		t.Fatal("suspend button must be omitted when neither persistent nor park supported")
 	}
 	noSuspend.HandleKey(KeyTab)
-	if noSuspend.FocusIndex != 2 {
-		t.Fatalf("Tab should skip disabled button to Cancel (idx 2), got %d", noSuspend.FocusIndex)
+	if noSuspend.FocusIndex != 1 {
+		t.Fatalf("Tab should focus Cancel (idx 1), got %d", noSuspend.FocusIndex)
 	}
 
 	// 3. PreFrameEscape: Esc MUST return ActionContinueWait, NEVER ActionCancel!

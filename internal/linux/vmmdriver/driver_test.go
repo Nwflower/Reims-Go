@@ -85,9 +85,9 @@ func (p *fakeVMMProcess) finish(code int) {
 
 func (p *fakeVMMProcess) serve(b fakeVMMBehavior) {
 	if p.serialLog != "" {
-		_ = os.WriteFile(p.serialLog, []byte("Linux version 6.12 (reims-vmm)\n"), 0o644)
+		_ = os.WriteFile(p.serialLog, []byte("Linux version 6.12 (fyrun)\n"), 0o644)
 	}
-	_, _ = io.WriteString(p.stderrW, "reims-vmm: WHP partition initialized\n")
+	_, _ = io.WriteString(p.stderrW, "fyrun: WHP partition initialized\n")
 
 	hostPort := b.sshHostPort
 	if hostPort == 0 {
@@ -391,28 +391,28 @@ func TestDriverCreateConfigIsolationEndpointsAndLifecycle(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	vmDir := filepath.Join(dataRoot, "vms", "linux-vmm", "ubuntu-dev")
+	vmDir := filepath.Join(dataRoot, "vms", "linux-fyrun", "ubuntu-dev")
 	if got := driver.ReadOwnerDriver(vmDir); got != DriverID {
 		t.Fatalf("owner marker = %q, want %q", got, DriverID)
 	}
 	if _, err := os.Stat(filepath.Join(vmDir, "vm.toml")); !os.IsNotExist(err) {
-		t.Fatal("reims-vmm driver must NEVER create vm.toml")
+		t.Fatal("fyrun driver must NEVER create vm.toml")
 	}
 
 	rawJSON, err := os.ReadFile(filepath.Join(vmDir, configFilename))
 	if err != nil {
-		t.Fatalf("read reims-vmm.json: %v", err)
+		t.Fatalf("read fyrun.json: %v", err)
 	}
 	var persisted map[string]any
 	if err := json.Unmarshal(rawJSON, &persisted); err != nil {
-		t.Fatalf("unmarshal reims-vmm.json: %v", err)
+		t.Fatalf("unmarshal fyrun.json: %v", err)
 	}
 	if persisted["schema"] != float64(1) || persisted["cpus"] != float64(4) || persisted["memory_mib"] != float64(2048) {
-		t.Fatalf("unexpected reims-vmm.json: %s", string(rawJSON))
+		t.Fatalf("unexpected fyrun.json: %s", string(rawJSON))
 	}
 	for _, key := range []string{"boot", "disks", "cloud_init", "net"} {
 		if _, ok := persisted[key]; !ok {
-			t.Fatalf("reims-vmm.json missing required key %q: %s", key, string(rawJSON))
+			t.Fatalf("fyrun.json missing required key %q: %s", key, string(rawJSON))
 		}
 	}
 
@@ -484,7 +484,7 @@ func TestCreatePlanReadOnlyAndWHPXGated(t *testing.T) {
 	drv := Options{DataRoot: func() string { return dataRoot }}.NewDriver()
 
 	if _, ok := driver.CreatePlanProviderOf(drv); !ok {
-		t.Fatal("reims-vmm driver must satisfy capability-gated CreatePlanProviderOf")
+		t.Fatal("fyrun driver must satisfy capability-gated CreatePlanProviderOf")
 	}
 
 	spec, err := drv.CreatePlan(context.Background(), driver.CreatePlanInput{
@@ -591,7 +591,7 @@ func TestVMMDriverPassesContractSuite(t *testing.T) {
 	defer drv.Close()
 
 	peer := Options{
-		DriverID:            "reims.driver.linux-vmm-peer",
+		DriverID:            "reims.driver.linux-fyrun-peer",
 		DataRoot:            func() string { return peerRoot },
 		Launcher:            newFakeLauncher(fakeVMMBehavior{}),
 		ACPIShutdownTimeout: 100 * time.Millisecond,

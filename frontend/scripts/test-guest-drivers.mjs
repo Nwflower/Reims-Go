@@ -62,11 +62,11 @@ test('only a host-trusted create schema can add the IPSW picker', () => {
 
 test('built-in Linux and WSL drivers support validated guest image file patterns', () => {
   const wsl = { id: 'wsl.driver', runtime_kind: 'external', builtin: true }
-  const vmm = { id: 'linux.vmm', runtime_kind: 'reims-vmm', builtin: true }
+  const vmm = { id: 'linux.fyrun', runtime_kind: 'fyrun', builtin: true }
   const rootfsProp = { type: 'string', 'x-filePattern': '*.tar.gz;*.tar.xz;*.tar;*.wsl' }
   const diskProp = { type: 'string', 'x-filePattern': '*.vhdx;*.iso;*.img;*.raw' }
 
-  // Non-macOS runtimes (external or dedicated reims-vmm) remain eligible without reims-vgpu,
+  // Non-macOS runtimes (external or dedicated fyrun) remain eligible without reims-vgpu,
   // while unknown/custom runtime kinds still require an active runtime.
   const customKind = { id: 'thirdparty.qemu-ovmf', runtime_kind: 'qemu-ovmf' }
   assert.deepEqual(eligibleGuestDrivers([legacy, wsl, vmm, customKind], false, false), [wsl, vmm])
@@ -80,7 +80,7 @@ test('built-in Linux and WSL drivers support validated guest image file patterns
   assert.equal(filePickerPattern(native, restore), '*.ipsw')
 
   // Official host-authorized sidecar drivers (builtin: false, file_picker_allowed: true) also get validated image/UEFI pickers.
-  const trustedSidecar = { id: 'official.linux.vmm', runtime_kind: 'reims-vmm', file_picker_allowed: true }
+  const trustedSidecar = { id: 'official.linux.fyrun', runtime_kind: 'fyrun', file_picker_allowed: true }
   assert.equal(hasGuestImagePicker(trustedSidecar, rootfsProp), true)
   assert.equal(filePickerPattern(trustedSidecar, { type: 'string', 'x-filePattern': '*.fd;*.bin' }), '*.fd;*.bin')
 
@@ -126,9 +126,9 @@ test('mergeDriverPlanOptions fills missing defaults without clobbering user edit
 })
 
 test('Android driver detection and trusted file picker patterns', () => {
-  const android = { id: 'reims.driver.android-vmm', builtin: true, capabilities: ['adb', 'create_plan'] }
+  const android = { id: 'reims.driver.android', builtin: true, capabilities: ['adb', 'create_plan'] }
   const customAdb = { id: 'community.phone-vm', capabilities: ['adb'] }
-  const linux = { id: 'reims.driver.linux-vmm', builtin: true, capabilities: ['create_plan'] }
+  const linux = { id: 'reims.driver.linux-fyrun', builtin: true, capabilities: ['create_plan'] }
   const isoProp = { type: 'string', 'x-filePattern': '*.iso' }
 
   assert.equal(isAndroidDriver(android), true)
@@ -138,7 +138,7 @@ test('Android driver detection and trusted file picker patterns', () => {
   assert.equal(isAndroidDriver(undefined), false)
 
   assert.equal(filePickerPattern(android, isoProp), '*.iso')
-  assert.equal(filePickerPattern({ id: 'reims.driver.linux-vmm', file_picker_allowed: true }, { type: 'string', 'x-filePattern': '*.fd;*.bin' }), '*.fd;*.bin')
+  assert.equal(filePickerPattern({ id: 'reims.driver.linux-fyrun', file_picker_allowed: true }, { type: 'string', 'x-filePattern': '*.fd;*.bin' }), '*.fd;*.bin')
   assert.equal(filePickerPattern({ id: 'thirdparty.untrusted', file_picker_allowed: false }, { type: 'string', 'x-filePattern': '*.iso' }), undefined)
 })
 

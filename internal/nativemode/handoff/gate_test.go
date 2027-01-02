@@ -43,7 +43,7 @@ func TestLaunchGateConcurrentDrainAndRollbackOnActiveVM(t *testing.T) {
 			Store:                store,
 			ListAllVMs: func(context.Context) ([]driver.VMListItem, error) {
 				return []driver.VMListItem{
-					{DriverID: "reims.driver.linux-vmm", Name: "raced-vm", State: vmState.Load().(string)},
+					{DriverID: "reims.driver.linux-fyrun", Name: "raced-vm", State: vmState.Load().(string)},
 				}, nil
 			},
 			CheckIndependentSurvival: func(context.Context) error { return nil },
@@ -224,8 +224,8 @@ func TestExecuteHandoffFailClosedChecksAndCancelRollback(t *testing.T) {
 		Store:                store,
 		ListAllVMs: func(context.Context) ([]driver.VMListItem, error) {
 			return []driver.VMListItem{
-				{DriverID: "reims.driver.linux-vmm", Name: "vm-a", State: "stopped"},
-				{DriverID: "reims.driver.linux-vmm", Name: "vm-b", State: "suspended"},
+				{DriverID: "reims.driver.linux-fyrun", Name: "vm-a", State: "stopped"},
+				{DriverID: "reims.driver.linux-fyrun", Name: "vm-b", State: "suspended"},
 			}, nil
 		},
 		CheckIndependentSurvival: func(context.Context) error { return nil },

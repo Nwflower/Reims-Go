@@ -23,8 +23,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	"github.com/Nwflower/reims-go/internal/privsock"
 	"github.com/Nwflower/reims-go/internal/qmp"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
 	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
@@ -83,6 +83,16 @@ type HostCallbacks struct {
 	// CallHostAPI invokes a host-owned reverse RPC handler through the plugin
 	// manager's permission and audit pipeline.
 	CallHostAPI func(ctx context.Context, pluginID, method string, params any, out any) error
+	// NewComputerUseService optionally constructs the host console service (for
+	// example, a *console.Manager configured with WithFyRun) using the builtin
+	// endpoint resolver. When nil, a default *console.Manager is used.
+	NewComputerUseService func(resolve func(ctx context.Context, vmDir string) string) ComputerUseService
+	// ResolveConsoleEndpoint optionally overrides console endpoint resolution
+	// for a VM directory (such as a fyrun:// or named-pipe control endpoint).
+	ResolveConsoleEndpoint func(ctx context.Context, vmDir string) (string, bool)
+	// OnVMReboot receives normalized VM reboot notifications (such as FyRun
+	// supervisor relaunches) after stale console sessions have been forgotten.
+	OnVMReboot func(VMRebootNotification)
 }
 
 // AppVersion returns the normalized host version string for built-in plugin manifests.
@@ -403,38 +413,38 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 						if errors.Is(err, guesttools.ErrEndpointChanged) {
 							intent.Warnings = append(intent.Warnings, err.Error())
 						}
-						intent.ClearKeys = []string{"guest-tools-network", "reimstools"}
+						if p.RuntimeKind != rt.FyRunKind {
+							intent.ClearKeys = []string{"guest-tools-network", "reimstools"}
+						}
 						return intent, nil
 					}
 					port := s.Port()
 					if port > 0 {
-						rec, _ := reims.ReadNetworkRecord(p.VMDir)
-						netEnabled, _ := reims.ReadVMNetworkEnabled(p.VMDir)
-						mode := reims.EffectiveNetworkMode(netEnabled, p.ExtraArgs, rec)
-						if mode == "bridge" && sc.Registry().IsActive(IDNpcapBridge) {
-							loc := i18n.Auto
-							if cb.GetConfig != nil {
-								loc = cb.GetConfig().Locale
-							}
-							tokens, argsErr := reims.GuestToolsNetworkUnixArgs(p.VMDir, gtCfg.ManagementOutSock, gtCfg.ManagementInSock)
-							if argsErr != nil {
-								return nil, networkmsg.Localize(argsErr, loc)
-							}
-							intent.Args = append(intent.Args, plugin.ArgFragment{PluginID: IDGuestTools, Key: "guest-tools-network", Tokens: tokens, Builtin: true, Priority: 79})
-						} else {
+						if p.RuntimeKind == rt.FyRunKind {
 							s.StopManagementNetwork(p.VMName)
-							intent.ClearKeys = append(intent.ClearKeys, "guest-tools-network")
-						}
-						if plugin.HasCap(p.RuntimeCaps, "window-file-drop") {
-							if token := s.HostDropToken(gtCfg.DriverID, p.VMName); token != "" {
-								intent.Env["REIMS_GO_DROP_URL"] = fmt.Sprintf("http://127.0.0.1:%d/v1/host-drop", port)
-								intent.Env["REIMS_GO_DROP_TOKEN"] = token
+						} else {
+							rec, _ := reims.ReadNetworkRecord(p.VMDir)
+							netEnabled, _ := reims.ReadVMNetworkEnabled(p.VMDir)
+							mode := reims.EffectiveNetworkMode(netEnabled, p.ExtraArgs, rec)
+							if mode == "bridge" && sc.Registry().IsActive(IDNpcapBridge) {
+								loc := i18n.Auto
+								if cb.GetConfig != nil {
+									loc = cb.GetConfig().Locale
+								}
+								tokens, argsErr := reims.GuestToolsNetworkUnixArgs(p.VMDir, gtCfg.ManagementOutSock, gtCfg.ManagementInSock)
+								if argsErr != nil {
+									return nil, networkmsg.Localize(argsErr, loc)
+								}
+								intent.Args = append(intent.Args, plugin.ArgFragment{PluginID: IDGuestTools, Key: "guest-tools-network", Tokens: tokens, Builtin: true, Priority: 79})
+							} else {
+								s.StopManagementNetwork(p.VMName)
+								intent.ClearKeys = append(intent.ClearKeys, "guest-tools-network")
 							}
 						}
-						if sc.Registry().IsActive(IDInput) && plugin.HasCap(p.RuntimeCaps, "win32-unicode-input") {
-							intent.Env["REIMS_GO_INPUT_URL"] = fmt.Sprintf("http://127.0.0.1:%d/v1/host-text", port)
-							intent.Env["REIMS_GO_INPUT_TOKEN"] = gtCfg.Token
-						}
+						populateGuestToolsEnv(intent.Env, s, gtCfg, p.VMName, port, p.RuntimeCaps, sc.Registry().IsActive(IDInput))
+					}
+					if p.RuntimeKind == rt.FyRunKind {
+						return intent, nil
 					}
 					if reims.HasGuestToolsArgs(p.ExtraArgs) && cb.GuestToolsImg != nil && port > 0 {
 						imgPath := cb.GuestToolsImg(p.VMName)
@@ -662,6 +672,9 @@ func defNpcapBridge(ver string, cb HostCallbacks, desiredFn func(string, bool) b
 						return nil, nil
 					}
 					intent := plugin.StartIntent{PluginID: IDNpcapBridge}
+					if p.RuntimeKind == rt.FyRunKind {
+						return intent, nil
+					}
 					rec, err := reims.ReadNetworkRecord(p.VMDir)
 					if err != nil || rec.Corrupt || rec.Pending {
 						return intent, nil
@@ -676,15 +689,7 @@ func defNpcapBridge(ver string, cb HostCallbacks, desiredFn func(string, bool) b
 					if err != nil {
 						return nil, err
 					}
-					tmpDir := ""
-					if cb.GetConfig != nil {
-						cfg := cb.GetConfig()
-						tmpDir = cfg.TempDir()
-					}
-					sockPath := rec.SocketPath
-					if sockPath == "" || !privsock.Suitable(filepath.Dir(sockPath)) {
-						sockPath = privsock.VMSocketPath(p.VMDir, tmpDir, p.VMName, "bridge.sock")
-					}
+					sockPath := resolveBridgeSocketPath(p.VMDir, p.VMName, rec, cb.GetConfig)
 					tokens, err := reims.PacketBridgeUnixTokens(mac, sockPath)
 					if err != nil {
 						return nil, err

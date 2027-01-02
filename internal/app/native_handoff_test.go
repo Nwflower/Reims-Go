@@ -82,7 +82,7 @@ func newNativeTestApp(t *testing.T) (*App, *nativeTestDriver, *vmsvc.NativeHando
 		t.Fatal(err)
 	}
 	const cfg = `{"name":"linux","display":{"enabled":true,"window":true}}`
-	if err := os.WriteFile(filepath.Join(dir, "reims-vmm.json"), []byte(cfg), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "fyrun.json"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	a := newDisplayTestApp(t, d)
@@ -325,7 +325,7 @@ func nativeHelperSpawner(t *testing.T, mode string, after func(map[string]string
 		for i := 1; i+1 < len(args); i += 2 {
 			flags[args[i]] = args[i+1]
 		}
-		if exeName != "agent" || args[0] != "run" || flags["--vm-name"] != "linux" || flags["--vm-dir"] != dir || flags["--config"] != filepath.Join(dir, "reims-vmm.json") || flags["--vmm-exe"] != "vmm" {
+		if exeName != "agent" || args[0] != "run" || flags["--vm-name"] != "linux" || flags["--vm-dir"] != dir || flags["--config"] != filepath.Join(dir, "fyrun.json") || flags["--vmm-exe"] != "vmm" {
 			return nil, errors.New("incorrect agent invocation")
 		}
 		root, ep, ticket := flags["--data-root"], flags["--handoff-ack-pipe"], flags["--handoff-ack-ticket"]

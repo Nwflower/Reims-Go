@@ -16,7 +16,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/overlay"
 )
 
-// ExitCodeReboot matches reims-vmm's guest-initiated cold-reboot exit status.
+// ExitCodeReboot matches fyrun's guest-initiated cold-reboot exit status.
 const ExitCodeReboot = 10
 
 // GracefulOutcome distinguishes guaranteed not_sent from sent/indeterminate

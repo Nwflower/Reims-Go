@@ -36,10 +36,10 @@ func TestSidecarPluginManifestsValidateCleanly(t *testing.T) {
 			wantRoot: "vms/wsl",
 		},
 		{
-			rel:      filepath.Join("..", "cmd", "reims-driver-linux-vmm", "plugin.json"),
-			wantID:   "reims.driver.linux-vmm",
+			rel:      filepath.Join("..", "cmd", "reims-driver-linux-fyrun", "plugin.json"),
+			wantID:   "reims.driver.linux-fyrun",
 			wantCap:  driver.CapCreatePlan,
-			wantRoot: "vms/linux-vmm",
+			wantRoot: "vms/linux-fyrun",
 		},
 		{
 			rel:      filepath.Join("..", "..", "android", "cmd", "reims-driver-android", "plugin.json"),
@@ -99,14 +99,14 @@ func TestSidecarPluginManifestsValidateCleanly(t *testing.T) {
 		}
 	})
 
-	// M1: Shared reims-vmm runtimeKind must register through real plugin.Registry and
+	// M1: Shared fyrun runtimeKind must register through real plugin.Registry and
 	// survive disposal of one provider while the other remains active.
 	t.Run("shared_runtime_kind_registry_ownership", func(t *testing.T) {
 		ctx := context.Background()
 		reg := plugin.NewRegistry(nil)
 		var loaded []plugin.Manifest
 		for _, rel := range []string{
-			filepath.Join("..", "cmd", "reims-driver-linux-vmm", "plugin.json"),
+			filepath.Join("..", "cmd", "reims-driver-linux-fyrun", "plugin.json"),
 			filepath.Join("..", "..", "android", "cmd", "reims-driver-android", "plugin.json"),
 		} {
 			raw, err := os.ReadFile(rel)
@@ -130,15 +130,15 @@ func TestSidecarPluginManifestsValidateCleanly(t *testing.T) {
 		}
 		reg.Reconcile(ctx)
 		rks := reg.RuntimeKinds()
-		if len(rks) != 1 || rks[0].Kind != "reims-vmm" || rks[0].ControlExecutable != "reims-vmm" {
-			t.Fatalf("RuntimeKinds = %+v, want single valid reims-vmm entry", rks)
+		if len(rks) != 1 || rks[0].Kind != "fyrun" || rks[0].ControlExecutable != "fyrun" {
+			t.Fatalf("RuntimeKinds = %+v, want single valid fyrun entry", rks)
 		}
-		// Disabling the first provider must keep reims-vmm registered for the second.
+		// Disabling the first provider must keep fyrun registered for the second.
 		if err := reg.SetDesired(ctx, loaded[0].ID, false); err != nil {
 			t.Fatalf("SetDesired(%s, false): %v", loaded[0].ID, err)
 		}
 		rks = reg.RuntimeKinds()
-		if len(rks) != 1 || rks[0].Kind != "reims-vmm" || rks[0].PluginID != loaded[1].ID {
+		if len(rks) != 1 || rks[0].Kind != "fyrun" || rks[0].PluginID != loaded[1].ID {
 			t.Fatalf("RuntimeKinds after disabling %s = %+v, want ownership handed to %s", loaded[0].ID, rks, loaded[1].ID)
 		}
 		if err := reg.SetDesired(ctx, loaded[1].ID, false); err != nil {
@@ -153,7 +153,7 @@ func TestSidecarPluginManifestsValidateCleanly(t *testing.T) {
 func TestResolveDataRootAndBoundedLogBuffer(t *testing.T) {
 	// H2: AppDataRoot takes precedence over plugin-private DataDir; legacy DataDir derives app root.
 	appRoot := filepath.Join(t.TempDir(), "reims-data")
-	pluginData := filepath.Join(appRoot, "plugins", "data", "reims.driver.linux-vmm")
+	pluginData := filepath.Join(appRoot, "plugins", "data", "reims.driver.linux-fyrun")
 	if got := ResolveDataRoot("", pluginsdk.InitInfo{AppDataRoot: appRoot, DataDir: pluginData}); got != appRoot {
 		t.Fatalf("ResolveDataRoot(AppDataRoot) = %q, want %q", got, appRoot)
 	}

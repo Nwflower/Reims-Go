@@ -127,6 +127,41 @@ func TestCleanStaleSuspendBeforeStartFindsNewlyCompletedSnapshot(t *testing.T) {
 	}
 }
 
+func TestCheckSuspendUSBRedir(t *testing.T) {
+	probeErr := errors.New("device list unavailable")
+	for _, tc := range []struct {
+		name     string
+		attached bool
+		err      error
+	}{
+		{name: "clear"},
+		{name: "attached", attached: true},
+		{name: "unknown", err: probeErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := qmp.VMEndpoint{Socket: "vm.sock", Verify: func(net.Conn) error { return nil }}
+			calls := 0
+			err := checkSuspendUSBRedir(t.Context(), target, func(_ context.Context, ep qmp.VMEndpoint, prefix string) (bool, error) {
+				calls++
+				if ep.Socket != target.Socket || ep.Verify == nil || prefix != "" {
+					t.Fatalf("expected all devices on the verified endpoint, got socket %q, prefix %q", ep.Socket, prefix)
+				}
+				return tc.attached, tc.err
+			})
+			if calls != 1 {
+				t.Fatalf("device list queried %d times", calls)
+			}
+			if tc.attached {
+				if err == nil || !strings.Contains(err.Error(), "detach") {
+					t.Fatalf("expected suspend to require detach, got %v", err)
+				}
+			} else if !errors.Is(err, tc.err) {
+				t.Fatalf("suspend check = %v, want %v", err, tc.err)
+			}
+		})
+	}
+}
+
 func TestPrepareSuspendArtifacts(t *testing.T) {
 	queryErr := errors.New("QMP unavailable")
 	const state, meta = reims.SuspendStateFileName, reims.SuspendMetaFileName

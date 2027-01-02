@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -59,6 +61,33 @@ func startMockUSBRedirQMP(t *testing.T, handler func(cmd string, args map[string
 	return c, func() {
 		_ = c.Close()
 		_ = ln.Close()
+	}
+}
+
+func TestUSBRedirDialVerifiedRequiresVerifier(t *testing.T) {
+	t.Chdir(t.TempDir())
+	addr, recorded := startMockQMPOn(t, "unix", SocketPath("."), func(mockQMPReq) (map[string]any, bool) {
+		return map[string]any{"return": []any{}}, false
+	})
+	ep := VMEndpoint{Socket: addr}
+	if c, err := ep.DialVerified(t.Context()); err == nil || !strings.Contains(err.Error(), "VMEndpoint.Verify") {
+		if c != nil {
+			c.Close()
+		}
+		t.Fatalf("missing verifier: got %v", err)
+	}
+
+	rejected := errors.New("different VM")
+	checks := 0
+	ep.Verify = func(net.Conn) error {
+		checks++
+		return rejected
+	}
+	if _, err := HasUSBRedirDevicesAt(t.Context(), ep, ""); !errors.Is(err, rejected) || checks != 1 {
+		t.Fatalf("rejected peer: err = %v, checks = %d", err, checks)
+	}
+	if cmds := recorded(); len(cmds) != 0 {
+		t.Fatalf("sent commands to unverified peer: %+v", cmds)
 	}
 }
 

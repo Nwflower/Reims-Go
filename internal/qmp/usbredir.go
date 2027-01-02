@@ -35,6 +35,9 @@ type USBRedirSpec struct {
 // callers confirm the peer belongs to the target QEMU VM before attaching or
 // detaching USB redirection devices.
 func (e VMEndpoint) DialVerified(ctx context.Context) (*Conn, error) {
+	if e.Verify == nil {
+		return nil, errors.New("qmp: VMEndpoint.Verify is required for USB redirection")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

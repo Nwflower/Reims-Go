@@ -77,7 +77,15 @@ func loadVM(vmDir string) ([]byte, VMConfig, error) {
 // CreateVMConfig publishes a new VM in an existing directory. It never
 // overwrites an existing configuration or implicitly registers the VM.
 func (s Store) CreateVMConfig(ctx context.Context, vmDir string, c VMConfig) error {
-	return writeVM(ctx, s.Dir, vmDir, true, func(dst VMConfig) error {
+	return s.createConfig(ctx, vmDir, c, false)
+}
+
+func (s Store) CreateFyRunConfig(ctx context.Context, vmDir string, c VMConfig) error {
+	return s.createConfig(ctx, vmDir, c, true)
+}
+
+func (s Store) createConfig(ctx context.Context, vmDir string, c VMConfig, fyRun bool) error {
+	return writeVM(ctx, s.Dir, vmDir, true, fyRun, func(dst VMConfig) error {
 		data, err := toml.Marshal(c)
 		if err != nil {
 			return err
@@ -89,7 +97,7 @@ func (s Store) CreateVMConfig(ctx context.Context, vmDir string, c VMConfig) err
 // UpdateVMConfig locks the registry then the VM, reloads vm.toml, and publishes
 // only a successful mutation. The callback must not take more registry/VM locks.
 func (s Store) UpdateVMConfig(ctx context.Context, vmDir string, change func(VMConfig) error) error {
-	return writeVM(ctx, s.Dir, vmDir, false, change)
+	return writeVM(ctx, s.Dir, vmDir, false, false, change)
 }
 
 var (
@@ -98,7 +106,7 @@ var (
 	ErrInstallerAttached = errors.New("eject installer before moving the SATA disk to NVMe")
 )
 
-func writeVM(ctx context.Context, dir, vmDir string, create bool, change func(VMConfig) error) error {
+func writeVM(ctx context.Context, dir, vmDir string, create, fyRun bool, change func(VMConfig) error) error {
 	if strings.TrimSpace(vmDir) == "" {
 		return errors.New("VM directory is required")
 	}
@@ -129,6 +137,13 @@ func writeVM(ctx context.Context, dir, vmDir string, create bool, change func(VM
 			}
 		}
 		installing := c.midInstallSATA()
+		var extras *fyExtras
+		if fyRun {
+			extras, err = loadFyExtras(vmDir, c)
+			if err != nil {
+				return err
+			}
+		}
 		if err := change(c); err != nil {
 			return err
 		}
@@ -140,6 +155,9 @@ func writeVM(ctx context.Context, dir, vmDir string, create bool, change func(VM
 		}
 		if err := validateConfig(c); err != nil {
 			return fmt.Errorf("save %s: %w", path, err)
+		}
+		if extras != nil {
+			return extras.save(ctx, vmDir, raw, c)
 		}
 		return publish(ctx, path, raw, c)
 	})

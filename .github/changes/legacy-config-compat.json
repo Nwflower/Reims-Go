@@ -1,0 +1,9 @@
+{
+  "authors": [
+    "Nwflower"
+  ],
+  "group": "fixes",
+  "order": 100,
+  "zh": "修复 x86 macOS 虚拟机迁移至 FyRun 并修改设置后，回退到 QEMU 无法启动的问题。冷启动、保存设置或回退时会先备份并修复旧配置。",
+  "en": "Fix QEMU startup after rolling back an x86 macOS VM whose settings changed in FyRun. Cold boot, saving settings and rollback now back up and repair incompatible configurations."
+}

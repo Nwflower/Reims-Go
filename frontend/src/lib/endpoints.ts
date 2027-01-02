@@ -15,6 +15,8 @@ const APPLE_VZ_DRIVER = 'builtin.driver.apple-vz'
 const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
 const LINUX_FYRUN_DRIVER_ID = 'reims.driver.linux-fyrun'
 export const STAMBHA_DRIVER_ID = 'builtin.driver.stambha'
+/** Built-in ARM64 macOS drivers that restore a local IPSW, in order of preference. */
+export const ARM64_RESTORE_DRIVER_IDS: readonly string[] = [FYRUN_ARM64_DRIVER_ID, STAMBHA_DRIVER_ID]
 export const STAMBHA_RUNTIME_KIND = 'stambha-hosted'
 export const FYRUN_RUNTIME_KIND = 'fyrun'
 export const FYRUN_MACOS_CAPABILITY = 'x86-macos-q35'

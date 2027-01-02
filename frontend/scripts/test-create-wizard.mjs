@@ -48,7 +48,7 @@ test('changing macOS source releases the physical target and preserves a saved n
   assert.deepEqual(edits, [{ source_mode: 'apple', macos: 'tahoe', disk: '', disk_mode: 'copy', physical_disk_id: undefined }])
 })
 
-test('only Stambha consumes a cached IPSW as a schema option and sends the ARM restore request', async () => {
+test('ARM64 restore drivers consume a cached IPSW as a schema option and sends the ARM restore request', async () => {
   const draft = { name: 'arm-test', step: 1, restoreImage: { path: 'cached.ipsw' } }
   const driver = { id: 'builtin.driver.stambha', create_schema: { properties: { restore_ipsw: {} } } }
   const { mac, catalog } = renderWizard(driver, draft)
@@ -58,6 +58,15 @@ test('only Stambha consumes a cached IPSW as a schema option and sends the ARM r
   assert.equal(catalog.createBlocked, false)
   await catalog.createWithDriver()
   assert.deepEqual(requests, [{ driver_id: driver.id, name: 'arm-test', dir: '', options: { restore_ipsw: 'cached.ipsw' } }])
+
+  requests.length = 0
+  const fyrun = renderWizard({ ...driver, id: 'builtin.driver.macos-arm64-fyrun' }, draft).catalog
+  assert.equal(fyrun.source.armMode, undefined)
+  assert.equal(fyrun.createBlocked, false)
+  await fyrun.createWithDriver()
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].driver_id, 'builtin.driver.macos-arm64-fyrun')
+  assert.deepEqual(requests[0].options, { restore_ipsw: 'cached.ipsw' })
 
   const other = renderWizard({ ...driver, id: 'another.driver' }, draft).catalog
   assert.equal(other.source.armMode, undefined)
